@@ -289,7 +289,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 		$record = $this->schedule_record( $routine->get_id() );
 		if (
 			null !== $record
-			&& $record['signature'] === self::schedule_signature( $routine )
+			&& self::schedule_signature( $routine ) === $record['signature']
 		) {
 			return true; // Unchanged: nothing to do, and nothing to read.
 		}
