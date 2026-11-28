@@ -39,7 +39,7 @@ add_action(
 				AGENTS_ABILITY_SEARCH_ABILITY,
 				array(
 					'label'               => 'Search Abilities',
-					'description'         => 'Search registered abilities by name, category, and keywords. Returns compact entries for tool discovery.',
+					'description'         => 'Search registered abilities by name, category, and keywords. Returns compact entries by default or full schemas with select: or detail: full.',
 					'category'            => 'agents-api',
 					'input_schema'        => agents_ability_search_input_schema(),
 					'output_schema'       => agents_ability_search_output_schema(),
@@ -80,18 +80,19 @@ add_action(
 );
 
 /**
- * Search registered abilities and return compact model-facing entries.
+ * Search registered abilities and optionally include their full schemas.
  *
  * @param array<string, mixed> $input Search input.
  * @return array<string, mixed>
  */
 function agents_ability_search( array $input ): array {
-	$query    = is_string( $input['query'] ?? null ) ? trim( $input['query'] ) : '';
-	$category = is_string( $input['category'] ?? null ) ? trim( $input['category'] ) : '';
-	$limit_value = $input['limit'] ?? 20;
-	$limit       = max( 1, min( 100, is_numeric( $limit_value ) ? (int) $limit_value : 20 ) );
-	$parsed   = agents_parse_ability_search_query( $query );
-	$entries  = array();
+	$query           = is_string( $input['query'] ?? null ) ? trim( $input['query'] ) : '';
+	$category        = is_string( $input['category'] ?? null ) ? trim( $input['category'] ) : '';
+	$limit_value     = $input['limit'] ?? 20;
+	$limit           = max( 1, min( 100, is_numeric( $limit_value ) ? (int) $limit_value : 20 ) );
+	$parsed          = agents_parse_ability_search_query( $query );
+	$include_schemas = ! empty( $parsed['selected'] ) || 'full' === ( $input['detail'] ?? 'compact' );
+	$entries         = array();
 
 	foreach ( wp_get_abilities() as $ability ) {
 		if ( '' !== $category && $ability->get_category() !== $category ) {
@@ -102,7 +103,18 @@ function agents_ability_search( array $input ): array {
 			continue;
 		}
 
-		$entries[] = agents_compact_ability_entry( $ability );
+		$entry = agents_compact_ability_entry( $ability );
+		if ( $include_schemas ) {
+			$input_schema  = $ability->get_input_schema();
+			$output_schema = $ability->get_output_schema();
+			if ( ! empty( $input_schema ) ) {
+				$entry['input_schema'] = $input_schema;
+			}
+			if ( ! empty( $output_schema ) ) {
+				$entry['output_schema'] = $output_schema;
+			}
+		}
+		$entries[] = $entry;
 		if ( count( $entries ) >= $limit ) {
 			break;
 		}
@@ -301,7 +313,7 @@ function agents_ability_search_input_schema(): array {
 		'properties' => array(
 			'query'    => array(
 				'type'        => 'string',
-				'description' => 'Search query. Supports name/category substrings, +keyword requirements, and select:foo/bar,baz/qux.',
+				'description' => 'Search query. Supports name/category substrings, +keyword requirements, and select:foo/bar,baz/qux to return named abilities with their full schemas.',
 				'default'     => '',
 			),
 			'category' => array(
@@ -311,10 +323,16 @@ function agents_ability_search_input_schema(): array {
 			),
 			'limit'    => array(
 				'type'        => 'integer',
-				'description' => 'Maximum number of compact ability entries to return.',
+				'description' => 'Maximum number of ability entries to return.',
 				'default'     => 20,
 				'minimum'     => 1,
 				'maximum'     => 100,
+			),
+			'detail'   => array(
+				'type'        => 'string',
+				'description' => 'Use full to include input and output schemas for every match. Named select: results include schemas at either detail level.',
+				'enum'        => array( 'compact', 'full' ),
+				'default'     => 'compact',
 			),
 		),
 	);
@@ -344,6 +362,14 @@ function agents_ability_search_output_schema(): array {
 						'required_fields' => array(
 							'type'  => 'array',
 							'items' => array( 'type' => 'string' ),
+						),
+						'input_schema'    => array(
+							'type'        => 'object',
+							'description' => 'Full registered input schema, when available and requested.',
+						),
+						'output_schema'   => array(
+							'type'        => 'object',
+							'description' => 'Full registered output schema, when available and requested.',
 						),
 					),
 				),
