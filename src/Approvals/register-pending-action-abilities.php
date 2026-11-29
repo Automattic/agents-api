@@ -8,6 +8,8 @@
 
 namespace AgentsAPI\AI\Approvals;
 
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
+
 defined( 'ABSPATH' ) || exit;
 
 const AGENTS_LIST_PENDING_ACTIONS_ABILITY    = 'agents/list-pending-actions';
@@ -186,13 +188,9 @@ function agents_get_pending_action( array $input ) {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_resolve_pending_action( array $input ) {
-	$action_id   = agents_pending_action_string_input( $input, 'action_id' );
-	$resolver_id = agents_pending_action_string_input( $input, 'resolver' );
+	$action_id = agents_pending_action_string_input( $input, 'action_id' );
 	if ( '' === $action_id ) {
 		return new \WP_Error( 'agents_pending_action_missing_action_id', 'action_id is required.' );
-	}
-	if ( '' === $resolver_id ) {
-		return new \WP_Error( 'agents_pending_action_missing_resolver', 'resolver is required.' );
 	}
 
 	try {
@@ -201,7 +199,25 @@ function agents_resolve_pending_action( array $input ) {
 		return new \WP_Error( 'agents_pending_action_invalid_decision', $error->getMessage() );
 	}
 
-	$resolver = agents_get_pending_action_resolver( $input );
+	$principal = agents_pending_action_execution_principal();
+	if ( null === $principal ) {
+		return new \WP_Error( 'agents_pending_action_missing_principal', 'An authenticated execution principal is required to resolve a pending action.' );
+	}
+
+	$actor = WP_Agent_Resolution_Actor::from_principal( $principal );
+
+	// Keep the actor separate from caller data, and drop reserved top-level keys.
+	$reserved = $actor->to_array() + array_fill_keys( array( 'actor', 'resolution_actor', 'resolver', 'provenance', 'principal', 'owner_type', 'owner_key' ), true );
+	$payload  = array_diff_key( agents_pending_action_array_input( $input, 'payload' ), $reserved );
+	$context  = array_diff_key( agents_pending_action_array_input( $input, 'context' ), $reserved );
+	$resolver = agents_get_pending_action_resolver(
+		array(
+			'action_id' => $action_id,
+			'decision'  => $decision->value(),
+			'payload'   => $payload,
+			'context'   => $context,
+		)
+	);
 	if ( null === $resolver ) {
 		return new \WP_Error(
 			'agents_pending_action_no_resolver',
@@ -212,9 +228,9 @@ function agents_resolve_pending_action( array $input ) {
 	$result = $resolver->resolve_pending_action(
 		$action_id,
 		$decision,
-		$resolver_id,
-		agents_pending_action_array_input( $input, 'payload' ),
-		agents_pending_action_array_input( $input, 'context' )
+		$actor,
+		$payload,
+		$context
 	);
 
 	if ( is_wp_error( $result ) ) {
@@ -226,6 +242,41 @@ function agents_resolve_pending_action( array $input ) {
 		'decision'  => $decision->value(),
 		'result'    => $result,
 	);
+}
+
+/**
+ * Resolve authentication from server-side state only, never ability input.
+ */
+function agents_pending_action_execution_principal(): ?WP_Agent_Execution_Principal {
+	$request_context = 'web';
+	if ( wp_is_serving_rest_request() ) {
+		$request_context = WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST;
+	} elseif ( defined( 'WP_CLI' ) && WP_CLI ) {
+		$request_context = WP_Agent_Execution_Principal::REQUEST_CONTEXT_CLI;
+	} elseif ( wp_doing_cron() ) {
+		$request_context = WP_Agent_Execution_Principal::REQUEST_CONTEXT_CRON;
+	}
+
+	$principal = WP_Agent_Execution_Principal::resolve( array( 'request_context' => $request_context ) );
+	if ( null !== $principal ) {
+		return $principal;
+	}
+
+	$user_id = get_current_user_id();
+	if ( $user_id <= 0 ) {
+		return null;
+	}
+
+	if ( null !== rest_get_authenticated_app_password() ) {
+		$auth_source = WP_Agent_Execution_Principal::AUTH_SOURCE_APPLICATION_PASSWORD;
+	} elseif ( true === ( $GLOBALS['wp_rest_auth_cookie'] ?? null ) ) {
+		// Core records successful cookie validation here. User ID alone is not proof of a session.
+		$auth_source = WP_Agent_Execution_Principal::AUTH_SOURCE_USER;
+	} else {
+		return null;
+	}
+
+	return new WP_Agent_Execution_Principal( $user_id, WP_Agent_Resolution_Actor::WORDPRESS_USER_AGENT_ID, $auth_source, $request_context );
 }
 
 /**
@@ -333,26 +384,23 @@ function agents_get_pending_action_input_schema(): array {
  */
 function agents_resolve_pending_action_input_schema(): array {
 	return array(
-		'type'       => 'object',
-		'required'   => array( 'action_id', 'decision', 'resolver' ),
-		'properties' => array(
+		'type'                 => 'object',
+		'required'             => array( 'action_id', 'decision' ),
+		'additionalProperties' => false,
+		'properties'           => array(
 			'action_id' => array( 'type' => 'string' ),
 			'decision'  => array(
 				'type' => 'string',
 				'enum' => array( WP_Agent_Approval_Decision::ACCEPTED, WP_Agent_Approval_Decision::REJECTED ),
 			),
-			'resolver'  => array(
-				'type'        => 'string',
-				'description' => 'Resolver identifier, such as a user, token, or service actor.',
-			),
 			'payload'   => array(
 				'type'        => 'object',
-				'description' => 'Decision payload forwarded to the resolver.',
+				'description' => 'Untrusted decision payload; not resolution provenance.',
 				'default'     => array(),
 			),
 			'context'   => array(
 				'type'        => 'object',
-				'description' => 'Caller context forwarded to the resolver.',
+				'description' => 'Untrusted caller context; not resolution provenance.',
 				'default'     => array(),
 			),
 		),

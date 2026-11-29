@@ -19,6 +19,9 @@ echo "agents-api-approval-resolver-contract-smoke\n";
 require_once __DIR__ . '/agents-api-smoke-helpers.php';
 agents_api_smoke_require_module();
 
+use AgentsAPI\AI\Approvals\WP_Agent_Resolution_Actor;
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
+
 $accepted = AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision::accepted();
 $rejected = AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision::from_string( AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision::REJECTED );
 
@@ -83,7 +86,7 @@ agents_api_smoke_assert_equals( 'reviewer', $handled['actor'], 'handler receives
 $resolver = new class( $handler ) implements AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Resolver {
 	public function __construct( private AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Handler $handler ) {}
 
-	public function resolve_pending_action( string $pending_action_id, AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision $decision, string $resolver, array $payload = array(), array $context = array() ): mixed {
+	public function resolve_pending_action( string $pending_action_id, AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision $decision, WP_Agent_Resolution_Actor $actor, array $payload = array(), array $context = array() ): mixed {
 		$action = AgentsAPI\AI\Approvals\WP_Agent_Pending_Action::from_array(
 			array(
 				'action_id'   => $pending_action_id,
@@ -100,7 +103,7 @@ $resolver = new class( $handler ) implements AgentsAPI\AI\Approvals\WP_Agent_Pen
 		);
 
 		if ( ! $this->handler->can_resolve_pending_action( $action, $decision, $payload, $context ) ) {
-			return array( 'success' => false, 'resolver' => $resolver );
+			return array( 'success' => false, 'resolution_actor' => $actor->to_array() );
 		}
 
 		return $this->handler->handle_pending_action(
@@ -108,21 +111,22 @@ $resolver = new class( $handler ) implements AgentsAPI\AI\Approvals\WP_Agent_Pen
 			$decision,
 			$payload,
 			$context
-		) + array( 'resolver' => $resolver );
+		) + array( 'resolution_actor' => $actor->to_array() );
 	}
 };
 
+$actor = WP_Agent_Resolution_Actor::from_principal( WP_Agent_Execution_Principal::user_session( 9, 'agent-reviewer' ) );
 $resolved = $resolver->resolve_pending_action(
 	'diff-456',
 	AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision::rejected(),
-	'user-9',
+	$actor,
 	array( 'reason' => 'needs-work' )
 );
 
 agents_api_smoke_assert_equals( 'rejected', $resolved['decision'], 'resolver receives rejected decision', $failures, $passes );
 agents_api_smoke_assert_equals( 'diff-456', $resolved['target'], 'resolver maps pending action id to stored input', $failures, $passes );
 agents_api_smoke_assert_equals( 'needs-work', $resolved['reason'], 'resolver forwards payload to handler', $failures, $passes );
-agents_api_smoke_assert_equals( 'user-9', $resolved['resolver'], 'resolver receives resolver audit identity', $failures, $passes );
+agents_api_smoke_assert_equals( $actor->to_array(), $resolved['resolution_actor'], 'resolver receives authenticated audit provenance', $failures, $passes );
 
 try {
 	AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision::from_string( 'approved' );

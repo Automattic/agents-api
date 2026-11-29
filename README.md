@@ -893,7 +893,7 @@ Durable pending action records include:
 - `resolver`, `resolution_result`, `resolution_error`, and `resolution_metadata` audit fields.
 - Generic `metadata` for JSON-serializable caller context that is not part of handler replay input.
 
-`WP_Agent_Pending_Action_Store` defines the durable queue/audit surface: `store`, `get`, `list`, `summary`, `record_resolution`, `expire`, and `delete`. `WP_Agent_Pending_Action_Resolver` defines accept/reject resolution with an explicit resolver identity. `WP_Agent_Pending_Action_Handler` lets product handlers enforce handler-level permission checks before applying or rejecting a stored action.
+`WP_Agent_Pending_Action_Store` defines the durable queue/audit surface: `store`, `get`, `list`, `summary`, `record_resolution`, `expire`, and `delete`. `WP_Agent_Pending_Action_Resolver` receives a `WP_Agent_Resolution_Actor` derived from the authenticated execution principal, not a caller-supplied resolver string. See [resolution provenance and migration](docs/channels-workflows-operations.md#pending-action-resolution). `WP_Agent_Pending_Action_Handler` lets product handlers enforce handler-level permission checks before applying or rejecting a stored action.
 
 Consuming products own the concrete materialization: database tables, REST routes, abilities or tool surfaces, chat/admin UI, permission ceilings, queues, jobs, workflows, and product-specific apply/reject handlers. Those concerns belong in adapters because they depend on each product's UX, authorization model, and operational semantics.
 

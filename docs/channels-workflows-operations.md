@@ -498,11 +498,22 @@ Approval primitives live in `src/Approvals/`:
 - `WP_Agent_Pending_Action_Store`: durable queue/audit interface.
 - `WP_Agent_Pending_Action_Observer`: lifecycle observer contract for stores that emit stored/resolved/expired events.
 - `WP_Agent_Pending_Action_Resolver`: accept/reject resolution contract.
+- `WP_Agent_Resolution_Actor`: immutable, principal-derived resolution provenance.
 - `WP_Agent_Pending_Action_Handler`: product handler contract for permission checks and applying/rejecting proposals.
 
 Store implementations own observer registration and invocation. Observers should tolerate duplicate lifecycle calls and avoid throwing; stores should defensively catch observer failures so notification, logging, or metrics observers cannot break durable approval state transitions.
 
 Consumers own the database tables, REST routes, admin/chat UI, queues, product-specific apply/reject handlers, event adapters, and authorization ceilings for transcript and approval materialization.
+
+### Pending-action resolution
+
+`agents/resolve-pending-action` takes `action_id`, `decision` (`accepted` or `rejected`), and optional `payload` and `context` objects. There is no `resolver` input. The substrate first resolves the authenticated `WP_Agent_Execution_Principal` through `agents_api_execution_principal`, passing server-derived request context only. When the host does not supply a principal, WordPress application-password or validated cookie authentication can supply one; a current user ID alone is not enough. If neither source supplies a principal, resolution fails without invoking the resolver. Token and runtime integrations must supply their authenticated principal through the hook. Hosts can continue registering their own auth sources with `wp_agent_known_auth_sources`.
+
+The resolver receives `WP_Agent_Resolution_Actor` as its third argument. It records an explicit host turn actor or, if absent, the canonical principal owner (`actor_type` and `actor_key`; both are null if unknown). It also records `auth_source`, `acting_user_id`, `effective_agent_id` (null when no agent is involved), `autonomous` (from the principal's autonomy policy), `request_context`, and `resolved_at` (UTC from the substrate clock). A represented user ID or `autonomous: false` is not evidence of a browser session; check `auth_source` for that distinction.
+
+The ability removes top-level actor fields and the reserved keys `actor`, `resolution_actor`, `resolver`, `provenance`, `principal`, `owner_type`, and `owner_key` from `payload` and `context`. All remaining values, including nested data, are still untrusted. Resolvers own authorization, handler dispatch, and audit persistence, using only the actor for provenance. Keep the actor snapshot in private audit data, not public ability responses.
+
+**Migration (pre-1.0, breaking):** Replace `string $resolver` with `WP_Agent_Resolution_Actor $actor` in resolver implementations, including Data Machine's `PendingActionStoreAdapter`. Drop the `resolver` ability input from calling clients and from any downstream resolve ability schema. If the downstream ability invokes the adapter directly, construct the actor from its authenticated principal, or delegate to the canonical ability. The store interface and persisted record shape are unchanged: an adapter can derive a legacy `resolver` column from the actor's type/key and store `$actor->to_array()` separately in `resolution_metadata`. Do not merge caller fields into that snapshot.
 
 ## Operational failure behavior
 
@@ -514,4 +525,4 @@ Consumers own the database tables, REST routes, admin/chat UI, queues, product-s
 
 ## Future coverage
 
-Future pages should add full method-level references for bridge queue item fields, workflow spec/run-result fields, Action Scheduler bridge hooks, transcript store methods, and pending-action resolver semantics. This bootstrap documents the integration contracts and operational lifecycle required to implement consumers safely.
+Future pages should add full method-level references for bridge queue item fields, workflow spec/run-result fields, Action Scheduler bridge hooks, and transcript store methods. This bootstrap documents the integration contracts and operational lifecycle required to implement consumers safely.

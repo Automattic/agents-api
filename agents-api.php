@@ -182,6 +182,7 @@ require_once AGENTS_API_PATH . 'src/Approvals/class-wp-agent-approval-memory-sto
 require_once AGENTS_API_PATH . 'src/Approvals/class-wp-agent-null-approval-memory-store.php';
 require_once AGENTS_API_PATH . 'src/Approvals/class-wp-agent-pending-action-observer.php';
 require_once AGENTS_API_PATH . 'src/Approvals/class-wp-agent-pending-action-handler.php';
+require_once AGENTS_API_PATH . 'src/Approvals/class-wp-agent-resolution-actor.php';
 require_once AGENTS_API_PATH . 'src/Approvals/class-wp-agent-pending-action-resolver.php';
 require_once AGENTS_API_PATH . 'src/Approvals/register-pending-action-abilities.php';
 require_once AGENTS_API_PATH . 'src/Consent/class-wp-agent-consent-operation.php';
