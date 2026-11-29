@@ -207,7 +207,7 @@ if ( ! class_exists( '\ActionScheduler_Store' ) ) {
 		public function stake_claim( int $max = 10, $before = null, array $hooks = array(), string $group = '' ): ActionScheduler_ActionClaim {
 			unset( $before );
 			if ( '' !== $group && Scoped_Drain_AS::$throw_group_claim ) {
-				throw new InvalidArgumentException( 'group does not exist' );
+				throw new InvalidArgumentException( 'group does not exist; token=top-secret; SELECT * FROM actions' );
 			}
 			$claimed = array();
 			foreach ( Scoped_Drain_AS::$actions as $id => $action ) {
@@ -315,15 +315,17 @@ use AgentsAPI\AI\Workflows\WP_Agent_Workflow_Action_Scheduler_Branch_Executor;
 use AgentsAPI\AI\Workflows\WP_Agent_Workflow_Scoped_Drain;
 
 $branch_hook = WP_Agent_Workflow_Action_Scheduler_Branch_Executor::BRANCH_HOOK;
+$reconcile_hook = WP_Agent_Workflow_Action_Scheduler_Branch_Executor::RECONCILE_HOOK;
+$aggregate_hook = WP_Agent_Workflow_Action_Scheduler_Branch_Executor::AGGREGATE_HOOK;
 $resume_hook = WP_Agent_Workflow_Action_Scheduler_Branch_Executor::RESUME_HOOK;
 $group       = WP_Agent_Workflow_Action_Scheduler_Branch_Executor::GROUP;
 
 // The drain's default scope must be the executor's hooks + group (read, never
 // hardcoded), so this and the executor can never drift.
 smoke_assert(
-	array( $branch_hook, $resume_hook ),
+	array( $branch_hook, $reconcile_hook, $aggregate_hook, $resume_hook ),
 	WP_Agent_Workflow_Scoped_Drain::default_hooks(),
-	'default_hooks() = executor BRANCH_HOOK + RESUME_HOOK',
+	'default_hooks() includes branch, reconcile, aggregate, and resume hooks',
 	$failures,
 	$passes
 );
@@ -480,6 +482,9 @@ $strict = ( new WP_Agent_Workflow_Scoped_Drain() )->drain(
 	)
 );
 smoke_assert( 'warning', $strict['stop_reason'], 'strict run scope reports an unavailable group claim without widening scope', $failures, $passes );
+smoke_assert( 'scoped_drain_claim_failed', $strict['diagnostic']['code'] ?? '', 'strict run scope preserves a stable claim diagnostic code', $failures, $passes );
+smoke_assert( 'Action Scheduler could not claim the workflow action group.', $strict['diagnostic']['message'] ?? '', 'strict run scope replaces raw SQL and credentials with a safe group summary', $failures, $passes );
+smoke_assert( true, $strict['diagnostic']['actionable'] ?? false, 'strict run scope marks the safe claim diagnostic actionable', $failures, $passes );
 smoke_assert( 2, Scoped_Drain_AS::count_status( ActionScheduler_Store::STATUS_PENDING ), 'strict run scope leaves both runs pending instead of cross-claiming by hook', $failures, $passes );
 
 echo "Passed: {$passes}, Failed: " . count( $failures ) . "\n";

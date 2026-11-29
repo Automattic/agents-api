@@ -72,28 +72,13 @@ class WP_Agent_Workflow_Runner {
 		protected ?WP_Agent_Workflow_Run_Recorder $recorder = null,
 		array $step_handlers = array()
 	) {
-		$defaults = array(
-			'ability'  => array( __CLASS__, 'default_ability_handler' ),
-			'agent'    => array( __CLASS__, 'default_agent_handler' ),
-			'foreach'  => array( __CLASS__, 'default_foreach_handler' ),
-			'parallel' => array( __CLASS__, 'default_parallel_handler' ),
-		);
-
-		/**
-		 * Filter the step-type handler map. Consumers add new step types
-		 * (`branch`, `parallel`, `workflow`, …) by registering a callable
-		 * here. Default `ability` and `agent` handlers can also be replaced
-		 * if a consumer wants to substitute a different ability / agent
-		 * runtime.
-		 *
-		 * @since 0.103.0
-		 *
-		 * @param array<string,mixed> $handlers Default + caller-supplied handlers.
-		 */
-		$this->step_handlers = (array) apply_filters(
-			'wp_agent_workflow_step_handlers',
-			array_merge( $defaults, $step_handlers )
-		);
+		// The step-type registry ({@see WP_Agent_Workflow_Step_Type_Registry})
+		// is the sole source of default handlers. Caller-supplied
+		// $step_handlers still override/extend registry defaults for this
+		// runner instance; register a new step type on the registry (or via
+		// `register_workflow_step_type()`) to make it available everywhere.
+		$defaults            = WP_Agent_Workflow_Step_Type_Registry::handlers();
+		$this->step_handlers = array_merge( $defaults, $step_handlers );
 	}
 
 	/**
@@ -107,6 +92,11 @@ class WP_Agent_Workflow_Runner {
 	 *                                       failure with a structured error.
 	 * @param array<mixed>                  $options Runtime options:
 	 *                                        - `run_id` (string, optional): caller-suggested run id.
+	 *                                        - `runtime` (string, optional): the run's owning runtime key —
+	 *                                          an opaque, consumer-chosen string (#567). Stamped onto the run
+	 *                                          (`metadata._runtime`), the execution context (`_workflow_runtime`),
+	 *                                          and every suspension frame / async payload the run later produces,
+	 *                                          so recorder and handler resolution can be scoped to the run's owner.
 	 *                                        - `continue_on_error` (bool): keep running after a failed step. Default false.
 	 *                                        - `metadata` (array): forwarded to the run result.
 	 *                                        - `evidence_refs` (array): neutral artifact/log references forwarded to the run result.
@@ -115,9 +105,15 @@ class WP_Agent_Workflow_Runner {
 	 * @return WP_Agent_Workflow_Run_Result
 	 */
 	public function run( WP_Agent_Workflow_Spec $spec, array $inputs = array(), array $options = array() ): WP_Agent_Workflow_Run_Result {
-		$started_at    = time();
-		$run_id        = self::string_value( $options['run_id'] ?? self::generate_run_id() );
-		$metadata      = (array) ( $options['metadata'] ?? array() );
+		$started_at = time();
+		$run_id     = self::string_value( $options['run_id'] ?? self::generate_run_id() );
+		$runtime    = self::string_value( $options['runtime'] ?? '' );
+		$metadata   = (array) ( $options['metadata'] ?? array() );
+		if ( '' !== $runtime ) {
+			// Substrate-reserved attribution key (#567): scopes every later
+			// recorder / handler resolution to the runtime that owns this run.
+			$metadata['_runtime'] = $runtime;
+		}
 		$evidence_refs = (array) ( $options['evidence_refs'] ?? array() );
 		$artifacts     = (array) ( $options['artifacts'] ?? array() );
 		$logs          = (array) ( $options['logs'] ?? array() );
@@ -150,7 +146,7 @@ class WP_Agent_Workflow_Runner {
 				// Recorder unavailable on entry — return a failed result without
 				// running steps. The caller still gets the in-memory record so
 				// observability hooks fire; the step pipeline does not run.
-				return $result->with(
+				$terminal = $result->with(
 					array(
 						'status'   => WP_Agent_Workflow_Run_Result::STATUS_FAILED,
 						'error'    => array(
@@ -160,13 +156,18 @@ class WP_Agent_Workflow_Runner {
 						'ended_at' => time(),
 					)
 				);
+				WP_Agent_Run_Control::start_run( self::RUN_CONTROL_STORE, $run_id, array(
+					'workflow_id' => $spec->get_id(),
+					'metadata'    => $metadata,
+				) );
+				return $this->complete_terminal_result( $terminal, false );
 			}
 			if ( '' !== $persisted ) {
 				$result = $result->with( array( 'run_id' => $persisted ) );
 			}
 		}
 
-		WP_Agent_Run_Control::start_run(
+		$control = WP_Agent_Run_Control::start_run(
 			self::RUN_CONTROL_STORE,
 			$result->get_run_id(),
 			array(
@@ -174,6 +175,12 @@ class WP_Agent_Workflow_Runner {
 				'metadata'    => $metadata,
 			)
 		);
+		if ( self::consume_pending_cancellation( $control ) ) {
+			// A cancellation intent was staged before this run started; the fence
+			// already owns the terminal transition. Terminalize cancelled without
+			// executing any steps.
+			return $this->complete_terminal_result( self::cancelled_result( $result, array() ) );
+		}
 
 		// Validate inputs against the spec's input declarations.
 		$input_error = self::validate_inputs( $spec, $inputs );
@@ -185,20 +192,17 @@ class WP_Agent_Workflow_Runner {
 					'ended_at' => time(),
 				)
 			);
-			if ( $this->recorder ) {
-				$this->recorder->update( $terminal );
-			}
-			WP_Agent_Run_Control::finish_run( self::RUN_CONTROL_STORE, $result->get_run_id(), WP_Agent_Run_Control::STATUS_FAILED );
-			return $terminal;
+			return $this->complete_terminal_result( $terminal );
 		}
 
-		$context  = new WP_Agent_Workflow_Run_Context(
+		$context = new WP_Agent_Workflow_Run_Context(
 			array(
 				'inputs'              => $inputs,
 				'steps'               => array(),
 				'vars'                => array(),
 				'_workflow_run_id'    => $result->get_run_id(),
 				'_workflow_store_key' => self::RUN_CONTROL_STORE,
+				'_workflow_runtime'   => $runtime,
 			)
 		);
 
@@ -223,12 +227,12 @@ class WP_Agent_Workflow_Runner {
 	 */
 	public function resume( string $run_id, array $options = array() ): WP_Agent_Workflow_Run_Result {
 		if ( null === $this->recorder ) {
-			return self::resume_error_result( $run_id, 'workflow_resume_no_recorder', 'A recorder is required to resume a suspended run.' );
+			return $this->resume_failure( null, $run_id, 'workflow_resume_no_recorder', 'A recorder is required to resume a suspended run.', false );
 		}
 
 		$result = $this->recorder->find( $run_id );
 		if ( null === $result ) {
-			return self::resume_error_result( $run_id, 'workflow_resume_run_not_found', sprintf( 'No suspended run was found for run_id `%s`.', $run_id ) );
+			return $this->resume_failure( null, $run_id, 'workflow_resume_run_not_found', sprintf( 'No suspended run was found for run_id `%s`.', $run_id ) );
 		}
 		if ( ! $result->is_suspended() ) {
 			// Idempotency guard: an already-resumed (or never-suspended) run is
@@ -239,10 +243,11 @@ class WP_Agent_Workflow_Runner {
 		$suspension = $result->get_suspension();
 		$spec       = self::spec_from_result( $result );
 		if ( null === $spec ) {
-			return self::resume_error_result( $run_id, 'workflow_resume_spec_unavailable', 'The suspended run has no replayable spec snapshot to resume from.' );
+			return $this->resume_failure( $result, $run_id, 'workflow_resume_spec_unavailable', 'The suspended run has no replayable spec snapshot to resume from.' );
 		}
 
 		$snapshot = is_array( $suspension['context_snapshot'] ?? null ) ? $suspension['context_snapshot'] : array();
+		$metadata = $result->get_metadata();
 		$context  = new WP_Agent_Workflow_Run_Context(
 			array(
 				'inputs'              => is_array( $snapshot['inputs'] ?? null ) ? $snapshot['inputs'] : $result->get_inputs(),
@@ -250,6 +255,10 @@ class WP_Agent_Workflow_Runner {
 				'vars'                => is_array( $snapshot['vars'] ?? null ) ? $snapshot['vars'] : array(),
 				'_workflow_run_id'    => $run_id,
 				'_workflow_store_key' => self::RUN_CONTROL_STORE,
+				// Carry the owning runtime key forward (#567): a resumed run that
+				// suspends again must stamp the runtime onto its new suspension
+				// frame and async payloads.
+				'_workflow_runtime'   => self::string_value( $metadata['_runtime'] ?? '' ),
 			)
 		);
 
@@ -267,7 +276,6 @@ class WP_Agent_Workflow_Runner {
 		// Clear the suspension frame so the resumed run is no longer parked and
 		// the table-free per-run row (metadata._suspension) is not carried
 		// forward once the run reaches a terminal outcome.
-		$metadata = $result->get_metadata();
 		unset( $metadata['_suspension'] );
 		$result = $result->with(
 			array(
@@ -314,22 +322,14 @@ class WP_Agent_Workflow_Runner {
 			$step = $steps[ $step_index ];
 
 			if ( self::is_cancel_requested( $result->get_run_id() ) ) {
-				$result = self::cancelled_result( $result, $step_records );
-				if ( $this->recorder ) {
-					$this->recorder->update( $result );
-				}
-				return $result;
+				return $this->complete_terminal_result( self::cancelled_result( $result, $step_records ) );
 			}
 
 			$record         = self::string_keyed_array( $executor->execute( $step, $context ) );
 			$step_records[] = $record;
 
 			if ( self::is_cancel_requested( $result->get_run_id() ) ) {
-				$result = self::cancelled_result( $result, $step_records );
-				if ( $this->recorder ) {
-					$this->recorder->update( $result );
-				}
-				return $result;
+				return $this->complete_terminal_result( self::cancelled_result( $result, $step_records ) );
 			}
 
 			// Pending / suspend gate — BEFORE the failure gate. The step asked
@@ -351,6 +351,25 @@ class WP_Agent_Workflow_Runner {
 				if ( $this->recorder ) {
 					$this->recorder->update( $result );
 				}
+
+				/**
+				 * Fires once a workflow run is persisted as SUSPENDED.
+				 *
+				 * Generic, kind-agnostic hook: any `_suspend` directive (the
+				 * built-in `parallel` fanout, an `await` external-job wait, or a
+				 * consumer's own kind) lands here after its frame is durably
+				 * persisted. A listener inspects `$suspension['kind']` to decide
+				 * whether it owns follow-up scheduling (e.g. an `await` wait's
+				 * optional `timeout_at` backstop) — this hook carries no
+				 * knowledge of any particular kind itself.
+				 *
+				 * @since 0.15.0
+				 *
+				 * @param WP_Agent_Workflow_Run_Result $result     The suspended run.
+				 * @param array<string,mixed>          $suspension The suspension frame just persisted.
+				 */
+				do_action( 'wp_agent_workflow_run_suspended', $result, $suspension );
+
 				return $result;
 			}
 
@@ -400,33 +419,16 @@ class WP_Agent_Workflow_Runner {
 			)
 		);
 
-		if ( $this->recorder ) {
+		return $this->complete_terminal_result( $result );
+	}
+
+	/** Complete one terminal result after projecting the run-control winner. */
+	private function complete_terminal_result( WP_Agent_Workflow_Run_Result $result, bool $update_recorder = true ): WP_Agent_Workflow_Run_Result {
+		$result = self::authoritative_terminal_result( $result );
+		if ( $update_recorder && $this->recorder ) {
 			$this->recorder->update( $result );
 		}
-		WP_Agent_Run_Control::finish_run(
-			self::RUN_CONTROL_STORE,
-			$result->get_run_id(),
-			$failed ? WP_Agent_Run_Control::STATUS_FAILED : WP_Agent_Run_Control::STATUS_SUCCEEDED
-		);
-
-		/**
-		 * Fires when a workflow run reaches a terminal state through the step loop.
-		 *
-		 * This is the single funnel for a run finishing — whether it ran straight
-		 * through in one request ({@see run()}) or completed via an async resume
-		 * after its parallel branches reconciled ({@see resume()}). It lets an
-		 * async consumer react to completion WITHOUT block-polling the recorder:
-		 * a consumer that dispatched an async fanout can return immediately from
-		 * its own worker and do its finalization here instead, so it never holds a
-		 * queue claim while waiting on the very branches it dispatched.
-		 *
-		 * @since 0.5.0
-		 *
-		 * @param WP_Agent_Workflow_Run_Result $result The terminal run result.
-		 * @param string                       $run_id The run id.
-		 */
 		do_action( 'wp_agent_workflow_run_completed', $result, $result->get_run_id() );
-
 		return $result;
 	}
 
@@ -449,11 +451,16 @@ class WP_Agent_Workflow_Runner {
 	private static function build_suspension_frame( int $step_index, array $step, array $record, WP_Agent_Workflow_Run_Context $context ): array {
 		$directive = is_array( $record['suspend'] ?? null ) ? $record['suspend'] : array();
 		$snapshot  = $context->to_array();
+		$kind      = self::string_value( $directive['kind'] ?? '' );
 
-		return array(
+		$frame = array(
 			'step_index'       => $step_index,
 			'step_id'          => self::string_value( $record['id'] ?? ( $step['id'] ?? '' ) ),
 			'executor_id'      => self::string_value( $directive['executor'] ?? '' ),
+			// Owning runtime key (#567): rides the frame so the durable aggregate
+			// continuation dispatches with it and later callbacks resolve the
+			// run's OWN recorder. Empty for runs started before attribution existed.
+			'runtime'          => self::string_value( $context->to_array()['_workflow_runtime'] ?? '' ),
 			'reason'           => self::string_value( $directive['reason'] ?? '' ),
 			'handles'          => is_array( $directive['handles'] ?? null ) ? array_values( $directive['handles'] ) : array(),
 			'aggregate'        => is_array( $directive['aggregate'] ?? null ) ? $directive['aggregate'] : array(),
@@ -464,6 +471,44 @@ class WP_Agent_Workflow_Runner {
 			),
 			'completed'        => array(),
 		);
+
+		// `await` directive (agents-api#577): a step handler parks the run on an
+		// opaque external `wait_id` instead of a dispatched branch set. `kind` is
+		// generic and additive — every other suspension (the built-in `parallel`
+		// fanout, or a consumer's own kind) simply omits it and the fields below
+		// stay empty. A fresh `generation` is minted per suspension INSTANCE (not
+		// derived from `wait_id`, which is caller-opaque and may in principle be
+		// reused) so a durable timeout scheduled against this exact instance can
+		// tell a stale fire (the run resumed and suspended again) from a live one.
+		if ( 'await' === $kind ) {
+			$frame['kind']       = 'await';
+			$frame['wait_id']    = self::string_value( $directive['wait_id'] ?? '' );
+			$frame['timeout_at'] = isset( $directive['timeout_at'] ) && is_numeric( $directive['timeout_at'] ) ? (int) $directive['timeout_at'] : null;
+			$frame['generation'] = self::generate_wait_generation();
+		}
+
+		return $frame;
+	}
+
+	/**
+	 * Mint a fresh, unguessable identity for one `await` suspension instance.
+	 *
+	 * Self-contained (no dependency on another Workflows file) so a caller that
+	 * only loads the runner — e.g. a minimal pure-PHP harness that never touches
+	 * the reconcile/lock machinery — can still suspend on `await` deterministically.
+	 *
+	 * @since 0.15.0
+	 */
+	private static function generate_wait_generation(): string {
+		if ( function_exists( 'wp_generate_uuid4' ) ) {
+			return wp_generate_uuid4();
+		}
+		try {
+			return bin2hex( random_bytes( 16 ) );
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			return uniqid( 'wait_', true );
+		}
 	}
 
 	/**
@@ -506,17 +551,116 @@ class WP_Agent_Workflow_Runner {
 		);
 	}
 
+	private function resume_failure( ?WP_Agent_Workflow_Run_Result $result, string $run_id, string $code, string $message, bool $update_recorder = true ): WP_Agent_Workflow_Run_Result {
+		if ( null === $result ) {
+			$result = self::resume_error_result( $run_id, $code, $message );
+		} else {
+			$metadata = $result->get_metadata();
+			unset( $metadata['_suspension'] );
+			$result = $result->with(
+				array(
+					'status'   => WP_Agent_Workflow_Run_Result::STATUS_FAILED,
+					'error'    => array(
+						'code'    => $code,
+						'message' => $message,
+					),
+					'ended_at' => time(),
+					'metadata' => $metadata,
+				)
+			);
+		}
+
+		WP_Agent_Run_Control::start_run( self::RUN_CONTROL_STORE, $run_id, array( 'workflow_id' => $result->get_workflow_id() ) );
+		return $this->complete_terminal_result( $result, $update_recorder );
+	}
+
 	/** @phpstan-impure */
 	private static function is_cancel_requested( string $run_id ): bool {
 		return WP_Agent_Run_Control::cancel_requested( self::RUN_CONTROL_STORE, $run_id );
 	}
 
 	/**
+	 * Whether the run-control row returned by `start_run()` already carries a
+	 * cancellation intent staged before this run started. Consuming it at start
+	 * is what makes a pre-start cancel authoritative: the runner terminalizes
+	 * cancelled without executing any steps.
+	 *
+	 * @param array<string,mixed> $control Normalized run-control row.
+	 */
+	private static function consume_pending_cancellation( array $control ): bool {
+		return ! empty( $control['cancelled'] );
+	}
+
+	/**
 	 * @param array<mixed> $step_records Step records completed before cancellation was observed.
 	 */
 	private static function cancelled_result( WP_Agent_Workflow_Run_Result $result, array $step_records ): WP_Agent_Workflow_Run_Result {
-		WP_Agent_Run_Control::finish_run( self::RUN_CONTROL_STORE, $result->get_run_id(), WP_Agent_Run_Control::STATUS_CANCELLED );
+		return self::project_cancelled_result( $result, $step_records );
+	}
 
+	/**
+	 * Commit and project one authoritative terminal workflow outcome.
+	 */
+	public static function authoritative_terminal_result( WP_Agent_Workflow_Run_Result $result ): WP_Agent_Workflow_Run_Result {
+		$status        = WP_Agent_Workflow_Run_Result::STATUS_CANCELLED === $result->get_status()
+			? WP_Agent_Run_Control::STATUS_CANCELLED
+			: ( WP_Agent_Workflow_Run_Result::STATUS_FAILED === $result->get_status() ? WP_Agent_Run_Control::STATUS_FAILED : WP_Agent_Run_Control::STATUS_SUCCEEDED );
+		$authoritative = WP_Agent_Run_Control::finish_run( self::RUN_CONTROL_STORE, $result->get_run_id(), $status );
+		if ( null === $authoritative ) {
+			return $result;
+		}
+
+		$stored_status = WP_Agent_Run_Control::normalize_status( $authoritative['status'] ?? '' );
+		if ( WP_Agent_Run_Control::STATUS_CANCELLED === $stored_status ) {
+			return self::project_cancelled_result( $result, $result->get_steps() );
+		}
+		if ( WP_Agent_Run_Control::STATUS_FAILED === $stored_status ) {
+			$error = $result->get_error();
+			return $result->with(
+				array(
+					'status' => WP_Agent_Workflow_Run_Result::STATUS_FAILED,
+					'error'  => array() !== $error ? $error : array(
+						'code'    => 'workflow_run_failed',
+						'message' => 'The workflow run failed.',
+					),
+				)
+			);
+		}
+		$terminal_errors = array(
+			WP_Agent_Run_Control::STATUS_BUDGET_EXCEEDED => array( 'workflow_run_budget_exceeded', 'The workflow run exceeded its budget.' ),
+			WP_Agent_Run_Control::STATUS_STALLED         => array( 'workflow_run_stalled', 'The workflow run stalled.' ),
+			WP_Agent_Run_Control::STATUS_INTERRUPTED     => array( 'workflow_run_interrupted', 'The workflow run was interrupted.' ),
+		);
+		if ( isset( $terminal_errors[ $stored_status ] ) ) {
+			return $result->with(
+				array(
+					'status'   => WP_Agent_Workflow_Run_Result::STATUS_FAILED,
+					'error'    => array(
+						'code'    => $terminal_errors[ $stored_status ][0],
+						'message' => $terminal_errors[ $stored_status ][1],
+					),
+					'ended_at' => time(),
+				)
+			);
+		}
+		if ( WP_Agent_Run_Control::STATUS_SKIPPED === $stored_status ) {
+			return $result->with( array(
+				'status' => WP_Agent_Workflow_Run_Result::STATUS_SKIPPED,
+				'error'  => array(),
+			) );
+		}
+		if ( in_array( $stored_status, array( WP_Agent_Run_Control::STATUS_SUCCEEDED, WP_Agent_Run_Control::STATUS_COMPLETED ), true ) ) {
+			return $result->with( array(
+				'status' => WP_Agent_Workflow_Run_Result::STATUS_SUCCEEDED,
+				'error'  => array(),
+			) );
+		}
+
+		return $result;
+	}
+
+	/** @param array<mixed> $step_records Steps completed before cancellation won. */
+	private static function project_cancelled_result( WP_Agent_Workflow_Run_Result $result, array $step_records ): WP_Agent_Workflow_Run_Result {
 		return $result->with(
 			array(
 				'status'   => WP_Agent_Workflow_Run_Result::STATUS_CANCELLED,
@@ -934,10 +1078,13 @@ class WP_Agent_Workflow_Runner {
 
 		// Pass the run/step identity alongside the shared context (in a reserved
 		// envelope, not merged into it) so an executor's dispatch() can address
-		// the run without the identity leaking into `${vars.context.*}`.
+		// the run without the identity leaking into `${vars.context.*}`. The
+		// owning runtime key (#567) rides the same envelope so every async
+		// payload the executor enqueues carries it.
 		$dispatch_context = array(
 			'_workflow_run_id'  => $run_id,
 			'_workflow_step_id' => $step_id,
+			'_workflow_runtime' => self::string_value( $context['_workflow_runtime'] ?? '' ),
 			'shared_context'    => $plan['shared_context'],
 		);
 
@@ -1087,10 +1234,10 @@ class WP_Agent_Workflow_Runner {
 		foreach ( array_values( $items ) as $index => $item ) {
 			$descriptors[] = array(
 				'key'               => (string) $index,
-				'index'            => $index,
-				'item'             => $item,
-				'steps'            => $steps,
-				'branch_vars'      => array(
+				'index'             => $index,
+				'item'              => $item,
+				'steps'             => $steps,
+				'branch_vars'       => array(
 					$as       => $item,
 					$index_as => $index,
 				),
@@ -1127,10 +1274,10 @@ class WP_Agent_Workflow_Runner {
 
 		return array(
 			'key'               => $role,
-			'role'             => $role,
-			'required'         => ! empty( $branch_spec['required'] ),
-			'steps'            => is_array( $branch_spec['steps'] ?? null ) ? $branch_spec['steps'] : array(),
-			'branch_vars'      => array(
+			'role'              => $role,
+			'required'          => ! empty( $branch_spec['required'] ),
+			'steps'             => is_array( $branch_spec['steps'] ?? null ) ? $branch_spec['steps'] : array(),
+			'branch_vars'       => array(
 				'context' => $shared_context,
 				'role'    => $role_contract,
 			),
@@ -1584,23 +1731,12 @@ class WP_Agent_Workflow_Runner {
 	}
 
 	/**
-	 * Return the filtered default handler map for nested step execution.
+	 * Return the registry's default handler map for nested step execution.
 	 *
 	 * @return array<string,mixed>
 	 */
 	private static function default_step_handlers(): array {
-		/** @var array<string,mixed> $handlers */
-		$handlers = (array) apply_filters(
-			'wp_agent_workflow_step_handlers',
-			array(
-				'ability'  => array( __CLASS__, 'default_ability_handler' ),
-				'agent'    => array( __CLASS__, 'default_agent_handler' ),
-				'foreach'  => array( __CLASS__, 'default_foreach_handler' ),
-				'parallel' => array( __CLASS__, 'default_parallel_handler' ),
-			)
-		);
-
-		return $handlers;
+		return WP_Agent_Workflow_Step_Type_Registry::handlers();
 	}
 
 	/**

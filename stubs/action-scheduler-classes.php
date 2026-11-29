@@ -41,6 +41,11 @@ abstract class ActionScheduler_Store {
 		throw new \RuntimeException( 'stub' );
 	}
 
+	/** @param int|string $action_id Action id. */
+	public function fetch_action( $action_id ): ActionScheduler_Action {
+		throw new \RuntimeException( 'stub' );
+	}
+
 	/**
 	 * @param int                 $max_actions Maximum actions to claim.
 	 * @param \DateTime|null      $before_date Claim actions scheduled before this date.
@@ -52,6 +57,47 @@ abstract class ActionScheduler_Store {
 	}
 
 	public function release_claim( ActionScheduler_ActionClaim $claim ): void {}
+
+	/** @param int|string $action_id Action id. */
+	public function cancel_action( $action_id ): void {}
+}
+
+/**
+ * A stored action's own schedule (recurrence + next-run date). Concrete
+ * subclasses in real Action Scheduler include
+ * `ActionScheduler_IntervalSchedule` (recurring, `get_recurrence()` returns
+ * the interval in seconds) and `ActionScheduler_CronSchedule` (recurring,
+ * `get_recurrence()` returns the cron expression); non-recurring schedules
+ * return `false` from `is_recurring()`.
+ */
+abstract class ActionScheduler_Schedule {
+	public function is_recurring(): bool {
+		return false;
+	}
+
+	/** @return int|string|null */
+	public function get_recurrence() {
+		return null;
+	}
+}
+
+class ActionScheduler_Action {
+	public function get_hook(): string {
+		return '';
+	}
+
+	/** @return array<array-key,mixed> */
+	public function get_args(): array {
+		return array();
+	}
+
+	public function get_group(): string {
+		return '';
+	}
+
+	public function get_schedule(): ActionScheduler_Schedule {
+		throw new \RuntimeException( 'stub' );
+	}
 }
 
 /**
@@ -82,7 +128,9 @@ class ActionScheduler {
  * Resets stale claims / marks abandoned actions failed.
  */
 class ActionScheduler_QueueCleaner {
-	public function __construct( ?ActionScheduler_Store $store = null, int $batch_size = 20 ) {}
+	public function __construct( ?ActionScheduler_Store $store = null, int $batch_size = 20 ) {
+		unset( $store, $batch_size );
+	}
 
 	/**
 	 * @return array<int,int|string>

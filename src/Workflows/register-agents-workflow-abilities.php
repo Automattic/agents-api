@@ -3,7 +3,8 @@
  * Canonical workflow ability registrations.
  *
  * Three abilities, all dispatchers — agents-api itself ships no runner;
- * consumers register a runtime via the `wp_agent_workflow_handler` filter:
+ * consumers register a runtime via `register_workflow_runtime_handler()`
+ * (the `wp_agent_workflow_runtime_handlers` filter):
  *
  *   - `agents/run-workflow`      — execute a workflow by id (or inline spec).
  *   - `agents/validate-workflow` — structural validate (no DB / runtime touch).
@@ -53,7 +54,7 @@ add_action(
 				AGENTS_RUN_WORKFLOW_ABILITY,
 				array(
 					'label'               => 'Run Workflow',
-					'description'         => 'Canonical entry point for running a registered workflow. Dispatches to whichever runtime is registered via the wp_agent_workflow_handler filter.',
+					'description'         => 'Canonical entry point for running a registered workflow. Routes to the runtime that owns the target workflow via the wp_agent_workflow_runtime_handlers map. When no runtime is identifiable, dispatches to the single registered handler if exactly one is registered; zero or more than one is an error.',
 					'category'            => 'agents-api',
 					'input_schema'        => agents_run_workflow_input_schema(),
 					'output_schema'       => agents_run_workflow_output_schema(),
@@ -205,28 +206,120 @@ add_action(
 );
 
 /**
- * Dispatch a workflow run to the registered runtime.
+ * Resolve the owning runtime key that should route a `agents/run-workflow`
+ * dispatch (#567).
+ *
+ * Resolution order:
+ *
+ *   1. Explicit `runtime` input — the caller targets a runtime directly. This
+ *      is the only way to route an inline `spec` or a store-owned workflow
+ *      that is not in the in-memory registry.
+ *   2. The registered workflow's spec `meta['runtime']` — a spec declares its
+ *      owning runtime key in its free-form `meta` map when it is registered,
+ *      so dispatches by `workflow_id` route to the registering runtime.
+ *   3. Empty string — no runtime is identifiable. The dispatcher then applies
+ *      the unattributed-dispatch rule: {@see agents_run_workflow_dispatch()}.
+ *
+ * @since 0.13.0
+ *
+ * @param array<mixed> $input Canonical run-workflow input.
+ * @return string The owning runtime key, or '' when unidentifiable.
+ */
+function agents_workflow_resolve_dispatch_runtime( array $input ): string {
+	$explicit = is_string( $input['runtime'] ?? null ) ? trim( $input['runtime'] ) : '';
+	if ( '' !== $explicit ) {
+		return $explicit;
+	}
+
+	$workflow_id = is_string( $input['workflow_id'] ?? null ) ? $input['workflow_id'] : '';
+	if ( '' === $workflow_id ) {
+		return '';
+	}
+
+	$spec = WP_Agent_Workflow_Registry::find( $workflow_id );
+	if ( null === $spec ) {
+		return '';
+	}
+
+	$meta = $spec->get_meta();
+	return is_string( $meta['runtime'] ?? null ) ? trim( $meta['runtime'] ) : '';
+}
+
+/**
+ * Dispatch a workflow run to the runtime that owns the target workflow.
+ *
+ * Routing is scoped by the run's owning runtime key (#567): when a runtime is
+ * identifiable (explicit `runtime` input, or the target workflow's registered
+ * spec `meta['runtime']`), the dispatcher looks it up in the runtime-scoped
+ * handler map ({@see 'wp_agent_workflow_runtime_handlers'}) and calls ONLY the
+ * handler registered under that key. Two consumers on one site can each
+ * register a handler and neither receives the other's dispatches. An
+ * attributed runtime with no matching entry is a `no_handler` error — there is
+ * no fallback to any other registered handler.
+ *
+ * When no runtime is identifiable (no explicit `runtime` input and no
+ * registered spec `meta['runtime']`), the unattributed-dispatch rule applies:
+ * exactly one registered handler dispatches unambiguously; zero registered
+ * handlers is the same `no_handler` error; more than one registered handler
+ * is `agents_run_workflow_ambiguous_runtime` — the dispatcher can't guess
+ * which of several runtimes should own an unattributed run, so the caller
+ * must supply an explicit `runtime` input.
  *
  * @since  0.103.0
+ * @since  0.13.0 Routes by owning runtime key via `wp_agent_workflow_runtime_handlers`.
+ * @since  0.16.0 Removed the first-callable-wins fallback (#572). Unattributed
+ *                dispatch now requires exactly one registered handler.
  *
  * @param  array<mixed> $input Canonical run-workflow input.
- * @return array<mixed>|\WP_Error Canonical output, or WP_Error if no runtime is registered.
+ * @return array<mixed>|\WP_Error Canonical output, or WP_Error if the handler can't be resolved unambiguously.
  */
 function agents_run_workflow_dispatch( array $input ) {
+	$runtime = agents_workflow_resolve_dispatch_runtime( $input );
+
 	/**
-	 * Filter the workflow runtime handler.
+	 * Filter the runtime-scoped workflow handler map (#567).
 	 *
-	 * Consumers register a callable that accepts the canonical input array
-	 * and returns either the canonical output or WP_Error. The first hook
-	 * to return a callable wins.
+	 * Consumers register their handler keyed by the opaque runtime key they
+	 * own: array<string runtime, callable handler>. A handler receives the
+	 * canonical input array and returns either the canonical output or
+	 * WP_Error.
 	 *
-	 * @since 0.103.0
+	 * Use {@see register_workflow_runtime_handler()} to add an entry.
 	 *
-	 * @param callable|null $handler Currently registered handler. Null when
-	 *                               no runtime has registered.
-	 * @param array<mixed>         $input   The canonical input being dispatched.
+	 * @since 0.13.0
+	 *
+	 * @param array<string,callable> $handlers Runtime key → handler map. Empty by default.
+	 * @param string                 $runtime  The resolved owning runtime key ('' when unattributed).
+	 * @param array<mixed>           $input    The canonical input being dispatched.
 	 */
-	$handler = apply_filters( 'wp_agent_workflow_handler', null, $input );
+	$handlers = (array) apply_filters( 'wp_agent_workflow_runtime_handlers', array(), $runtime, $input );
+
+	if ( '' !== $runtime ) {
+		// Attributed dispatch: exactly the entry matching the target
+		// workflow's owning runtime, or `no_handler` — no fallback to any
+		// other registered handler.
+		$handler = $handlers[ $runtime ] ?? null;
+	} elseif ( 1 === count( $handlers ) ) {
+		// Unattributed dispatch: unambiguous only when exactly one runtime
+		// is registered on the site.
+		$handler = reset( $handlers );
+	} elseif ( count( $handlers ) > 1 ) {
+		$ambiguous_keys = array_keys( $handlers );
+		sort( $ambiguous_keys );
+
+		/** This action is documented below. */
+		do_action( 'agents_run_workflow_dispatch_failed', 'agents_run_workflow_ambiguous_runtime', $input );
+
+		return new \WP_Error(
+			'agents_run_workflow_ambiguous_runtime',
+			sprintf(
+				'agents/run-workflow could not identify an owning runtime and more than one runtime is registered (%s). Pass an explicit `runtime` input, or register the target workflow\'s spec with meta.runtime.',
+				implode( ', ', $ambiguous_keys )
+			)
+		);
+	} else {
+		$handler = null;
+	}
 
 	if ( ! is_callable( $handler ) ) {
 		/**
@@ -235,14 +328,16 @@ function agents_run_workflow_dispatch( array $input ) {
 		 *
 		 * @since 0.103.0
 		 *
-		 * @param string $reason Always `'no_handler'` for this branch.
+		 * @param string $reason Always `'no_handler'` for this branch (or
+		 *                       `'agents_run_workflow_ambiguous_runtime'` for
+		 *                       the ambiguous-runtime branch above).
 		 * @param array<mixed>  $input  The canonical input that was rejected.
 		 */
 		do_action( 'agents_run_workflow_dispatch_failed', 'no_handler', $input );
 
 		return new \WP_Error(
 			'agents_run_workflow_no_handler',
-			'No agents/run-workflow handler is registered. Install a consumer plugin that registers a runtime, or add a callable to the wp_agent_workflow_handler filter.'
+			'No agents/run-workflow handler is registered for this dispatch. Install a consumer plugin that registers a runtime via register_workflow_runtime_handler(), or pass a `runtime` input matching a registered handler.'
 		);
 	}
 
@@ -479,6 +574,10 @@ function agents_run_workflow_input_schema(): array {
 				'type'        => array( 'string', 'null' ),
 				'description' => 'Id of a registered or stored workflow to run. Pass `null` to run an inline `spec` instead.',
 			),
+			'runtime'     => array(
+				'type'        => array( 'string', 'null' ),
+				'description' => 'Owning runtime key to route the dispatch to (#567). Opaque, consumer-chosen. Overrides the registered workflow spec\'s meta.runtime; omit to route by the spec, or when exactly one runtime handler is registered on the site. Required when more than one runtime handler is registered and the spec has no meta.runtime.',
+			),
 			'spec'        => array(
 				'type'        => array( 'object', 'null' ),
 				'description' => 'Inline workflow spec to run. Use when the workflow is not (yet) persisted. Either `workflow_id` or `spec` must be provided.',
@@ -618,26 +717,27 @@ function agents_workflow_string( mixed $value ): string {
 }
 
 /**
- * Convenience helper for consumers: register a callable as the workflow
- * runtime handler.
+ * Convenience helper for consumers: register a callable as the handler for ONE
+ * runtime key (#567). The dispatcher routes only dispatches whose owning
+ * runtime matches `$runtime` to this handler — registering here never captures
+ * another runtime's dispatches.
  *
- * @since 0.103.0
+ * @since 0.13.0
  *
+ * @param string   $runtime  Opaque runtime key this handler owns.
  * @param callable $handler  Receives the canonical input array, returns the
  *                           canonical output array or WP_Error.
  * @param int      $priority Filter priority. Default 10.
  */
-function register_workflow_handler( callable $handler, int $priority = 10 ): void {
+function register_workflow_runtime_handler( string $runtime, callable $handler, int $priority = 10 ): void {
 	add_filter(
-		'wp_agent_workflow_handler',
-		static function ( $existing, array $input ) use ( $handler ) {
-			unset( $input );
-			if ( null !== $existing ) {
-				return $existing;
-			}
-			return $handler;
+		'wp_agent_workflow_runtime_handlers',
+		static function ( array $handlers, string $resolved, array $input ) use ( $runtime, $handler ) {
+			unset( $resolved, $input );
+			$handlers[ $runtime ] = $handler;
+			return $handlers;
 		},
 		$priority,
-		2
+		3
 	);
 }

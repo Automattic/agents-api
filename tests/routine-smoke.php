@@ -111,6 +111,8 @@ if ( ! function_exists( 'as_enqueue_async_action' ) ) {
 }
 
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine.php';
+require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-option-lock.php';
+require_once __DIR__ . '/../src/Routines/interface-wp-agent-routine-backend.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-registry.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-action-scheduler-bridge.php';
 
@@ -244,7 +246,7 @@ smoke_assert( true, null !== $run_now_event && $run_now_event['arg'] instanceof 
 
 // 7. Action Scheduler bridge uses one stable associative args shape.
 $GLOBALS['routine_as_calls'] = array();
-$scheduled_routine = new WP_Agent_Routine(
+$scheduled_routine           = new WP_Agent_Routine(
 	'daily-check',
 	array(
 		'agent'    => 'commander',
@@ -252,9 +254,9 @@ $scheduled_routine = new WP_Agent_Routine(
 	)
 );
 
-WP_Agent_Routine_Action_Scheduler_Bridge::register( $scheduled_routine );
-WP_Agent_Routine_Action_Scheduler_Bridge::unregister( 'daily-check' );
-WP_Agent_Routine_Action_Scheduler_Bridge::run_now( $scheduled_routine );
+WP_Agent_Routine_Action_Scheduler_Bridge::instance()->register( $scheduled_routine );
+WP_Agent_Routine_Action_Scheduler_Bridge::instance()->unregister( 'daily-check' );
+WP_Agent_Routine_Action_Scheduler_Bridge::instance()->run_now( $scheduled_routine );
 
 $args_for_call = static function ( string $fn, int $index ): ?array {
 	$matches = array_values( array_filter(
@@ -264,9 +266,19 @@ $args_for_call = static function ( string $fn, int $index ): ?array {
 	return isset( $matches[ $index ]['args'] ) && is_array( $matches[ $index ]['args'] ) ? $matches[ $index ]['args'] : null;
 };
 
-smoke_assert( array( 'routine_id' => 'daily-check' ), $args_for_call( 'unschedule', 0 ), 'bridge register unschedules by routine_id arg', $failures, $passes );
+// This harness does not shim as_get_scheduled_actions(), so the bridge's
+// idempotency check always finds nothing pending — register() on a
+// never-before-seen routine id goes straight to scheduling, with no
+// unschedule call at all (the whole point of the idempotent-register fix:
+// an unconditional unschedule is no longer part of the happy path). The
+// only 'unschedule' call in this sequence is therefore unregister()'s.
+$unschedule_calls = array_values( array_filter(
+	$GLOBALS['routine_as_calls'],
+	static fn( array $call ): bool => 'unschedule' === $call['fn']
+) );
+smoke_assert( 1, count( $unschedule_calls ), 'exactly one unschedule call total: register() with nothing pending issues none', $failures, $passes );
+smoke_assert( array( 'routine_id' => 'daily-check' ), $unschedule_calls[0]['args'] ?? null, 'bridge unregister unschedules by routine_id arg', $failures, $passes );
 smoke_assert( array( 'routine_id' => 'daily-check' ), $args_for_call( 'recurring', 0 ), 'bridge register schedules by routine_id arg', $failures, $passes );
-smoke_assert( array( 'routine_id' => 'daily-check' ), $args_for_call( 'unschedule', 1 ), 'bridge unregister unschedules by routine_id arg', $failures, $passes );
 smoke_assert( array( 'routine_id' => 'daily-check' ), $args_for_call( 'enqueue', 0 ), 'bridge run_now enqueues by routine_id arg', $failures, $passes );
 
 // All three verbs return WP_Error('not_registered') for unknown ids.

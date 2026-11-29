@@ -220,7 +220,9 @@ smoke_assert( true, agents_chat_permission( array() ), 'permission_filter_widens
 
 // 8. Schemas exist with the expected required fields.
 $in = agents_chat_input_schema();
-smoke_assert( array( 'agent', 'message' ), $in['required'] ?? array(), 'input_schema_required_fields', $failures, $passes );
+smoke_assert( array( 'agent' ), $in['required'] ?? array(), 'input_schema_required_fields', $failures, $passes );
+smoke_assert( true, isset( $in['properties']['input_messages'] ), 'input_schema_has_canonical_input_messages', $failures, $passes );
+smoke_assert( true, isset( $in['properties']['structured_output']['properties']['schema'] ), 'input_schema_has_structured_output', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['client_context'] ), 'input_schema_has_client_context', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['workspace']['properties']['workspace_type'] ), 'input_schema_has_canonical_workspace', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['session_owner'] ), 'input_schema_has_session_owner', $failures, $passes );
@@ -245,8 +247,15 @@ smoke_assert( true, isset( $in['properties']['principal']['properties']['auth_so
 
 $out_schema = agents_chat_output_schema();
 smoke_assert( array( 'session_id', 'reply' ), $out_schema['required'] ?? array(), 'output_schema_required_fields', $failures, $passes );
+smoke_assert( true, array_key_exists( 'structured_output', $out_schema['properties'] ?? array() ), 'output_schema_has_additive_structured_output', $failures, $passes );
 smoke_assert( array( 1 ), $out_schema['properties']['metadata']['properties']['agents_api']['properties']['tool_observability']['properties']['version']['enum'] ?? array(), 'output_schema_documents_tool_observability_v1', $failures, $passes );
 smoke_assert( array( 'pending', 'succeeded', 'failed', 'rejected' ), $out_schema['properties']['metadata']['properties']['agents_api']['properties']['tool_observability']['properties']['calls']['items']['properties']['status']['enum'] ?? array(), 'output_schema_documents_tool_statuses', $failures, $passes );
+smoke_assert( AgentsAPI\AI\WP_Agent_Run_Outcome::statuses(), $out_schema['properties']['status']['enum'] ?? array(), 'output_schema_documents_canonical_statuses', $failures, $passes );
+smoke_assert( array( 'status', 'request_id', 'tool_name', 'tool_call_id', 'parameters', 'run_id', 'timeout_at', 'runtime', 'metadata' ), $out_schema['properties']['runtime_tool_pending']['required'] ?? array(), 'output_schema_requires_canonical_pending_request_fields', $failures, $passes );
+smoke_assert( array( AgentsAPI\AI\WP_Agent_Runtime_Tool_Request::STATUS_PENDING ), $out_schema['properties']['runtime_tool_pending']['properties']['status']['enum'] ?? array(), 'output_schema_limits_pending_request_status', $failures, $passes );
+smoke_assert( array( 'schema', 'version', 'status', 'completed', 'stop_reason', 'retryable' ), $out_schema['properties']['run_outcome']['required'] ?? array(), 'output_schema_requires_canonical_run_outcome_fields', $failures, $passes );
+smoke_assert( array( AgentsAPI\AI\WP_Agent_Run_Outcome::SCHEMA ), $out_schema['properties']['run_outcome']['properties']['schema']['enum'] ?? array(), 'output_schema_limits_run_outcome_schema', $failures, $passes );
+smoke_assert( array( AgentsAPI\AI\WP_Agent_Run_Outcome::VERSION ), $out_schema['properties']['run_outcome']['properties']['version']['enum'] ?? array(), 'output_schema_limits_run_outcome_version', $failures, $passes );
 
 // 9. Runtime principal input is normalized before dispatch and has a scoped permission filter.
 smoke_reset_chat_filters();
@@ -329,6 +338,35 @@ $failed_claim = agents_chat_run_claimed(
 $failed_run = AgentsAPI\AI\WP_Agent_Chat_Run_Control::get_run( 'failed-claim-1' );
 smoke_assert( true, $failed_claim instanceof WP_Error, 'run_claimed_runtime_error_propagates', $failures, $passes );
 smoke_assert( AgentsAPI\AI\WP_Agent_Chat_Run_Control::STATUS_FAILED, $failed_run['status'] ?? null, 'run_claimed_runtime_error_terminalizes_pending_run', $failures, $passes );
+
+$claimed_lock = new class() implements AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Lock {
+	public function acquire_session_lock( string $session_id, int $ttl_seconds = 300 ): ?string { unset( $session_id, $ttl_seconds ); return null; }
+	public function release_session_lock( string $session_id, string $lock_token ): bool { unset( $session_id, $lock_token ); return false; }
+};
+$claimed_lock_turns = 0;
+$claimed_lock_result = agents_chat_run_claimed(
+	array( 'agent' => 'x', 'message' => 'locked', 'run_id' => 'claimed-lock-contention-1' ),
+	static function ( array $claimed_input ) use ( $claimed_lock, &$claimed_lock_turns ): array {
+		return AgentsAPI\AI\WP_Agent_Conversation_Loop::run(
+			array( array( 'role' => 'user', 'content' => 'locked' ) ),
+			static function () use ( &$claimed_lock_turns ): array { ++$claimed_lock_turns; return array(); },
+			array(
+				'run_id'                => $claimed_input['run_id'],
+				'transcript_session_id' => 'claimed-lock-session-1',
+				'transcript_lock'       => $claimed_lock,
+				'context'               => array( '_agents_run_claim_token' => $claimed_input['_agents_run_claim_token'] ),
+			)
+		);
+	}
+);
+$claimed_lock_run = AgentsAPI\AI\WP_Agent_Chat_Run_Control::get_run( 'claimed-lock-contention-1' );
+smoke_assert( false, $claimed_lock_result instanceof WP_Error, 'run_claimed_lock_contention_returns_typed_loop_result', $failures, $passes );
+smoke_assert( 'failed', $claimed_lock_result['status'] ?? null, 'run_claimed_lock_contention_result_is_failed', $failures, $passes );
+smoke_assert( 'transcript_lock_contention', $claimed_lock_result['failure']['type'] ?? null, 'run_claimed_lock_contention_preserves_busy_type', $failures, $passes );
+smoke_assert( true, $claimed_lock_result['failure']['retryable'] ?? false, 'run_claimed_lock_contention_is_retryable', $failures, $passes );
+smoke_assert( 0, $claimed_lock_turns, 'run_claimed_lock_contention_starts_no_provider_turn', $failures, $passes );
+smoke_assert( 1, count( $claimed_lock_result['messages'] ?? array() ), 'run_claimed_lock_contention_does_not_mutate_transcript', $failures, $passes );
+smoke_assert( AgentsAPI\AI\WP_Agent_Chat_Run_Control::STATUS_FAILED, $claimed_lock_run['status'] ?? null, 'run_claimed_lock_contention_terminalizes_preclaim', $failures, $passes );
 
 $canonical_id = agents_chat_run_claimed(
 	array( 'agent' => 'runtime-local-agent', 'message' => 'hi', 'session_id' => 'runtime-s-1', 'run_id' => 'claimed-id-1', 'principal' => $runtime_principal ),

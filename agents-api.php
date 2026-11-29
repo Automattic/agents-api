@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Agents API
  * Description: WordPress-shaped agent runtime substrate.
- * Version: 0.7.0
+ * Version: 0.17.0
  * Requires at least: 7.0
  * Tested up to: 7.0
  * Requires PHP: 8.1
@@ -37,19 +37,24 @@ if ( defined( 'AGENTS_API_LOADED' ) ) {
 	// absent, without repeating registration side effects.
 	$agents_api_load_symbol_file = static function ( string $file ): void {
 		$namespace = '';
-		$tokens    = token_get_all( (string) file_get_contents( $file ) );
-		$count     = count( $tokens );
+		// Local plugin source, not a remote URL; wp_remote_get() does not apply.
+		$tokens = token_get_all( (string) file_get_contents( $file ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		$count  = count( $tokens );
 
-		for ( $index = 0; $index < $count; ++$index ) {
+		// Single cursor over the token stream; nested scans advance it deliberately.
+		$index = 0;
+		while ( $index < $count ) {
 			$token = $tokens[ $index ];
+			++$index;
 			if ( ! is_array( $token ) ) {
 				continue;
 			}
 
 			if ( T_NAMESPACE === $token[0] ) {
 				$namespace = '';
-				for ( ++$index; $index < $count; ++$index ) {
+				while ( $index < $count ) {
 					$namespace_token = $tokens[ $index ];
+					++$index;
 					if ( ';' === $namespace_token || '{' === $namespace_token ) {
 						break;
 					}
@@ -63,9 +68,13 @@ if ( defined( 'AGENTS_API_LOADED' ) ) {
 			if ( ! in_array( $token[0], array( T_CLASS, T_INTERFACE, T_TRAIT ), true ) ) {
 				continue;
 			}
+			if ( T_CLASS === $token[0] && T_DOUBLE_COLON === ( $tokens[ $index - 2 ][0] ?? null ) ) {
+				continue;
+			}
 
-			for ( ++$index; $index < $count; ++$index ) {
+			while ( $index < $count ) {
 				$symbol_token = $tokens[ $index ];
+				++$index;
 				if ( is_array( $symbol_token ) && T_STRING === $symbol_token[0] ) {
 					$namespace = trim( $namespace );
 					$symbol    = '' === $namespace ? $symbol_token[1] : $namespace . '\\' . $symbol_token[1];
@@ -78,9 +87,11 @@ if ( defined( 'AGENTS_API_LOADED' ) ) {
 		}
 	};
 
-	$agents_api_symbol_files = array_merge(
-		glob( __DIR__ . '/src/*/class-*.php' ) ?: array(),
-		glob( __DIR__ . '/src/*/interface-*.php' ) ?: array(),
+	$agents_api_class_files     = glob( __DIR__ . '/src/*/class-*.php' );
+	$agents_api_interface_files = glob( __DIR__ . '/src/*/interface-*.php' );
+	$agents_api_symbol_files    = array_merge(
+		is_array( $agents_api_class_files ) ? $agents_api_class_files : array(),
+		is_array( $agents_api_interface_files ) ? $agents_api_interface_files : array(),
 		array( __DIR__ . '/src/Channels/register-default-agents-chat-handler.php' )
 	);
 	foreach ( $agents_api_symbol_files as $agents_api_symbol_file ) {
@@ -235,6 +246,8 @@ require_once AGENTS_API_PATH . 'src/Runtime/interface-wp-agent-run-control-store
 require_once AGENTS_API_PATH . 'src/Runtime/interface-wp-agent-workspace-run-control-store.php';
 require_once AGENTS_API_PATH . 'src/Runtime/interface-wp-agent-atomic-run-control-store.php';
 require_once AGENTS_API_PATH . 'src/Runtime/interface-wp-agent-atomic-workspace-run-control-store.php';
+require_once AGENTS_API_PATH . 'src/Runtime/interface-wp-agent-exclusive-run-control-store.php';
+require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-run-control-store-exception.php';
 require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-option-run-control-store.php';
 require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-run-control.php';
 require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-run-result-envelope.php';
@@ -244,6 +257,8 @@ require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-run-outcome.php';
 require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-runtime-package-run-request.php';
 require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-runtime-package-run-result.php';
 require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-conversation-result.php';
+require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-structured-output-request.php';
+require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-structured-output-capability-exception.php';
 require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-chat-run-control.php';
 require_once AGENTS_API_PATH . 'src/Tasks/class-wp-agent-task-run-control.php';
 require_once AGENTS_API_PATH . 'src/Runtime/class-wp-agent-conversation-loop.php';
@@ -252,6 +267,7 @@ require_once AGENTS_API_PATH . 'src/Tools/class-wp-agent-tool-call.php';
 require_once AGENTS_API_PATH . 'src/Tools/class-wp-agent-tool-result.php';
 require_once AGENTS_API_PATH . 'src/Tools/class-wp-agent-tool-executor.php';
 require_once AGENTS_API_PATH . 'src/Tools/class-wp-agent-ability-tool-executor.php';
+require_once AGENTS_API_PATH . 'src/Tools/class-wp-agent-default-chat-tool-executor.php';
 require_once AGENTS_API_PATH . 'src/Tools/class-wp-agent-tool-executor-registry.php';
 require_once AGENTS_API_PATH . 'src/Tools/class-wp-agent-tool-execution-core.php';
 require_once AGENTS_API_PATH . 'src/Tools/class-wp-agent-tool-source-registry.php';
@@ -294,12 +310,16 @@ require_once AGENTS_API_PATH . 'src/Channels/class-wp-agent-channel.php';
 require_once AGENTS_API_PATH . 'src/Channels/register-agents-chat-ability.php';
 require_once AGENTS_API_PATH . 'src/Channels/register-default-agents-chat-handler.php';
 require_once AGENTS_API_PATH . 'src/Channels/register-agents-chat-run-control-abilities.php';
+require_once AGENTS_API_PATH . 'src/Channels/register-agents-chat-run-write-abilities.php';
 require_once AGENTS_API_PATH . 'src/Runtime/register-runtime-package-run-ability.php';
 require_once AGENTS_API_PATH . 'src/Tasks/register-agents-task-abilities.php';
 require_once AGENTS_API_PATH . 'src/Channels/register-frontend-chat-rest-route.php';
+require_once AGENTS_API_PATH . 'src/Channels/register-frontend-chat-session-list-rest-route.php';
 require_once AGENTS_API_PATH . 'src/Channels/register-agents-chat-jsonrpc-route.php';
 require_once AGENTS_API_PATH . 'src/Channels/register-agents-dispatch-message-ability.php';
 require_once AGENTS_API_PATH . 'src/Workflows/class-wp-agent-workflow-bindings.php';
+require_once AGENTS_API_PATH . 'src/Workflows/class-wp-agent-workflow-step-type-registry.php';
+require_once AGENTS_API_PATH . 'src/Workflows/register-workflow-step-types.php';
 require_once AGENTS_API_PATH . 'src/Workflows/class-wp-agent-workflow-spec-validator.php';
 require_once AGENTS_API_PATH . 'src/Workflows/class-wp-agent-workflow-spec.php';
 require_once AGENTS_API_PATH . 'src/Workflows/class-wp-agent-workflow-run-result.php';
@@ -323,12 +343,16 @@ require_once AGENTS_API_PATH . 'src/Workflows/register-agents-workflow-abilities
 require_once AGENTS_API_PATH . 'src/Workflows/class-wp-agent-workflow-reconcile-lock.php';
 require_once AGENTS_API_PATH . 'src/Workflows/register-reconcile-workflow-branch.php';
 require_once AGENTS_API_PATH . 'src/Workflows/register-workflow-branch-executor.php';
+require_once AGENTS_API_PATH . 'src/Workflows/register-workflow-await.php';
 require_once AGENTS_API_PATH . 'src/Workflows/register-workflow-bridge-sync.php';
 require_once AGENTS_API_PATH . 'src/Workflows/register-action-scheduler-listener.php';
 require_once AGENTS_API_PATH . 'src/Routines/class-wp-agent-routine.php';
+require_once AGENTS_API_PATH . 'src/Routines/interface-wp-agent-routine-backend.php';
+require_once AGENTS_API_PATH . 'src/Routines/class-wp-agent-routine-option-lock.php';
 require_once AGENTS_API_PATH . 'src/Routines/class-wp-agent-routine-registry.php';
 require_once AGENTS_API_PATH . 'src/Routines/class-wp-agent-routine-action-scheduler-bridge.php';
 require_once AGENTS_API_PATH . 'src/Routines/register-routines.php';
+require_once AGENTS_API_PATH . 'src/Routines/register-routine-abilities.php';
 require_once AGENTS_API_PATH . 'src/Routines/register-routine-bridge-sync.php';
 require_once AGENTS_API_PATH . 'src/Routines/register-action-scheduler-listener.php';
 require_once AGENTS_API_PATH . 'src/Triggers/class-wp-agent-event-trigger.php';
