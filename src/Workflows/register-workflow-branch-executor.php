@@ -70,7 +70,7 @@ add_filter(
 
 // 2. Per-branch action: rehydrate → run via shared run_branch_steps() → reconcile.
 add_action(
-	WP_Agent_Workflow_Action_Scheduler_Branch_Executor::BRANCH_HOOK,
+	'wp_agent_workflow_branch_run',
 	/**
 	 * @param array<string,mixed> $payload Action payload: { run_id, handle_id, branch }.
 	 */
@@ -110,7 +110,7 @@ add_action(
 
 // 3a. Reconcile-only retry: read the persisted terminal result and merge it.
 add_action(
-	WP_Agent_Workflow_Action_Scheduler_Branch_Executor::RECONCILE_HOOK,
+	'wp_agent_workflow_branch_reconcile',
 	/**
 	 * @param array<string,mixed> $payload Action payload: { run_id, handle_id, result_ref, context_ref }.
 	 */
@@ -123,7 +123,7 @@ add_action(
 
 // 3b. Resume action: AS claimed it exactly once → re-check SUSPENDED → resume.
 add_action(
-	WP_Agent_Workflow_Action_Scheduler_Branch_Executor::AGGREGATE_HOOK,
+	'wp_agent_workflow_run_aggregate',
 	static function ( $payload = array() ): void {
 		WP_Agent_Workflow_Action_Scheduler_Branch_Executor::run_aggregate_action( is_array( $payload ) ? $payload : array() );
 	},
@@ -132,7 +132,7 @@ add_action(
 );
 
 add_action(
-	WP_Agent_Workflow_Action_Scheduler_Branch_Executor::RESUME_HOOK,
+	'wp_agent_workflow_run_resume',
 	/**
 	 * @param array<string,mixed> $payload Action payload: { run_id, suspension_id }.
 	 */

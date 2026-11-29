@@ -9,7 +9,7 @@
  * https://github.com/Automattic/agents-api/issues/100 and routes execution
  * to whichever runtime registered itself via the `wp_agent_chat_handler` filter.
  * Agents API ships a provider-agnostic default runtime as a low-priority
- * fallback (see register-default-agents-chat-handler.php), so a vanilla install
+ * fallback (see class-wp-agent-default-chat-handler.php), so a vanilla install
  * runs an agent loop natively. Consumers register their own runtime in their
  * bootstrap at the default priority to take over.
  *
@@ -46,15 +46,6 @@ use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Run_Outcome;
 
 defined( 'ABSPATH' ) || exit;
-
-if ( ! class_exists( WP_Agent_Chat_Run_Control::class ) ) {
-	require_once dirname( __DIR__ ) . '/Runtime/class-wp-agent-chat-run-control.php';
-}
-
-if ( ! class_exists( WP_Agent_Run_Outcome::class ) ) {
-	require_once dirname( __DIR__ ) . '/Runtime/class-wp-agent-run-control.php';
-	require_once dirname( __DIR__ ) . '/Runtime/class-wp-agent-run-outcome.php';
-}
 
 /**
  * The slug under which this ability is registered. Stable. Consumers and
@@ -281,7 +272,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		);
 	}
 
-	$result = agents_chat_string_keyed_array( $result );
+	$result           = agents_chat_string_keyed_array( $result );
 	$result['run_id'] = $run_id;
 
 	$resolved_session_id = agents_chat_optional_string( $result['session_id'] ?? null ) ?? $session_id;
@@ -485,7 +476,10 @@ function agents_chat_input_schema(): array {
 					'type'       => 'object',
 					'required'   => array( 'role', 'content' ),
 					'properties' => array(
-						'role'    => array( 'type' => 'string', 'enum' => array( 'user', 'assistant' ) ),
+						'role'    => array(
+							'type' => 'string',
+							'enum' => array( 'user', 'assistant' ),
+						),
 						'content' => array( 'type' => 'string' ),
 					),
 				),
@@ -507,7 +501,10 @@ function agents_chat_input_schema(): array {
 				'type'        => array( 'object', 'null' ),
 				'description' => 'Optional JSON Schema structured-output request. Structured turns run without tools or token streaming.',
 				'properties'  => array(
-					'format' => array( 'type' => 'string', 'enum' => array( 'json_schema' ) ),
+					'format' => array(
+						'type' => 'string',
+						'enum' => array( 'json_schema' ),
+					),
 					'name'   => array( 'type' => array( 'string', 'null' ) ),
 					'schema' => array( 'type' => 'object' ),
 					'strict' => array( 'type' => 'boolean' ),
@@ -555,49 +552,49 @@ function agents_chat_input_schema(): array {
 				'type'        => 'object',
 				'description' => 'Optional transport-level context describing where this turn originated. Hosts may include opaque, product-owned metadata; Agents API preserves it but does not define product semantics.',
 				'properties'  => array(
-					'source'                    => array(
+					'source'                   => array(
 						'type'        => 'string',
 						'enum'        => array( 'channel', 'bridge', 'rest', 'block', 'peer-agent', 'jsonrpc' ),
 						'description' => 'How the request reached this dispatcher.',
 					),
-					'client_name'               => array(
+					'client_name'              => array(
 						'type'        => 'string',
 						'description' => 'Specific client identifier within the source (e.g. "cli-relay" or "messaging-bot").',
 					),
-					'connector_id'              => array(
+					'connector_id'             => array(
 						'type'        => 'string',
 						'description' => 'Stable connector or channel instance id used for settings, attribution, and external conversation session mapping.',
 					),
-					'external_provider'         => array(
+					'external_provider'        => array(
 						'type'        => array( 'string', 'null' ),
 						'description' => 'External network identifier defined by the consuming product; null if not applicable.',
 					),
-					'external_conversation_id'  => array(
+					'external_conversation_id' => array(
 						'type'        => array( 'string', 'null' ),
 						'description' => 'Opaque external conversation id (e.g. a conversation id, channel id, or thread root). Null if the source has no per-conversation isolation.',
 					),
-					'external_message_id'       => array(
+					'external_message_id'      => array(
 						'type'        => array( 'string', 'null' ),
 						'description' => 'Stable transport-side message id, used for reply threading / dedup / audit.',
 					),
-					'sender_id'                 => array(
+					'sender_id'                => array(
 						'type'        => array( 'string', 'null' ),
 						'description' => 'Opaque external sender id. In group rooms this identifies the human sender inside the conversation.',
 					),
-					'room_kind'                 => array(
+					'room_kind'                => array(
 						'type'        => array( 'string', 'null' ),
 						'enum'        => array( 'dm', 'group', 'channel', null ),
 						'description' => 'Conversation kind: direct message, multi-participant group, broadcast channel. Null when the source has no notion of room kind.',
 					),
-					'caller_agent'              => array(
+					'caller_agent'             => array(
 						'type'        => array( 'string', 'null' ),
 						'description' => 'Agent slug that initiated this turn when source is peer-agent. Null when the source is not another agent.',
 					),
-					'caller_session_id'         => array(
+					'caller_session_id'        => array(
 						'type'        => array( 'string', 'null' ),
 						'description' => 'Originating agent session id when source is peer-agent. Null when unavailable or not applicable.',
 					),
-					'peer_agent_call'           => array(
+					'peer_agent_call'          => array(
 						'type'        => 'boolean',
 						'description' => 'Whether this turn is an explicit agent-to-agent delegation call.',
 					),
@@ -662,8 +659,14 @@ function agents_chat_principal_schema(): array {
 			'audience_claims'    => array( 'type' => 'object' ),
 			'owner_type'         => array( 'type' => array( 'string', 'null' ) ),
 			'owner_key'          => array( 'type' => array( 'string', 'null' ) ),
-			'actor_type'         => array( 'type' => array( 'string', 'null' ), 'description' => 'Optional opaque current-turn actor type supplied by a trusted channel integration. It is distinct from conversation ownership and audience.' ),
-			'actor_key'          => array( 'type' => array( 'string', 'null' ), 'description' => 'Optional opaque current-turn actor key. Must be supplied with actor_type; Agents API does not expose it in safe metadata.' ),
+			'actor_type'         => array(
+				'type'        => array( 'string', 'null' ),
+				'description' => 'Optional opaque current-turn actor type supplied by a trusted channel integration. It is distinct from conversation ownership and audience.',
+			),
+			'actor_key'          => array(
+				'type'        => array( 'string', 'null' ),
+				'description' => 'Optional opaque current-turn actor key. Must be supplied with actor_type; Agents API does not expose it in safe metadata.',
+			),
 			'binding'            => array( 'type' => array( 'object', 'null' ) ),
 		),
 	);
@@ -716,19 +719,19 @@ function agents_chat_output_schema(): array {
 		'type'       => 'object',
 		'required'   => array( 'session_id', 'reply' ),
 		'properties' => array(
-			'session_id' => array(
+			'session_id'           => array(
 				'type'        => 'string',
 				'description' => 'Session ID to thread subsequent turns under.',
 			),
-			'reply'      => array(
+			'reply'                => array(
 				'type'        => 'string',
 				'description' => 'Primary assistant text. Must be set even when the runtime supplies multi-message output via `messages`.',
 			),
-			'run_id'     => array(
+			'run_id'               => array(
 				'type'        => 'string',
 				'description' => 'Opaque ID for this accepted chat turn. Use with agents/get-chat-run, agents/cancel-chat-run, and agents/queue-chat-message for generic run control.',
 			),
-			'messages'   => array(
+			'messages'             => array(
 				'type'        => 'array',
 				'description' => 'Optional multi-message expansion (e.g. assistant emitted multiple turns or split a long answer). When present, each entry is `{ role, content }`. The single-string `reply` is still required for clients that don\'t parse `messages`.',
 				'items'       => array(
@@ -739,18 +742,18 @@ function agents_chat_output_schema(): array {
 					),
 				),
 			),
-			'completed'  => array(
+			'completed'            => array(
 				'type'        => 'boolean',
 				'description' => 'Whether the agent considers this turn complete (true) or expects further work (false, e.g. tool approvals pending).',
 			),
-			'structured_output' => array(
+			'structured_output'    => array(
 				'type'        => array( 'object', 'array', 'string', 'number', 'integer', 'boolean', 'null' ),
 				'description' => 'Parsed JSON value returned for a structured-output request. The key is present even when the valid value is null.',
 			),
-			'status'     => agents_chat_status_schema(),
+			'status'               => agents_chat_status_schema(),
 			'runtime_tool_pending' => agents_chat_runtime_tool_pending_schema(),
-			'run_outcome' => agents_chat_run_outcome_schema(),
-			'metadata'   => array(
+			'run_outcome'          => agents_chat_run_outcome_schema(),
+			'metadata'             => array(
 				'type'        => 'object',
 				'description' => 'Runtime metadata. The default handler exposes `agents_api.tool_observability`, a content-redacted v1 tool lifecycle contract.',
 				'properties'  => array(
@@ -762,33 +765,45 @@ function agents_chat_output_schema(): array {
 								'description' => 'Additive content-redacted tool observability. Calls are globally ordered and expose no argument values, result content, hashes, raw errors, paths, or arbitrary runtime metadata.',
 								'required'    => array( 'version', 'calls' ),
 								'properties'  => array(
-									'version' => array( 'type' => 'integer', 'enum' => array( 1 ) ),
+									'version' => array(
+										'type' => 'integer',
+										'enum' => array( 1 ),
+									),
 									'calls'   => array(
 										'type'  => 'array',
 										'items' => array(
 											'type'       => 'object',
 											'required'   => array( 'sequence', 'turn', 'tool_call_id', 'tool_name', 'status', 'arguments' ),
 											'properties' => array(
-												'sequence'     => array( 'type' => 'integer' ),
-												'turn'         => array( 'type' => 'integer' ),
+												'sequence' => array( 'type' => 'integer' ),
+												'turn'     => array( 'type' => 'integer' ),
 												'tool_call_id' => array( 'type' => 'string' ),
-												'tool_name'    => array( 'type' => 'string' ),
-												'status'       => array( 'type' => 'string', 'enum' => array( 'pending', 'succeeded', 'failed', 'rejected' ) ),
-												'arguments'    => array(
-													'type'       => 'object',
-													'required'   => array( 'keys', 'count', 'redacted' ),
+												'tool_name' => array( 'type' => 'string' ),
+												'status'   => array(
+													'type' => 'string',
+													'enum' => array( 'pending', 'succeeded', 'failed', 'rejected' ),
+												),
+												'arguments' => array(
+													'type' => 'object',
+													'required' => array( 'keys', 'count', 'redacted' ),
 													'properties' => array(
-														'keys'     => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+														'keys'     => array(
+															'type'  => 'array',
+															'items' => array( 'type' => 'string' ),
+														),
 														'count'    => array( 'type' => 'integer' ),
-														'redacted' => array( 'type' => 'boolean', 'enum' => array( true ) ),
+														'redacted' => array(
+															'type' => 'boolean',
+															'enum' => array( true ),
+														),
 													),
 												),
-												'result'       => array(
-													'type'        => 'object',
+												'result'   => array(
+													'type' => 'object',
 													'description' => 'Optional result shape only: type plus count for containers or byte size for strings.',
 												),
-												'error'        => array(
-													'type'        => 'object',
+												'error'    => array(
+													'type' => 'object',
 													'description' => 'Agents API-owned normalized code and fixed safe message; never the executor or provider error.',
 												),
 											),
@@ -828,7 +843,10 @@ function agents_chat_runtime_tool_pending_schema(): array {
 		'description' => 'Present when status is runtime_tool_pending. The request is inline for stateless turns and may also be persisted by a host runtime-tool request store.',
 		'required'    => array( 'status', 'request_id', 'tool_name', 'tool_call_id', 'parameters', 'run_id', 'timeout_at', 'runtime', 'metadata' ),
 		'properties'  => array(
-			'status'       => array( 'type' => 'string', 'enum' => array( \AgentsAPI\AI\WP_Agent_Runtime_Tool_Request::STATUS_PENDING ) ),
+			'status'       => array(
+				'type' => 'string',
+				'enum' => array( \AgentsAPI\AI\WP_Agent_Runtime_Tool_Request::STATUS_PENDING ),
+			),
 			'request_id'   => array( 'type' => 'string' ),
 			'tool_name'    => array( 'type' => 'string' ),
 			'tool_call_id' => array( 'type' => 'string' ),
@@ -852,8 +870,14 @@ function agents_chat_run_outcome_schema(): array {
 		'description' => 'Versioned, runtime-neutral outcome envelope for the chat run.',
 		'required'    => array( 'schema', 'version', 'status', 'completed', 'stop_reason', 'retryable' ),
 		'properties'  => array(
-			'schema'         => array( 'type' => 'string', 'enum' => array( \AgentsAPI\AI\WP_Agent_Run_Outcome::SCHEMA ) ),
-			'version'        => array( 'type' => 'integer', 'enum' => array( \AgentsAPI\AI\WP_Agent_Run_Outcome::VERSION ) ),
+			'schema'         => array(
+				'type' => 'string',
+				'enum' => array( \AgentsAPI\AI\WP_Agent_Run_Outcome::SCHEMA ),
+			),
+			'version'        => array(
+				'type' => 'integer',
+				'enum' => array( \AgentsAPI\AI\WP_Agent_Run_Outcome::VERSION ),
+			),
 			'status'         => agents_chat_status_schema(),
 			'completed'      => array( 'type' => 'boolean' ),
 			'stop_reason'    => array( 'type' => 'string' ),
@@ -901,4 +925,23 @@ function register_chat_handler( callable $handler, int $priority = 10, ?string $
 		$priority,
 		2
 	);
+}
+
+/** Priority for the native fallback, after consumer chat handlers. */
+const DEFAULT_CHAT_HANDLER_PRIORITY = 1000;
+
+/** Register the native chat fallback without loading the runtime class. */
+function register_default_chat_handler(): void {
+	foreach ( array(
+		'wp_agent_chat_handler'        => 'execute',
+		'wp_agent_chat_stream_handler' => 'execute_stream',
+	) as $hook => $method ) {
+		add_filter(
+			$hook,
+			static function ( $existing ) use ( $method ) {
+				return $existing ?? array( WP_Agent_Default_Chat_Handler::class, $method );
+			},
+			DEFAULT_CHAT_HANDLER_PRIORITY
+		);
+	}
 }

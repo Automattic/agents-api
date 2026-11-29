@@ -12,7 +12,7 @@ Agents API   -> identity, runtime contracts, orchestration contracts, tool media
 Consumers    -> product UX, concrete tools, workflows, prompt policy, storage/materialization policy
 ```
 
-Agents API intentionally does **not** own provider calls, admin UI, product-specific workflows, concrete storage tables, concrete tool adapters, or product onboarding flows. The bootstrap file (`agents-api.php`) wires the substrate by requiring the module files and registering init hooks for the agent registry and guideline substrate.
+Agents API intentionally does **not** own provider calls, admin UI, product-specific workflows, concrete storage tables, concrete tool adapters, or product onboarding flows. The plugin entry point (`agents-api.php`) registers a candidate; the selected copy wires the substrate.
 
 ## Module inventory
 
@@ -34,7 +34,9 @@ The source tree is organized by contract area:
 
 ## Bootstrap and lifecycle
 
-`agents-api.php` defines `AGENTS_API_LOADED`, `AGENTS_API_PATH`, and `AGENTS_API_PLUGIN_FILE`, then requires modules in dependency order. Runtime extension happens through WordPress hooks rather than global side effects:
+The shared version registry selects the highest version registered by `plugins_loaded` priority `0`, using each copy's plugin header. The winner defines `AGENTS_API_VERSION`, `AGENTS_API_PATH`, `AGENTS_API_PLUGIN_FILE`, and `AGENTS_API_LOADED`; registers its own class autoloader; loads function and hook registration files; and fires `agents_api_loaded`. No runtime type files are needed for boot. See [Migrating bundled loaders](../README.md#consumer-integration) for include-time changes.
+
+The standalone loader's `bootstrap/classmap.php` is generated from Composer's classmap, which remains available to static analyzers. When changing runtime types, run `composer dump-autoload` followed by `php tools/generate-classmap.php` and commit the updated map. Runtime extension uses WordPress hooks:
 
 - `WP_Agents_Registry::init()` runs on `init` priority `10` and fires `wp_agents_api_init` for agent registration.
 - `WP_Guidelines_Substrate::register()` runs on `init` priority `9` so the guideline substrate is available before higher-level consumers need it.

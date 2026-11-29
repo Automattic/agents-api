@@ -7,3 +7,4 @@ CHANGELOG.md
 composer.lock
 phpstan.neon
 tests
+tools

@@ -64,7 +64,7 @@ function __( string $text, string $domain = 'default' ): string {
 }
 
 // No-op hook stubs: loading agents-api.php registers init/abilities callbacks
-// at file scope. The smoke calls the store directly, so these need not fire.
+// at boot. The smoke models a late include and calls the store directly.
 function add_action( string $hook, $cb, int $priority = 10, int $args = 1 ): bool {
 	unset( $hook, $cb, $priority, $args );
 	return true;
@@ -79,6 +79,10 @@ function apply_filters( string $hook, $value, ...$args ) {
 }
 function do_action( string $hook, ...$args ): void {
 	unset( $hook, $args );
+}
+
+function did_action( string $hook ): int {
+	return 'plugins_loaded' === $hook ? 1 : 0;
 }
 
 function wp_json_encode( $data, int $options = 0, int $depth = 512 ) {
@@ -315,7 +319,8 @@ $GLOBALS['wpdb'] = new WPDB_Cpt_Store_Shim();
 
 /* ------------------------------ load + assert ------------------------------ */
 
-require_once __DIR__ . '/../agents-api.php';
+require_once __DIR__ . '/agents-api-smoke-helpers.php';
+agents_api_smoke_require_module();
 
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Lock;

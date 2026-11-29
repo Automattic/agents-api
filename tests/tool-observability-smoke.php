@@ -15,7 +15,7 @@ $passes   = 0;
 echo "agents-api-tool-observability-smoke\n";
 
 require_once __DIR__ . '/agents-api-smoke-helpers.php';
-require_once __DIR__ . '/../agents-api.php';
+agents_api_smoke_require_module();
 
 $call_event = static function ( string $id, string $name, int $turn, array $parameters ): array {
 	return array(

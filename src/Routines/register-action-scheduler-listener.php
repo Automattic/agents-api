@@ -25,7 +25,7 @@ namespace AgentsAPI\AI\Routines;
 defined( 'ABSPATH' ) || exit;
 
 add_action(
-	WP_Agent_Routine_Action_Scheduler_Bridge::SCHEDULED_HOOK,
+	'wp_agent_routine_run_scheduled',
 	__NAMESPACE__ . '\\dispatch_scheduled_routine_run',
 	10,
 	1

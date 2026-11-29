@@ -5,14 +5,15 @@
  * @package AgentsAPI\Tests
  */
 
+// phpcs:disable WordPress.WP.AlternativeFunctions, WordPress.PHP.DevelopmentFunctions, WordPress.Security.EscapeOutput -- CLI stubs and diagnostics.
 if ( ! defined( 'ABSPATH' ) ) {
 	define( 'ABSPATH', __DIR__ . '/' );
 }
 
-$GLOBALS['__agents_api_smoke_actions'] = array();
-$GLOBALS['__agents_api_smoke_wrong']   = array();
-$GLOBALS['__agents_api_smoke_current'] = array();
-$GLOBALS['__agents_api_smoke_done']    = array();
+$GLOBALS['__agents_api_smoke_actions']    = array();
+$GLOBALS['__agents_api_smoke_wrong']      = array();
+$GLOBALS['__agents_api_smoke_current']    = array();
+$GLOBALS['__agents_api_smoke_done']       = array();
 $GLOBALS['__agents_api_smoke_post_types'] = array();
 $GLOBALS['__agents_api_smoke_taxonomies'] = array();
 $GLOBALS['__agents_api_smoke_terms']      = array();
@@ -47,8 +48,19 @@ if ( ! function_exists( 'sanitize_file_name' ) ) {
 	}
 }
 
+if ( ! function_exists( 'get_file_data' ) ) {
+	function get_file_data( string $file, array $headers ): array {
+		$data = array();
+		foreach ( $headers as $key => $header ) {
+			preg_match( '/^[ *]*' . preg_quote( $header, '/' ) . ':\s*(.+)$/m', (string) file_get_contents( $file, false, null, 0, 8192 ), $matches );
+			$data[ $key ] = trim( $matches[1] ?? '' );
+		}
+		return $data;
+	}
+}
+
 if ( ! function_exists( 'add_action' ) ) {
-	function add_action( string $hook, callable $callback, int $priority = 10, int $accepted_args = 1 ): void {
+	function add_action( string $hook, $callback, int $priority = 10, int $accepted_args = 1 ): void {
 		unset( $accepted_args );
 		$GLOBALS['__agents_api_smoke_actions'][ $hook ][ $priority ][] = $callback;
 	}
@@ -57,7 +69,7 @@ if ( ! function_exists( 'add_action' ) ) {
 if ( ! function_exists( 'do_action' ) ) {
 	function do_action( string $hook, ...$args ): void {
 		$GLOBALS['__agents_api_smoke_current'][] = $hook;
-		$callbacks = $GLOBALS['__agents_api_smoke_actions'][ $hook ] ?? array();
+		$callbacks                               = $GLOBALS['__agents_api_smoke_actions'][ $hook ] ?? array();
 		ksort( $callbacks );
 
 		foreach ( $callbacks as $priority_callbacks ) {
@@ -72,7 +84,7 @@ if ( ! function_exists( 'do_action' ) ) {
 }
 
 if ( ! function_exists( 'add_filter' ) ) {
-	function add_filter( string $hook, callable $callback, int $priority = 10, int $accepted_args = 1 ): void {
+	function add_filter( string $hook, $callback, int $priority = 10, int $accepted_args = 1 ): void {
 		add_action( $hook, $callback, $priority, $accepted_args );
 	}
 }
@@ -80,7 +92,7 @@ if ( ! function_exists( 'add_filter' ) ) {
 if ( ! function_exists( 'apply_filters' ) ) {
 	function apply_filters( string $hook, $value, ...$args ) {
 		$GLOBALS['__agents_api_smoke_current'][] = $hook;
-		$callbacks = $GLOBALS['__agents_api_smoke_actions'][ $hook ] ?? array();
+		$callbacks                               = $GLOBALS['__agents_api_smoke_actions'][ $hook ] ?? array();
 		ksort( $callbacks );
 
 		foreach ( $callbacks as $priority_callbacks ) {
@@ -250,6 +262,9 @@ function agents_api_smoke_assert_equals( $expected, $actual, string $name, array
 
 function agents_api_smoke_require_module(): void {
 	require_once __DIR__ . '/../agents-api.php';
+	if ( ! did_action( 'plugins_loaded' ) ) {
+		do_action( 'plugins_loaded' );
+	}
 }
 
 function agents_api_smoke_finish( string $label, array $failures, int $passes ): void {

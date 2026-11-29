@@ -9,10 +9,6 @@ namespace AgentsAPI\AI;
 
 defined( 'ABSPATH' ) || exit;
 
-require_once __DIR__ . '/interface-wp-agent-run-control-store.php';
-require_once __DIR__ . '/class-wp-agent-option-run-control-store.php';
-require_once __DIR__ . '/class-wp-agent-run-control.php';
-
 const AGENTS_RUN_RUNTIME_PACKAGE_ABILITY             = 'agents/run-runtime-package';
 const AGENTS_GET_RUNTIME_PACKAGE_RUN_ABILITY         = 'agents/get-runtime-package-run';
 const AGENTS_CANCEL_RUNTIME_PACKAGE_RUN_ABILITY      = 'agents/cancel-runtime-package-run';
@@ -72,49 +68,49 @@ function agents_register_runtime_package_run_abilities(): void {
 	agents_register_runtime_package_ability_category();
 
 	$abilities = array(
-			AGENTS_RUN_RUNTIME_PACKAGE_ABILITY             => array(
-				'label'            => 'Run Runtime Package',
-				'description'      => 'Canonical entry point for running a portable agent package workflow. Dispatches to a consumer-provided runtime handler.',
-				'input_schema'     => agents_runtime_package_run_input_schema(),
-				'output_schema'    => agents_runtime_package_run_output_schema(),
-				'execute_callback' => __NAMESPACE__ . '\\agents_runtime_package_run_dispatch',
-				'permission'       => __NAMESPACE__ . '\\agents_runtime_package_run_permission',
-				'annotations'      => array(
-					'destructive' => true,
-					'idempotent'  => false,
-				),
+		AGENTS_RUN_RUNTIME_PACKAGE_ABILITY             => array(
+			'label'            => 'Run Runtime Package',
+			'description'      => 'Canonical entry point for running a portable agent package workflow. Dispatches to a consumer-provided runtime handler.',
+			'input_schema'     => agents_runtime_package_run_input_schema(),
+			'output_schema'    => agents_runtime_package_run_output_schema(),
+			'execute_callback' => __NAMESPACE__ . '\\agents_runtime_package_run_dispatch',
+			'permission'       => __NAMESPACE__ . '\\agents_runtime_package_run_permission',
+			'annotations'      => array(
+				'destructive' => true,
+				'idempotent'  => false,
 			),
-			AGENTS_GET_RUNTIME_PACKAGE_RUN_ABILITY         => array(
-				'label'            => 'Get Runtime Package Run',
-				'description'      => 'Read the canonical status envelope for an addressable runtime package run.',
-				'input_schema'     => agents_runtime_package_run_id_input_schema(),
-				'output_schema'    => agents_runtime_package_run_control_output_schema(),
-				'execute_callback' => __NAMESPACE__ . '\\agents_get_runtime_package_run',
-				'permission'       => __NAMESPACE__ . '\\agents_runtime_package_run_read_permission',
-				'annotations'      => array( 'idempotent' => true ),
+		),
+		AGENTS_GET_RUNTIME_PACKAGE_RUN_ABILITY         => array(
+			'label'            => 'Get Runtime Package Run',
+			'description'      => 'Read the canonical status envelope for an addressable runtime package run.',
+			'input_schema'     => agents_runtime_package_run_id_input_schema(),
+			'output_schema'    => agents_runtime_package_run_control_output_schema(),
+			'execute_callback' => __NAMESPACE__ . '\\agents_get_runtime_package_run',
+			'permission'       => __NAMESPACE__ . '\\agents_runtime_package_run_read_permission',
+			'annotations'      => array( 'idempotent' => true ),
+		),
+		AGENTS_CANCEL_RUNTIME_PACKAGE_RUN_ABILITY      => array(
+			'label'            => 'Cancel Runtime Package Run',
+			'description'      => 'Request best-effort cancellation for an addressable runtime package run.',
+			'input_schema'     => agents_runtime_package_run_id_input_schema(),
+			'output_schema'    => agents_runtime_package_run_control_output_schema( true ),
+			'execute_callback' => __NAMESPACE__ . '\\agents_cancel_runtime_package_run',
+			'permission'       => __NAMESPACE__ . '\\agents_runtime_package_run_cancel_permission',
+			'annotations'      => array(
+				'destructive' => true,
+				'idempotent'  => true,
 			),
-			AGENTS_CANCEL_RUNTIME_PACKAGE_RUN_ABILITY      => array(
-				'label'            => 'Cancel Runtime Package Run',
-				'description'      => 'Request best-effort cancellation for an addressable runtime package run.',
-				'input_schema'     => agents_runtime_package_run_id_input_schema(),
-				'output_schema'    => agents_runtime_package_run_control_output_schema( true ),
-				'execute_callback' => __NAMESPACE__ . '\\agents_cancel_runtime_package_run',
-				'permission'       => __NAMESPACE__ . '\\agents_runtime_package_run_cancel_permission',
-				'annotations'      => array(
-					'destructive' => true,
-					'idempotent'  => true,
-				),
-			),
-			AGENTS_LIST_RUNTIME_PACKAGE_RUN_EVENTS_ABILITY => array(
-				'label'            => 'List Runtime Package Run Events',
-				'description'      => 'List canonical lifecycle events for an addressable runtime package run.',
-				'input_schema'     => agents_runtime_package_run_events_input_schema(),
-				'output_schema'    => agents_runtime_package_run_events_output_schema(),
-				'execute_callback' => __NAMESPACE__ . '\\agents_list_runtime_package_run_events',
-				'permission'       => __NAMESPACE__ . '\\agents_runtime_package_run_read_permission',
-				'annotations'      => array( 'idempotent' => true ),
-			),
-		);
+		),
+		AGENTS_LIST_RUNTIME_PACKAGE_RUN_EVENTS_ABILITY => array(
+			'label'            => 'List Runtime Package Run Events',
+			'description'      => 'List canonical lifecycle events for an addressable runtime package run.',
+			'input_schema'     => agents_runtime_package_run_events_input_schema(),
+			'output_schema'    => agents_runtime_package_run_events_output_schema(),
+			'execute_callback' => __NAMESPACE__ . '\\agents_list_runtime_package_run_events',
+			'permission'       => __NAMESPACE__ . '\\agents_runtime_package_run_read_permission',
+			'annotations'      => array( 'idempotent' => true ),
+		),
+	);
 
 	foreach ( $abilities as $ability => $args ) {
 		if ( wp_has_ability( $ability ) ) {
@@ -184,8 +180,8 @@ function agents_runtime_package_run_dispatch( array $input ) {
 		return $request;
 	}
 
-	$claim_token = WP_Agent_Run_Control::generate_run_id( 'claim_' );
-	$started     = WP_Agent_Run_Control::start_run(
+	$claim_token      = WP_Agent_Run_Control::generate_run_id( 'claim_' );
+	$started          = WP_Agent_Run_Control::start_run(
 		AGENTS_RUNTIME_PACKAGE_RUN_CONTROL_STORE,
 		$run_id,
 		array(
@@ -197,7 +193,8 @@ function agents_runtime_package_run_dispatch( array $input ) {
 		)
 	);
 	$started_metadata = is_array( $started['metadata'] ?? null ) ? agents_runtime_package_run_string_keyed_array( $started['metadata'] ) : array();
-	if ( $claim_token !== agents_runtime_package_run_string( $started_metadata['_claim_token'] ?? '' ) ) {
+	$started_claim    = agents_runtime_package_run_string( $started_metadata['_claim_token'] ?? '' );
+	if ( $claim_token !== $started_claim ) {
 		if ( agents_runtime_package_run_is_terminal_status( $started['status'] ?? '' ) ) {
 			return agents_runtime_package_run_project_authoritative( $started );
 		}
@@ -245,7 +242,7 @@ function agents_runtime_package_run_dispatch( array $input ) {
 	$result['run_id'] = $run_id;
 	$normalized       = WP_Agent_Runtime_Package_Run_Result::from_array( $result )->to_array();
 	$status           = WP_Agent_Run_Control::normalize_status( $normalized['status'] ?? WP_Agent_Run_Control::STATUS_SUCCEEDED );
-	$authoritative = WP_Agent_Run_Control::save_run(
+	$authoritative    = WP_Agent_Run_Control::save_run(
 		AGENTS_RUNTIME_PACKAGE_RUN_CONTROL_STORE,
 		array(
 			'run_id'     => $run_id,
@@ -308,7 +305,7 @@ function agents_runtime_package_run_project_authoritative( array $authoritative,
 		$runtime_status = WP_Agent_Runtime_Package_Run_Result::STATUS_RUNNING;
 	}
 
-	$projected = $candidate ?? WP_Agent_Runtime_Package_Run_Result::from_array(
+	$projected           = $candidate ?? WP_Agent_Runtime_Package_Run_Result::from_array(
 		array(
 			'run_id'   => $authoritative['run_id'] ?? '',
 			'status'   => $runtime_status,

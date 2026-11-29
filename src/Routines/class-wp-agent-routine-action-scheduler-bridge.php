@@ -138,8 +138,6 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 
 	private static ?self $instance = null;
 
-	private static bool $fence_registered = false;
-
 	/**
 	 * Request-scoped cache of pending routine actions, grouped by logical
 	 * routine id. Populated lazily by one bulk `as_get_scheduled_actions()`
@@ -897,12 +895,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	 * check skips it and no recurrence successor is spawned.
 	 */
 	public static function register_generation_fence(): void {
-		if ( self::$fence_registered ) {
-			return;
-		}
-		self::$fence_registered = true;
-		add_action( 'action_scheduler_before_execute', array( self::class, 'fence_before_execute' ), 0, 1 );
-		add_action( 'init', array( self::class, 'maybe_purge_legacy_action_generation_options' ), 20 );
+		register_routine_generation_fence();
 	}
 
 	/**
