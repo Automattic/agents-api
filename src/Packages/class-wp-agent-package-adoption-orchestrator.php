@@ -96,7 +96,7 @@ if ( ! class_exists( 'WP_Agent_Package_Adoption_Orchestrator' ) ) {
 						continue;
 					}
 
-					$result   = WP_Agent_Package_Artifact_Callbacks::import(
+					$result = WP_Agent_Package_Artifact_Callbacks::import(
 						$artifact,
 						array(
 							'package' => $package,
