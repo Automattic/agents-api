@@ -6,6 +6,16 @@
  */
 
 // phpcs:disable WordPress.WP.AlternativeFunctions, WordPress.Security.EscapeOutput -- Local CLI fixture files and output.
+// Without a scenario argument, run every scenario in its own process.
+if ( ! isset( $argv[1] ) ) {
+	$exit = 0;
+	foreach ( array( 'older-first', 'newer-first', 'late' ) as $agents_api_scenario ) {
+		passthru( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __FILE__ ) . ' ' . $agents_api_scenario, $agents_api_scenario_exit );
+		$exit = max( $exit, $agents_api_scenario_exit );
+	}
+	exit( $exit );
+}
+
 require_once __DIR__ . '/agents-api-smoke-helpers.php';
 require_once dirname( __DIR__ ) . '/vendor/composer/ClassLoader.php';
 
