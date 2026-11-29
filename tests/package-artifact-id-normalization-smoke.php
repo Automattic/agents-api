@@ -46,13 +46,11 @@ function agents_api_probe_normalizer( callable $fn, string $input ): string {
 // to prove the previously-unvalidated artifact_key path is now closed.
 $orchestrator_id = static function ( string $id ): string {
 	$method = new ReflectionMethod( 'WP_Agent_Package_Adoption_Orchestrator', 'artifact_id' );
-	$method->setAccessible( true );
 	return (string) $method->invoke( null, array( 'artifact_id' => $id ) );
 };
 
 $planner_id = static function ( string $id ): string {
 	$method = new ReflectionMethod( 'WP_Agent_Package_Update_Planner', 'normalize_artifact_id' );
-	$method->setAccessible( true );
 	return (string) $method->invoke( null, $id );
 };
 
