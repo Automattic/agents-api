@@ -20,7 +20,7 @@ namespace AgentsAPI\AI\Workflows;
 defined( 'ABSPATH' ) || exit;
 
 add_action(
-	WP_Agent_Workflow_Action_Scheduler_Bridge::SCHEDULED_HOOK,
+	'wp_agent_workflow_run_scheduled',
 	__NAMESPACE__ . '\\dispatch_scheduled_workflow_run',
 	10,
 	1

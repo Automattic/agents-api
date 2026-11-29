@@ -89,7 +89,7 @@ These names are not accidental plugin globals. They are the public API surface b
 
 Agents API supports the same two delivery shapes used by other shared WordPress runtime packages such as Action Scheduler: install it as a normal WordPress plugin, or require it through Composer and load Composer's autoloader from the host project.
 
-Both paths load the same `agents-api.php` bootstrap. The bootstrap is idempotent, so loading it through Composer and WordPress in the same request is safe.
+Both paths register a candidate through `agents-api.php`. On `plugins_loaded` at priority `0`, the highest registered version boots; on a version tie, the first registered copy wins. If the first copy is included after that point, it boots immediately. Once selected, the active copy cannot change during the request.
 
 ### WordPress Plugin
 
@@ -103,7 +103,7 @@ Require the package from a host plugin, mu-plugin, or Composer-managed WordPress
 composer require wordpress/agents-api:^0.1
 ```
 
-Composer autoloads `agents-api.php` through the package `files` autoload entry. The consuming project must load Composer's generated `vendor/autoload.php` during WordPress bootstrap. After that, the same public API is available as in the plugin activation path.
+Composer includes `agents-api.php` through the package `files` autoload entry. Load the host's `vendor/autoload.php` during WordPress bootstrap, before `plugins_loaded`. Loading Composer outside WordPress does not register a copy; if Composer already included the entry point before WordPress started in the same request, re-include `agents-api.php` with `require` during WordPress bootstrap.
 
 Public agent package definitions are classmapped, so Composer-aware IDEs and static analyzers discover their concrete types without executing the WordPress runtime bootstrap.
 
@@ -112,6 +112,10 @@ Pin released tags (`^0.1`, `0.1.x`, or an exact `0.1.0` tag) for reproducible pr
 ## Consumer Integration
 
 Product plugins should treat Agents API as an optional or required runtime dependency depending on their feature surface.
+
+**Migrating bundled loaders:** Register your own copy during plugin inclusion; do not skip it because `AGENTS_API_LOADED` is already defined or use that flag to infer the active version at include time. For example, Data Machine's `datamachine_load_bundled_agents_api()` should register its bundle on include, then read `AGENTS_API_VERSION`, `AGENTS_API_PATH`, and `AGENTS_API_PLUGIN_FILE` inside an `agents_api_loaded` callback. Defer function calls, instantiation, and loading any files that extend or implement Agents API types until that action (or a later hook). A late integration should check `did_action( 'agents_api_loaded' )` before subscribing, since the action only fires once per request. For Agents API's own registration windows, continue using the specific hooks below.
+
+All bundled and standalone copies must support deferred registration for selection to work. Upgrade or remove any older copy that still boots eagerly; PHP cannot replace runtime symbols it has already declared.
 
 For hard requirements, declare the plugin dependency using normal WordPress/plugin-distribution mechanisms and fail clearly when Agents API is unavailable.
 

@@ -171,7 +171,7 @@ namespace {
 	echo "agents-api-default-provider-turn-adapter-smoke\n";
 
 	require_once __DIR__ . '/agents-api-smoke-helpers.php';
-	require_once __DIR__ . '/../agents-api.php';
+	agents_api_smoke_require_module();
 
 	/**
 	 * Shared recorder so assertions can inspect what the adapter handed the builder.

@@ -31,7 +31,10 @@
     "smoke": [
       "php tests/composer-autoload-smoke.php",
       "@phpstan-consumer",
-      "php tests/bootstrap-version-skew-smoke.php",
+      "php tools/generate-classmap.php --check",
+      "php tests/bootstrap-selection-smoke.php older-first",
+      "php tests/bootstrap-selection-smoke.php newer-first",
+      "php tests/bootstrap-selection-smoke.php late",
       "php tests/bootstrap-smoke.php",
       "php tests/message-envelope-smoke.php",
       "php tests/message-coalesce-smoke.php",

@@ -67,7 +67,7 @@ class WP_Agent_Default_Chat_Handler {
 	 * the default priority (10) returns its callable first and wins; the default
 	 * only fills the seam when nothing else has.
 	 */
-	public const FALLBACK_PRIORITY = 1000;
+	public const FALLBACK_PRIORITY = DEFAULT_CHAT_HANDLER_PRIORITY;
 
 	/**
 	 * Default maximum agent-loop turns when neither the request nor the agent
@@ -82,16 +82,7 @@ class WP_Agent_Default_Chat_Handler {
 	 * @return void
 	 */
 	public static function register(): void {
-		register_chat_handler( array( self::class, 'execute' ), self::FALLBACK_PRIORITY );
-		add_filter(
-			'wp_agent_chat_stream_handler',
-			static function ( $existing, array $input ) {
-				unset( $input );
-				return null === $existing ? array( self::class, 'execute_stream' ) : $existing;
-			},
-			self::FALLBACK_PRIORITY,
-			2
-		);
+		register_default_chat_handler();
 	}
 
 	/**
@@ -105,7 +96,8 @@ class WP_Agent_Default_Chat_Handler {
 	 * @return array<string,mixed>|\WP_Error Canonical agents/chat output, or WP_Error.
 	 */
 	public static function execute_stream( array $input, callable $emit ) {
-		return self::execute_native( $input, true === ( $input['token_streaming'] ?? false ) ? $emit : null );
+		$streaming = $input['token_streaming'] ?? false;
+		return self::execute_native( $input, true === $streaming ? $emit : null );
 	}
 
 	/**
@@ -171,9 +163,9 @@ class WP_Agent_Default_Chat_Handler {
 			);
 		}
 
-		$system_prompt   = self::resolve_system_prompt( $config );
-		$max_turns       = self::resolve_max_turns( $input, $config );
-		$tool_call_rules = self::resolve_tool_call_rules( $config );
+		$system_prompt     = self::resolve_system_prompt( $config );
+		$max_turns         = self::resolve_max_turns( $input, $config );
+		$tool_call_rules   = self::resolve_tool_call_rules( $config );
 		$structured_output = $input['structured_output'] ?? $config['structured_output'] ?? null;
 		if ( null !== $structured_output ) {
 			try {
@@ -206,7 +198,7 @@ class WP_Agent_Default_Chat_Handler {
 			$session_id = self::generate_session_id();
 		}
 
-		$runtime_context = array(
+		$runtime_context   = array(
 			'agent'           => $agent,
 			'agent_slug'      => $agent_slug,
 			'session_id'      => $session_id,
@@ -226,13 +218,13 @@ class WP_Agent_Default_Chat_Handler {
 				static fn( array $declaration ): bool => WP_Agent_Tool_Declaration::EXECUTOR_CLIENT === ( $declaration['executor'] ?? null )
 			)
 		);
-		$tool_declarations = ( new \WP_Agent_Tool_Policy() )->resolve(
+		$tool_declarations     = ( new \WP_Agent_Tool_Policy() )->resolve(
 			$tool_declarations,
 			array(
-				'agent_config' => $config,
-				'allow_only'   => is_array( $input['allow_only'] ?? null ) ? $input['allow_only'] : array(),
-				'tool_policy'  => is_array( $input['tool_policy'] ?? null ) ? $input['tool_policy'] : array(),
-				'principal'    => $input['principal'] ?? null,
+				'agent_config'  => $config,
+				'allow_only'    => is_array( $input['allow_only'] ?? null ) ? $input['allow_only'] : array(),
+				'tool_policy'   => is_array( $input['tool_policy'] ?? null ) ? $input['tool_policy'] : array(),
+				'principal'     => $input['principal'] ?? null,
 				// These client tools were added by the server-only declaration filter,
 				// not supplied by the caller, so they are trusted policy opt-ins.
 				'runtime_tools' => $trusted_runtime_tools,
@@ -242,8 +234,8 @@ class WP_Agent_Default_Chat_Handler {
 			return new \WP_Error( 'agents_chat_structured_output_incompatible', 'Structured output requires a no-tools, non-streaming turn.', array( 'status' => 400 ) );
 		}
 
-		$messages   = array_merge( $messages, $input_messages );
-		$messages   = WP_Agent_Message::normalize_many( $messages );
+		$messages = array_merge( $messages, $input_messages );
+		$messages = WP_Agent_Message::normalize_many( $messages );
 
 		$loop_options = array(
 			'system_prompt' => $system_prompt,
@@ -251,14 +243,14 @@ class WP_Agent_Default_Chat_Handler {
 			'workspace'     => self::workspace_from_input( $input ),
 			'principal'     => $input['principal'] ?? null,
 			'context'       => array(
-				'session_id'             => $session_id,
-				'agent_slug'             => $agent_slug,
-				'run_id'                 => $runtime_context['run_id'],
+				'session_id'              => $session_id,
+				'agent_slug'              => $agent_slug,
+				'run_id'                  => $runtime_context['run_id'],
 				'_agents_run_claim_token' => $input['_agents_run_claim_token'] ?? '',
-				'principal'              => $input['principal'] ?? null,
-				'conversation_store'     => $store,
-				'tool_executor_registry' => $executor_registry,
-				'runtime_profile'        => $runtime_context['runtime_profile'],
+				'principal'               => $input['principal'] ?? null,
+				'conversation_store'      => $store,
+				'tool_executor_registry'  => $executor_registry,
+				'runtime_profile'         => $runtime_context['runtime_profile'],
 			),
 		);
 		if ( null !== $structured_output ) {
@@ -601,8 +593,8 @@ class WP_Agent_Default_Chat_Handler {
 				continue;
 			}
 
-			$target_id      = WP_Agent_Tool_Executor_Registry::targetIdFromDeclaration( $normalized );
-			$runtime        = is_array( $normalized['runtime'] ?? null ) ? $normalized['runtime'] : array();
+			$target_id       = WP_Agent_Tool_Executor_Registry::targetIdFromDeclaration( $normalized );
+			$runtime         = is_array( $normalized['runtime'] ?? null ) ? $normalized['runtime'] : array();
 			$declares_target = array_key_exists( WP_Agent_Tool_Executor_Registry::RUNTIME_EXECUTOR_TARGET, $runtime );
 			if ( $declares_target && ( '' === $target_id || null === $executor_registry->executorForTarget( $target_id ) ) ) {
 				return self::runtime_tool_declaration_error( 'executor_target' );
@@ -657,7 +649,10 @@ class WP_Agent_Default_Chat_Handler {
 		return new \WP_Error(
 			'agents_chat_invalid_runtime_tool_declaration',
 			'Runtime tool declarations must be a canonical, allowlisted map supplied by the server runtime.',
-			array( 'status' => 400, 'reason' => $reason )
+			array(
+				'status' => 400,
+				'reason' => $reason,
+			)
 		);
 	}
 
@@ -855,7 +850,7 @@ class WP_Agent_Default_Chat_Handler {
 			static fn( $value ): bool => null !== $value
 		);
 
-		$output = array(
+		$output             = array(
 			'session_id' => $session_id,
 			'reply'      => is_string( $result['final_content'] ?? null ) ? $result['final_content'] : '',
 			'messages'   => self::to_canonical_messages( is_array( $result['messages'] ?? null ) ? array_values( $result['messages'] ) : array() ),
@@ -1038,5 +1033,3 @@ class WP_Agent_Default_Chat_Handler {
 		return $messages;
 	}
 }
-
-WP_Agent_Default_Chat_Handler::register();

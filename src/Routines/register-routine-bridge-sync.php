@@ -131,4 +131,30 @@ add_action(
 // routine actions are generation-fenced and stale recurrence successors are
 // cancelled. This is Action-Scheduler-specific plumbing owned by the
 // default backend; the callbacks no-op when Action Scheduler is absent.
-WP_Agent_Routine_Action_Scheduler_Bridge::register_generation_fence();
+register_routine_generation_fence();
+
+/** Wire the routine fence without loading the scheduler bridge. */
+function register_routine_generation_fence(): void {
+	static $registered = false;
+	if ( $registered ) {
+		return;
+	}
+	$registered = true;
+
+	add_action(
+		'action_scheduler_before_execute',
+		static function ( $action_id ): void {
+			if ( is_int( $action_id ) || is_string( $action_id ) ) {
+				WP_Agent_Routine_Action_Scheduler_Bridge::fence_before_execute( $action_id );
+			}
+		},
+		0
+	);
+	add_action(
+		'init',
+		static function (): void {
+			WP_Agent_Routine_Action_Scheduler_Bridge::maybe_purge_legacy_action_generation_options();
+		},
+		20
+	);
+}

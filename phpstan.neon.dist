@@ -6,6 +6,7 @@ parameters:
 	paths:
 		- src
 		- agents-api.php
+		- bootstrap
 	scanFiles:
 		- stubs/class-wp-ability.php
 		- stubs/class-wp-abilities-registry.php

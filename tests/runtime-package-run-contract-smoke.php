@@ -213,10 +213,7 @@ if ( ! function_exists( 'wp_get_ability' ) ) {
 	}
 }
 
-require_once __DIR__ . '/../src/Runtime/class-wp-agent-runtime-package-run-request.php';
-require_once __DIR__ . '/../src/Runtime/class-wp-agent-runtime-package-run-result.php';
-require_once __DIR__ . '/../src/Runtime/register-runtime-package-run-ability.php';
-require_once __DIR__ . '/../src/Abilities/functions-ability-dispatch.php';
+agents_api_smoke_require_module();
 
 use AgentsAPI\AI\WP_Agent_Runtime_Package_Run_Request;
 use AgentsAPI\AI\WP_Agent_Runtime_Package_Run_Result;
