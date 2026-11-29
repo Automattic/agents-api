@@ -62,9 +62,12 @@ interface WP_Agent_Pending_Action_Store {
 	/**
 	 * Record a terminal resolution while retaining the action for audit.
 	 *
+	 * When called from a resolver, derive the identifier and provenance metadata
+	 * from its WP_Agent_Resolution_Actor, not from the decision payload or context.
+	 *
 	 * @param string           $action_id Durable action identifier.
 	 * @param WP_Agent_Approval_Decision $decision  Accepted/rejected decision.
-	 * @param string           $resolver  Resolver identifier, such as a user, token, or service actor.
+	 * @param string           $resolver  Authenticated resolver identifier in the store's format.
 	 * @param mixed|null       $result    JSON-serializable resolution result.
 	 * @param string|null      $error     Human-readable resolution error.
 	 * @param array<string,mixed> $metadata JSON-serializable resolution metadata.

@@ -36,11 +36,20 @@ if ( ! function_exists( 'current_user_can' ) ) {
 	);
 }
 
+if ( ! function_exists( 'wp_is_serving_rest_request' ) ) {
+	function wp_is_serving_rest_request(): bool { return false; }
+}
+if ( ! function_exists( 'wp_doing_cron' ) ) {
+	function wp_doing_cron(): bool { return false; }
+}
+
 require_once __DIR__ . '/../src/Workspace/class-wp-agent-workspace-scope.php';
 require_once __DIR__ . '/../src/Approvals/class-wp-agent-pending-action-store.php';
 require_once __DIR__ . '/../src/Approvals/class-wp-agent-pending-action-status.php';
 require_once __DIR__ . '/../src/Approvals/class-wp-agent-pending-action.php';
 require_once __DIR__ . '/../src/Approvals/class-wp-agent-approval-decision.php';
+require_once __DIR__ . '/../src/Runtime/class-wp-agent-execution-principal.php';
+require_once __DIR__ . '/../src/Approvals/class-wp-agent-resolution-actor.php';
 require_once __DIR__ . '/../src/Approvals/class-wp-agent-pending-action-resolver.php';
 require_once __DIR__ . '/../src/Approvals/register-pending-action-abilities.php';
 
@@ -48,6 +57,8 @@ use AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision;
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action;
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Resolver;
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Store;
+use AgentsAPI\AI\Approvals\WP_Agent_Resolution_Actor;
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use function AgentsAPI\AI\Approvals\agents_get_pending_action;
 use function AgentsAPI\AI\Approvals\agents_get_pending_action_resolver;
 use function AgentsAPI\AI\Approvals\agents_get_pending_action_store;
@@ -94,8 +105,8 @@ $store = new class( $action ) implements WP_Agent_Pending_Action_Store {
 $resolver = new class() implements WP_Agent_Pending_Action_Resolver {
 	public array $calls = array();
 
-	public function resolve_pending_action( string $pending_action_id, WP_Agent_Approval_Decision $decision, string $resolver, array $payload = array(), array $context = array() ): mixed {
-		$this->calls[] = compact( 'pending_action_id', 'decision', 'resolver', 'payload', 'context' );
+	public function resolve_pending_action( string $pending_action_id, WP_Agent_Approval_Decision $decision, WP_Agent_Resolution_Actor $actor, array $payload = array(), array $context = array() ): mixed {
+		$this->calls[] = compact( 'pending_action_id', 'decision', 'actor', 'payload', 'context' );
 		return array( 'ok' => true );
 	}
 };
@@ -108,6 +119,7 @@ agents_api_smoke_assert_equals( true, agents_pending_action_permission( array() 
 agents_api_smoke_assert_equals( null, agents_get_pending_action_store(), 'store discovery returns null without host filter', $failures, $passes );
 add_filter( 'wp_agent_pending_action_store', static fn() => $store );
 add_filter( 'wp_agent_pending_action_resolver', static fn() => $resolver );
+add_filter( 'agents_api_execution_principal', static fn() => WP_Agent_Execution_Principal::user_session( 1, 'demo-agent' ) );
 
 agents_api_smoke_assert_equals( true, agents_get_pending_action_store() instanceof WP_Agent_Pending_Action_Store, 'store discovery uses filter', $failures, $passes );
 agents_api_smoke_assert_equals( true, agents_get_pending_action_resolver() instanceof WP_Agent_Pending_Action_Resolver, 'resolver discovery uses filter', $failures, $passes );
@@ -130,17 +142,16 @@ $resolved = agents_resolve_pending_action(
 	array(
 		'action_id' => 'pa_123',
 		'decision'  => 'accepted',
-		'resolver'  => 'user:1',
 		'payload'   => array( 'note' => 'ship it' ),
 		'context'   => array( 'surface' => 'chat' ),
 	)
 );
 agents_api_smoke_assert_equals( 'accepted', $resolved['decision'] ?? '', 'resolve returns normalized decision', $failures, $passes );
 agents_api_smoke_assert_equals( array( 'ok' => true ), $resolved['result'] ?? null, 'resolve returns resolver result', $failures, $passes );
-agents_api_smoke_assert_equals( 'user:1', $resolver->calls[0]['resolver'] ?? '', 'resolve forwards resolver id', $failures, $passes );
+agents_api_smoke_assert_equals( '1', $resolver->calls[0]['actor']->actor_key ?? null, 'resolve forwards authenticated actor key', $failures, $passes );
 agents_api_smoke_assert_equals( array( 'surface' => 'chat' ), $resolver->calls[0]['context'] ?? array(), 'resolve forwards context', $failures, $passes );
 
-$invalid_decision = agents_resolve_pending_action( array( 'action_id' => 'pa_123', 'decision' => 'approved', 'resolver' => 'user:1' ) );
+$invalid_decision = agents_resolve_pending_action( array( 'action_id' => 'pa_123', 'decision' => 'approved' ) );
 agents_api_smoke_assert_equals( true, $invalid_decision instanceof WP_Error, 'invalid decision returns WP_Error', $failures, $passes );
 agents_api_smoke_assert_equals( 'agents_pending_action_invalid_decision', $invalid_decision instanceof WP_Error ? $invalid_decision->get_error_code() : '', 'invalid decision error code', $failures, $passes );
 
@@ -148,13 +159,13 @@ if ( function_exists( 'remove_all_filters' ) ) {
 	remove_all_filters( 'wp_agent_pending_action_store' );
 	remove_all_filters( 'wp_agent_pending_action_resolver' );
 } else {
-	$GLOBALS['__agents_api_smoke_actions'] = array();
+	unset( $GLOBALS['__agents_api_smoke_actions']['wp_agent_pending_action_store'], $GLOBALS['__agents_api_smoke_actions']['wp_agent_pending_action_resolver'] );
 }
 $no_store = agents_list_pending_actions( array() );
 agents_api_smoke_assert_equals( true, $no_store instanceof WP_Error, 'missing store returns WP_Error', $failures, $passes );
 agents_api_smoke_assert_equals( 'agents_pending_action_no_store', $no_store instanceof WP_Error ? $no_store->get_error_code() : '', 'missing store error code', $failures, $passes );
 
-$no_resolver = agents_resolve_pending_action( array( 'action_id' => 'pa_123', 'decision' => 'accepted', 'resolver' => 'user:1' ) );
+$no_resolver = agents_resolve_pending_action( array( 'action_id' => 'pa_123', 'decision' => 'accepted' ) );
 agents_api_smoke_assert_equals( true, $no_resolver instanceof WP_Error, 'missing resolver returns WP_Error', $failures, $passes );
 agents_api_smoke_assert_equals( 'agents_pending_action_no_resolver', $no_resolver instanceof WP_Error ? $no_resolver->get_error_code() : '', 'missing resolver error code', $failures, $passes );
 
