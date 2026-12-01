@@ -966,6 +966,10 @@ class WP_Agent_Chat_Run_Control {
 			return new \WP_Error( 'agents_chat_run_session_not_found', 'No conversation session was found for the claimed run.' );
 		}
 
+		if ( array_key_exists( 'messages', $session ) && ! is_array( $session['messages'] ) ) {
+			return new \WP_Error( 'agents_chat_run_session_unreadable', 'The conversation transcript for the claimed run could not be read.' );
+		}
+
 		return array(
 			'run'        => $run,
 			'session'    => $session,

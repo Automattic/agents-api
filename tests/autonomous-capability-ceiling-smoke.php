@@ -94,7 +94,7 @@ agents_api_smoke_assert_equals( false, $system_ceiling->allows_capability( 'edit
 agents_api_smoke_assert_equals( false, $system_ceiling->allows_capability( 'manage_options' ), 'autonomous system principal cannot manage options', $failures, $passes );
 agents_api_smoke_assert_equals( true, $system_ceiling->allows_capability( 'read' ), 'autonomous system principal keeps read access', $failures, $passes );
 agents_api_smoke_assert_equals( true, $system_ceiling->has_denied_capabilities(), 'autonomous safe default carries a deny-list', $failures, $passes );
-agents_api_smoke_assert_equals( true, null === $system_ceiling->allowed_capabilities, 'autonomous safe default keeps the allow-list unrestricted', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'read', 'read_workspace_guidelines' ), $system_ceiling->allowed_capabilities, 'autonomous safe default carries the read-only allow-list', $failures, $passes );
 agents_api_smoke_assert_equals( true, true === $system_ceiling->metadata['autonomous_safe_default'], 'autonomous safe default is marked in metadata', $failures, $passes );
 
 $token_principal = $principal_class::agent_token( 7, 'automation-agent', 456, $principal_class::REQUEST_CONTEXT_REST );
@@ -104,6 +104,10 @@ agents_api_smoke_assert_equals( 7, $token_ceiling->user_id, 'autonomous token ce
 agents_api_smoke_assert_equals( false, $token_ceiling->allows_capability( 'publish_posts' ), 'autonomous token principal cannot publish posts by default', $failures, $passes );
 agents_api_smoke_assert_equals( false, $token_ceiling->allows_capability( 'delete_others_posts' ), 'autonomous token principal cannot delete others posts by default', $failures, $passes );
 agents_api_smoke_assert_equals( true, $token_ceiling->allows_capability( 'read' ), 'autonomous token principal keeps read access', $failures, $passes );
+agents_api_smoke_assert_equals( true, $token_ceiling->allows_capability( 'read_workspace_guidelines' ), 'autonomous token principal keeps guideline read access', $failures, $passes );
+foreach ( array( 'edit_users', 'remove_users', 'delete_plugins', 'install_themes', 'delete_themes', 'switch_themes', 'edit_theme_options', 'edit_private_posts', 'export', 'import', 'update_core', 'edit_files', 'some_plugin_custom_capability' ) as $capability ) {
+	agents_api_smoke_assert_equals( false, $token_ceiling->allows_capability( $capability ), 'autonomous token principal is denied ' . $capability . ' by default', $failures, $passes );
+}
 
 $runtime_principal = $principal_class::runtime( 'runtime-session-1', 'delegated-runtime-agent' );
 agents_api_smoke_assert_equals( true, $runtime_principal->is_autonomous_execution(), 'runtime principal is autonomous', $failures, $passes );
@@ -253,5 +257,15 @@ add_filter(
 $runtime_ceiling_filtered = $policy::resolve_ceiling( $runtime_principal );
 agents_api_smoke_assert_equals( true, in_array( 'read', $runtime_ceiling_filtered->denied_capabilities, true ), 'filter extends the denied capability set', $failures, $passes );
 agents_api_smoke_assert_equals( false, $runtime_ceiling_filtered->allows_capability( 'read' ), 'extended deny-list blocks the added capability', $failures, $passes );
+
+add_filter(
+	'agents_api_autonomous_allowed_capabilities',
+	static function ( array $allowed ): array {
+		return array_merge( $allowed, array( 'export' ) );
+	}
+);
+$system_ceiling_filtered = $policy::resolve_ceiling( $system_principal );
+agents_api_smoke_assert_equals( true, $system_ceiling_filtered->allows_capability( 'export' ), 'filter extends the read-only allow-list', $failures, $passes );
+agents_api_smoke_assert_equals( false, $system_ceiling_filtered->allows_capability( 'import' ), 'extended allow-list still denies unlisted capabilities', $failures, $passes );
 
 agents_api_smoke_finish( 'Agents API autonomous capability ceiling', $failures, $passes );

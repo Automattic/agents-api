@@ -32,7 +32,8 @@ defined( 'ABSPATH' ) || exit;
  * User-owned sessions also set `post_author` for WordPress author integration,
  * but the owner meta is the source of truth.
  *
- * Storage choices: messages JSON in `post_content`, ownership / workspace /
+ * Storage choices: messages JSON in `post_content` (encoded without `<`, `>`,
+ * `&`, or quote characters so save-time KSES cannot alter it), ownership / workspace /
  * provider continuity / context in dedicated meta, title in `post_title`. List
  * and dedup queries use `WP_Query` + `meta_query`; the single-writer lock uses
  * an atomic `add_post_meta($unique=true)` fast path plus a compare-and-swap
@@ -128,9 +129,9 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 		if ( null === $post ) {
 			return false;
 		}
-		$messages_json = wp_json_encode( array_values( $messages ) );
-		if ( false === $messages_json ) {
-			$messages_json = '[]';
+		$messages_json = self::encode_messages( array_values( $messages ) );
+		if ( null === $messages_json ) {
+			return false;
 		}
 
 		$updated = wp_update_post(
@@ -193,10 +194,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
 		$owner      = $this->normalize_owner( $owner );
 		$session_id = self::uuid4();
-		$empty_json = wp_json_encode( array() );
-		if ( false === $empty_json ) {
-			$empty_json = '[]';
-		}
+		$empty_json = self::encode_messages( array() ) ?? '[]';
 
 		$post_id = wp_insert_post(
 			array(
@@ -337,8 +335,9 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 
 		$messages = $this->decode_messages( $post->post_content );
 
-		// "Pending" = empty transcript or actively-locked session.
-		if ( empty( $messages ) || $this->lock_active( $post->ID ) ) {
+		// "Pending" = empty transcript or actively-locked session. An
+		// undecodable transcript is never treated as empty.
+		if ( array() === $messages || $this->lock_active( $post->ID ) ) {
 			return $this->session_array( $post );
 		}
 
@@ -529,7 +528,15 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 		return $query->posts[0];
 	}
 
-	/** @return array<string,mixed> */
+	/**
+	 * Export a session row.
+	 *
+	 * When the stored transcript cannot be decoded, `messages` is null and
+	 * `messages_error` carries the error code, so callers never mistake a
+	 * damaged transcript for an empty history and overwrite it.
+	 *
+	 * @return array<string,mixed>
+	 */
 	private function session_array( \WP_Post $post ): array {
 		$metadata_raw = get_post_meta( $post->ID, self::META_METADATA, true );
 		$metadata     = is_string( $metadata_raw ) && '' !== $metadata_raw ? json_decode( $metadata_raw, true ) : array();
@@ -548,7 +555,9 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 			$context = 'chat';
 		}
 
-		return array(
+		$messages = $this->decode_messages( (string) $post->post_content );
+
+		$session = array(
 			'session_id'           => $this->meta_string( $post->ID, self::META_SESSION_ID ),
 			'workspace_type'       => $this->meta_string( $post->ID, self::META_WORKSPACE_TYPE ),
 			'workspace_id'         => $this->meta_string( $post->ID, self::META_WORKSPACE_ID ),
@@ -557,7 +566,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 			'user_id'              => self::OWNER_TYPE_USER === $owner_type ? (int) $owner_key : 0,
 			'agent_slug'           => $this->meta_string( $post->ID, self::META_AGENT_SLUG ),
 			'title'                => (string) $post->post_title,
-			'messages'             => $this->decode_messages( (string) $post->post_content ),
+			'messages'             => is_wp_error( $messages ) ? null : $messages,
 			'metadata'             => $metadata,
 			'provider'             => $this->meta_string( $post->ID, self::META_PROVIDER ),
 			'model'                => $this->meta_string( $post->ID, self::META_MODEL ),
@@ -569,6 +578,12 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 			'last_read_at'         => $this->nullable_meta_string( $post->ID, self::META_LAST_READ_AT ),
 			'expires_at'           => $this->nullable_meta_string( $post->ID, self::META_EXPIRES_AT ),
 		);
+
+		if ( is_wp_error( $messages ) ) {
+			$session['messages_error'] = $messages->get_error_code();
+		}
+
+		return $session;
 	}
 
 	/**
@@ -583,13 +598,45 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 		return is_scalar( $value ) ? (string) $value : '';
 	}
 
-	/** @return array<int,mixed> */
-	private function decode_messages( string $raw ): array {
+	/**
+	 * Encode a transcript for `post_content`.
+	 *
+	 * The output contains no `<`, `>`, `&`, quote-in-string, or backslash-zero
+	 * sequences, so content filters that run on save (KSES for users without
+	 * `unfiltered_html`) leave the stored bytes untouched. Backslash escapes
+	 * are rewritten as `\u005c` so no `\0` sequence can appear.
+	 *
+	 * @param array<int,mixed> $messages Messages.
+	 * @return string|null JSON, or null when the messages cannot be encoded.
+	 */
+	private static function encode_messages( array $messages ): ?string {
+		$json = wp_json_encode( $messages, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT );
+		if ( ! is_string( $json ) ) {
+			return null;
+		}
+
+		// Every backslash in JSON output starts an escape, and `\\` is the only
+		// escape whose second character is a backslash, so a left-to-right
+		// replacement only rewrites escaped backslashes.
+		return str_replace( '\\\\', '\\u005c', $json );
+	}
+
+	/**
+	 * Decode a stored transcript.
+	 *
+	 * @return array<int,mixed>|\WP_Error Messages, or an error when the stored
+	 *                                    content is not a JSON array.
+	 */
+	private function decode_messages( string $raw ): array|\WP_Error {
 		if ( '' === $raw ) {
 			return array();
 		}
 		$decoded = json_decode( $raw, true );
-		return is_array( $decoded ) ? array_values( $decoded ) : array();
+		if ( ! is_array( $decoded ) ) {
+			return new \WP_Error( 'agents_conversation_transcript_undecodable', 'The stored conversation transcript could not be decoded.' );
+		}
+
+		return array_values( $decoded );
 	}
 
 	private function nullable_meta_string( int $post_id, string $key ): ?string {

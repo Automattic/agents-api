@@ -45,7 +45,7 @@ if ( ! class_exists( 'WP_Agent_WordPress_Authorization_Policy' ) ) {
 			// policy so the documented deny-by-default ceiling for autonomous
 			// principals is actually enforced at this shared boundary.
 			// resolve_ceiling fails closed: it returns any host-shaped ceiling
-			// untouched and only substitutes the safe-default deny-list for
+			// untouched and only substitutes the read-only safe-default ceiling for
 			// autonomous principals lacking explicit shaping — mirroring the
 			// class_exists guard in WP_Agent_Execution_Principal::is_autonomous_execution().
 			if (

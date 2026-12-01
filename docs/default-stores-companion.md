@@ -36,6 +36,13 @@ implements `WP_Agent_Principal_Conversation_Store` so non-user principals
 (audience/token) work without a custom backend — the int-user methods delegate to the
 `_for_owner` variants.
 
+Transcripts are stored as JSON in `post_content`, encoded without raw `<`, `>`, `&`,
+quote, or backslash characters so the save-time KSES pass (requests without
+`unfiltered_html`, such as anonymous chat, channel, and cron runs) cannot alter them.
+A row whose transcript cannot be decoded is returned with `messages` set to `null`
+and `messages_error` set to `agents_conversation_transcript_undecodable`, so callers
+never treat it as an empty history and overwrite it.
+
 Retention/cleanup is intentionally not shipped: it stays a consumer responsibility so
 the substrate does not become a product runtime.
 

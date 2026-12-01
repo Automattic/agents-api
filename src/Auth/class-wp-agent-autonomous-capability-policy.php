@@ -15,10 +15,25 @@ if ( ! class_exists( 'WP_Agent_Autonomous_Capability_Policy' ) ) {
 	 * actions in real time. Agents API detects autonomy from the execution
 	 * principal's own fields (authentication source) rather than from any
 	 * consumer orchestration vocabulary, and applies a substrate-defined,
-	 * filterable default ceiling that excludes content-mutating WordPress
-	 * capabilities unless the host made an explicit grant.
+	 * filterable default ceiling that only allows a short read-only allow-list
+	 * of capabilities unless the host made an explicit grant.
 	 */
 	final class WP_Agent_Autonomous_Capability_Policy {
+
+		/**
+		 * Default read-only capabilities autonomous executions may use when no
+		 * explicit host grant is present. Every other capability (including
+		 * custom plugin capabilities) is denied by the safe default ceiling.
+		 *
+		 * Hosts and Core can adjust the set through the
+		 * `agents_api_autonomous_allowed_capabilities` filter.
+		 *
+		 * @var string[]
+		 */
+		public const DEFAULT_ALLOWED_CAPABILITIES = array(
+			'read',
+			'read_workspace_guidelines',
+		);
 
 		/**
 		 * Default content-mutating capabilities excluded from autonomous
@@ -28,7 +43,9 @@ if ( ! class_exists( 'WP_Agent_Autonomous_Capability_Policy' ) ) {
 		 * authoring at every lifecycle stage, taxonomy and options
 		 * administration, media uploads, unfiltered markup, and plugin, theme,
 		 * and user management. Hosts and Core can adjust it through the
-		 * `agents_api_autonomous_denied_capabilities` filter.
+		 * `agents_api_autonomous_denied_capabilities` filter. The deny-list
+		 * takes precedence over the allow-list, so hosts can also use it to
+		 * remove a capability from the read-only allow-list.
 		 *
 		 * @var string[]
 		 */
@@ -114,6 +131,24 @@ if ( ! class_exists( 'WP_Agent_Autonomous_Capability_Policy' ) ) {
 		}
 
 		/**
+		 * Read-only capabilities autonomous executions may use by default.
+		 *
+		 * Hosts and Core can adjust the set through the
+		 * `agents_api_autonomous_allowed_capabilities` filter.
+		 *
+		 * @return string[]
+		 */
+		public static function allowed_capabilities(): array {
+			$allowed = self::DEFAULT_ALLOWED_CAPABILITIES;
+
+			if ( function_exists( 'apply_filters' ) ) {
+				$allowed = apply_filters( 'agents_api_autonomous_allowed_capabilities', $allowed );
+			}
+
+			return self::string_list( $allowed );
+		}
+
+		/**
 		 * Capabilities excluded from autonomous executions by default.
 		 *
 		 * Hosts and Core can adjust the set through the
@@ -134,10 +169,10 @@ if ( ! class_exists( 'WP_Agent_Autonomous_Capability_Policy' ) ) {
 		/**
 		 * Build the safe default ceiling for an autonomous execution.
 		 *
-		 * The ceiling leaves the allow-list unrestricted (null) and records the
-		 * content-mutating capabilities on the deny-list, so the ceiling blocks
-		 * those capabilities while permitting everything else the acting
-		 * identity can otherwise use.
+		 * The ceiling carries a read-only allow-list, so every capability not on
+		 * it (admin, content-mutating, or custom plugin capabilities) is denied.
+		 * The deny-list is recorded as well and takes precedence over the
+		 * allow-list.
 		 *
 		 * @param int $user_id WordPress user ID bound to the ceiling. 0 for non-user principals.
 		 * @return WP_Agent_Capability_Ceiling
@@ -145,7 +180,7 @@ if ( ! class_exists( 'WP_Agent_Autonomous_Capability_Policy' ) ) {
 		public static function safe_default_ceiling( int $user_id ): WP_Agent_Capability_Ceiling {
 			return new WP_Agent_Capability_Ceiling(
 				$user_id,
-				null,
+				self::allowed_capabilities(),
 				array(
 					'autonomous_safe_default' => true,
 					'source'                  => 'wp_agent_autonomous_capability_policy',
@@ -163,7 +198,7 @@ if ( ! class_exists( 'WP_Agent_Autonomous_Capability_Policy' ) ) {
 		 *    returned unchanged. The safe default never widens, narrows, or
 		 *    overrides a deliberate host decision.
 		 *  - An autonomous principal without an explicit grant receives the
-		 *    safe default ceiling, which excludes content-mutating capabilities.
+		 *    safe default ceiling, which only allows the read-only allow-list.
 		 *  - Any other principal is returned with its ceiling untouched (null or
 		 *    unrestricted as the host supplied).
 		 *
