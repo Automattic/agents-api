@@ -29,6 +29,16 @@
  * tuning still flows through), which makes the policy a no-op when no consumer
  * supplies one.
  *
+ * The base policy also carries two opt-in boolean runner FEATURES (both default
+ * false), implemented by {@see WP_Agent_Action_Scheduler_Runner_Features}:
+ *
+ *   - async_dispatch_outside_admin     Dispatch Action Scheduler's async queue
+ *                                      runner on `shutdown` of non-admin requests
+ *                                      (system-cron sites rarely visit wp-admin).
+ *   - retry_transient_claim_deadlocks  Wrap the `action_scheduler_run_queue`
+ *                                      callback with a bounded retry for MySQL
+ *                                      deadlock / lock-wait claim errors.
+ *
  * @package AgentsAPI
  * @since   0.6.0
  */
@@ -61,17 +71,35 @@ final class WP_Agent_Action_Scheduler_Runner_Policy {
 		'timeout_period'     => 300,
 	);
 
+	/** Opt-in feature key: dispatch the async queue runner outside wp-admin. */
+	public const FEATURE_ASYNC_DISPATCH_OUTSIDE_ADMIN = 'async_dispatch_outside_admin';
+
+	/** Opt-in feature key: retry transient claim deadlocks in the queue runner. */
+	public const FEATURE_RETRY_TRANSIENT_CLAIM_DEADLOCKS = 'retry_transient_claim_deadlocks';
+
+	/**
+	 * Boolean feature defaults (all opt-in).
+	 *
+	 * @var array{async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool}
+	 */
+	public const FEATURE_DEFAULTS = array(
+		self::FEATURE_ASYNC_DISPATCH_OUTSIDE_ADMIN     => false,
+		self::FEATURE_RETRY_TRANSIENT_CLAIM_DEADLOCKS => false,
+	);
+
 	/**
 	 * Resolve the base policy for the current blog.
 	 *
 	 * @param array<string,mixed> $seed Optional per-key seeds (e.g. the incoming AS filter value).
-	 * @return array{concurrent_batches:int, batch_size:int, time_limit:int, failure_period:int, timeout_period:int}
+	 * @return array{concurrent_batches:int, batch_size:int, time_limit:int, failure_period:int, timeout_period:int, async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool}
 	 */
 	public static function base_policy( array $seed = array() ): array {
-		$defaults = self::DEFAULTS;
+		$defaults = self::DEFAULTS + self::FEATURE_DEFAULTS;
 		foreach ( $seed as $key => $value ) {
 			if ( array_key_exists( $key, $defaults ) ) {
-				$defaults[ $key ] = self::positive_int( $value, $defaults[ $key ] );
+				$defaults[ $key ] = is_bool( $defaults[ $key ] )
+					? self::boolean( $value, $defaults[ $key ] )
+					: self::positive_int( $value, $defaults[ $key ] );
 			}
 		}
 
@@ -87,7 +115,9 @@ final class WP_Agent_Action_Scheduler_Runner_Policy {
 		 * non-numeric values fall back to the defaults.
 		 *
 		 * Return an array with any of the keys `concurrent_batches`, `batch_size`,
-		 * `time_limit`, `failure_period` and `timeout_period` (positive ints).
+		 * `time_limit`, `failure_period` and `timeout_period` (positive ints), plus
+		 * the opt-in boolean features `async_dispatch_outside_admin` and
+		 * `retry_transient_claim_deadlocks` (default false).
 		 *
 		 * @param mixed $policy  Default policy (Action Scheduler defaults).
 		 * @param int   $blog_id Current blog id (0 when unavailable).
@@ -97,11 +127,44 @@ final class WP_Agent_Action_Scheduler_Runner_Policy {
 
 		$policy = array();
 		foreach ( $defaults as $key => $default ) {
-			$policy[ $key ] = self::positive_int( $filtered[ $key ] ?? null, $default );
+			$policy[ $key ] = is_bool( $default )
+				? self::boolean( $filtered[ $key ] ?? null, $default )
+				: self::positive_int( $filtered[ $key ] ?? null, $default );
 		}
 
-		/** @var array{concurrent_batches:int, batch_size:int, time_limit:int, failure_period:int, timeout_period:int} $policy */
+		/** @var array{concurrent_batches:int, batch_size:int, time_limit:int, failure_period:int, timeout_period:int, async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool} $policy */
 		return $policy;
+	}
+
+	/**
+	 * Whether an opt-in runner feature is enabled for the current blog.
+	 *
+	 * @param string $feature One of the FEATURE_* keys.
+	 * @return bool
+	 */
+	public static function feature_enabled( string $feature ): bool {
+		if ( ! array_key_exists( $feature, self::FEATURE_DEFAULTS ) ) {
+			return false;
+		}
+		return (bool) self::base_policy()[ $feature ];
+	}
+
+	/**
+	 * Whether async queue-runner dispatch outside wp-admin is enabled.
+	 *
+	 * @return bool
+	 */
+	public static function async_dispatch_outside_admin(): bool {
+		return self::feature_enabled( self::FEATURE_ASYNC_DISPATCH_OUTSIDE_ADMIN );
+	}
+
+	/**
+	 * Whether transient claim-deadlock retry is enabled.
+	 *
+	 * @return bool
+	 */
+	public static function retry_transient_claim_deadlocks(): bool {
+		return self::feature_enabled( self::FEATURE_RETRY_TRANSIENT_CLAIM_DEADLOCKS );
 	}
 
 	/**
@@ -221,5 +284,26 @@ final class WP_Agent_Action_Scheduler_Runner_Policy {
 		}
 		$value = (int) $value;
 		return $value > 0 ? $value : $fallback;
+	}
+
+	/**
+	 * Coerce a value to a boolean, falling back to the default for values that
+	 * are not recognizably boolean (true/false, 1/0, "yes"/"no", "on"/"off").
+	 *
+	 * @param mixed $value    Candidate value.
+	 * @param bool  $fallback Fallback.
+	 * @return bool
+	 */
+	public static function boolean( $value, bool $fallback ): bool {
+		if ( is_bool( $value ) ) {
+			return $value;
+		}
+		if ( is_int( $value ) || is_string( $value ) ) {
+			$parsed = filter_var( $value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE );
+			if ( null !== $parsed && '' !== $value ) {
+				return $parsed;
+			}
+		}
+		return $fallback;
 	}
 }

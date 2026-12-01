@@ -1,0 +1,309 @@
+<?php
+/**
+ * Pure-PHP smoke test for the opt-in Action Scheduler runner features.
+ *
+ * Run with: php tests/action-scheduler-runner-features-smoke.php
+ *
+ * Covers:
+ *   1. Both features are off by default: `action_scheduler_run_queue` and
+ *      `shutdown` callbacks are untouched after `action_scheduler_init`.
+ *   2. When enabled, the run-queue callback is the retry wrapper, and a second
+ *      init does not stack it.
+ *   3. The wrapper retries a deadlock RuntimeException and succeeds, and
+ *      rethrows a non-deadlock exception immediately.
+ *   4. With dispatch enabled, the shutdown dispatch fires once with due actions
+ *      and is skipped while the `async-request-runner` lock is held.
+ *   5. Per-blog re-evaluation: disabling on another blog restores the default.
+ *
+ * @package AgentsAPI\Tests
+ */
+
+defined( 'ABSPATH' ) || define( 'ABSPATH', __DIR__ . '/' );
+
+$failures = array();
+$passes   = 0;
+
+echo "action-scheduler-runner-features-smoke\n";
+
+$GLOBALS['__filters'] = array();
+$GLOBALS['__blog_id'] = 1;
+$GLOBALS['__policy']  = array();
+
+function smoke_callback_id( $cb ): string {
+	if ( is_array( $cb ) ) {
+		return ( is_object( $cb[0] ) ? spl_object_hash( $cb[0] ) : (string) $cb[0] ) . '::' . $cb[1];
+	}
+	if ( $cb instanceof Closure ) {
+		return spl_object_hash( $cb );
+	}
+	return (string) $cb;
+}
+function add_filter( string $hook, callable $cb, int $priority = 10, int $accepted_args = 1 ): bool {
+	$GLOBALS['__filters'][ $hook ][ $priority ][ smoke_callback_id( $cb ) ] = array( $cb, $accepted_args );
+	return true;
+}
+function add_action( string $hook, callable $cb, int $priority = 10, int $accepted_args = 1 ): bool {
+	return add_filter( $hook, $cb, $priority, $accepted_args );
+}
+function remove_action( string $hook, $cb, int $priority = 10 ): bool {
+	$id = smoke_callback_id( $cb );
+	if ( isset( $GLOBALS['__filters'][ $hook ][ $priority ][ $id ] ) ) {
+		unset( $GLOBALS['__filters'][ $hook ][ $priority ][ $id ] );
+		return true;
+	}
+	return false;
+}
+function has_action( string $hook, $cb = false ) {
+	$id = false === $cb ? null : smoke_callback_id( $cb );
+	foreach ( $GLOBALS['__filters'][ $hook ] ?? array() as $priority => $bucket ) {
+		if ( null === $id && ! empty( $bucket ) ) {
+			return true;
+		}
+		if ( null !== $id && isset( $bucket[ $id ] ) ) {
+			return $priority;
+		}
+	}
+	return false;
+}
+function apply_filters( string $hook, $value, ...$args ) {
+	$cbs = $GLOBALS['__filters'][ $hook ] ?? array();
+	ksort( $cbs );
+	foreach ( $cbs as $bucket ) {
+		foreach ( $bucket as $entry ) {
+			$value = call_user_func_array( $entry[0], array_slice( array_merge( array( $value ), $args ), 0, max( 1, $entry[1] ) ) );
+		}
+	}
+	return $value;
+}
+function do_action( string $hook, ...$args ): void {
+	$cbs = $GLOBALS['__filters'][ $hook ] ?? array();
+	ksort( $cbs );
+	foreach ( $cbs as $bucket ) {
+		foreach ( $bucket as $entry ) {
+			call_user_func_array( $entry[0], array_slice( $args, 0, $entry[1] ) );
+		}
+	}
+}
+function absint( $value ): int {
+	return abs( (int) $value );
+}
+function get_current_blog_id(): int {
+	return (int) $GLOBALS['__blog_id'];
+}
+function is_admin(): bool {
+	return false;
+}
+
+// Minimal Action Scheduler doubles (public API surface only).
+class ActionScheduler_Store {
+	const STATUS_PENDING = 'pending';
+	const STATUS_RUNNING = 'in-progress';
+	public $due          = true;
+	public function has_pending_actions_due(): bool {
+		return $this->due;
+	}
+}
+class ActionScheduler_Lock_Double {
+	public $locked = array();
+	public function is_locked( string $type ): bool {
+		return ! empty( $this->locked[ $type ] );
+	}
+	public function set( string $type ): bool {
+		$this->locked[ $type ] = true;
+		return true;
+	}
+}
+class ActionScheduler_QueueRunner {
+	private static $instance;
+	public $script = array();
+	public $calls  = 0;
+	public $at_max = false;
+	public static function instance(): self {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+		return self::$instance;
+	}
+	public function run( $context = 'WP Cron' ) {
+		++$this->calls;
+		$next = array_shift( $this->script );
+		if ( $next instanceof Throwable ) {
+			throw $next;
+		}
+		return null === $next ? 0 : (int) $next;
+	}
+	public function has_maximum_concurrent_batches(): bool {
+		return $this->at_max;
+	}
+}
+class ActionScheduler {
+	public static $store;
+	public static $lock;
+	public static function is_initialized(): bool {
+		return true;
+	}
+	public static function store() {
+		return self::$store;
+	}
+	public static function lock() {
+		return self::$lock;
+	}
+	public static function runner() {
+		return ActionScheduler_QueueRunner::instance();
+	}
+}
+class ActionScheduler_AsyncRequest_QueueRunner {
+	public static $dispatches = 0;
+	public function __construct( ActionScheduler_Store $store ) {
+		unset( $store );
+	}
+	public function maybe_dispatch(): void {
+		++self::$dispatches;
+	}
+}
+ActionScheduler::$store = new ActionScheduler_Store();
+ActionScheduler::$lock  = new ActionScheduler_Lock_Double();
+
+function as_get_scheduled_actions( array $query = array(), string $return_format = 'ids' ) {
+	unset( $query, $return_format );
+	return array();
+}
+
+function smoke_assert( $expected, $actual, string $name, array &$failures, int &$passes ): void {
+	if ( $expected === $actual ) {
+		++$passes;
+		echo "  PASS {$name}\n";
+		return;
+	}
+	$failures[] = $name;
+	echo "  FAIL {$name}\n";
+	echo '    expected: ' . var_export( $expected, true ) . "\n";
+	echo '    actual:   ' . var_export( $actual, true ) . "\n";
+}
+
+require_once __DIR__ . '/../src/Workflows/interface-wp-agent-workflow-branch-executor.php';
+require_once __DIR__ . '/../src/Workflows/class-wp-agent-workflow-action-scheduler-bridge.php';
+require_once __DIR__ . '/../src/Workflows/class-wp-agent-workflow-action-scheduler-branch-executor.php';
+require_once __DIR__ . '/../src/Workflows/class-wp-agent-action-scheduler-runner-policy.php';
+require_once __DIR__ . '/../src/Workflows/class-wp-agent-action-scheduler-runner-features.php';
+require_once __DIR__ . '/../src/Workflows/register-action-scheduler-runner-policy.php';
+
+use AgentsAPI\AI\Workflows\WP_Agent_Action_Scheduler_Runner_Features;
+use AgentsAPI\AI\Workflows\WP_Agent_Action_Scheduler_Runner_Policy;
+
+add_filter(
+	'agents_api_action_scheduler_runner_policy',
+	static function ( $policy, $blog_id ) {
+		return array_merge( $policy, $GLOBALS['__policy'][ $blog_id ] ?? array() );
+	},
+	10,
+	2
+);
+
+$runner   = ActionScheduler_QueueRunner::instance();
+$default  = array( $runner, 'run' );
+$wrapper  = array( WP_Agent_Action_Scheduler_Runner_Features::class, 'run_queue_with_retry' );
+$dispatch = array( WP_Agent_Action_Scheduler_Runner_Features::class, 'dispatch_on_shutdown' );
+
+// Action Scheduler registers its default queue-runner callback on init.
+add_action( 'action_scheduler_run_queue', $default );
+$run_queue_count = static function (): int {
+	$n = 0;
+	foreach ( $GLOBALS['__filters']['action_scheduler_run_queue'] ?? array() as $bucket ) {
+		$n += count( $bucket );
+	}
+	return $n;
+};
+
+// 1. Off by default.
+smoke_assert( false, WP_Agent_Action_Scheduler_Runner_Policy::base_policy()['async_dispatch_outside_admin'], 'default: async_dispatch_outside_admin is false', $failures, $passes );
+smoke_assert( false, WP_Agent_Action_Scheduler_Runner_Policy::base_policy()['retry_transient_claim_deadlocks'], 'default: retry_transient_claim_deadlocks is false', $failures, $passes );
+do_action( 'action_scheduler_init' );
+smoke_assert( 10, has_action( 'action_scheduler_run_queue', $default ), 'default: AS run callback untouched', $failures, $passes );
+smoke_assert( false, has_action( 'action_scheduler_run_queue', $wrapper ), 'default: no retry wrapper registered', $failures, $passes );
+smoke_assert( false, has_action( 'shutdown', $dispatch ), 'default: no shutdown dispatch registered', $failures, $passes );
+smoke_assert( false, WP_Agent_Action_Scheduler_Runner_Features::maybe_dispatch_async_runner(), 'default: direct dispatch call is a no-op', $failures, $passes );
+
+// 2. Enabled (truthy string values are normalized as booleans).
+$GLOBALS['__policy'][1] = array(
+	'async_dispatch_outside_admin'    => true,
+	'retry_transient_claim_deadlocks' => '1',
+);
+smoke_assert( true, WP_Agent_Action_Scheduler_Runner_Policy::retry_transient_claim_deadlocks(), 'enabled: string "1" normalizes to true', $failures, $passes );
+smoke_assert( 1, WP_Agent_Action_Scheduler_Runner_Policy::base_policy()['concurrent_batches'], 'enabled: int keys still normalized', $failures, $passes );
+do_action( 'action_scheduler_init' );
+do_action( 'action_scheduler_init' );
+smoke_assert( false, has_action( 'action_scheduler_run_queue', $default ), 'enabled: default AS run callback removed', $failures, $passes );
+smoke_assert( 10, has_action( 'action_scheduler_run_queue', $wrapper ), 'enabled: run-queue callback is the wrapper', $failures, $passes );
+smoke_assert( 1, $run_queue_count(), 'enabled: second init does not stack wrappers', $failures, $passes );
+smoke_assert( 10, has_action( 'shutdown', $dispatch ), 'enabled: shutdown dispatch registered', $failures, $passes );
+
+// 3. Retry semantics.
+$runner->calls  = 0;
+$runner->script = array( new RuntimeException( 'Deadlock found when trying to get lock; try restarting transaction' ), 7 );
+$result         = 'ok';
+try {
+	WP_Agent_Action_Scheduler_Runner_Features::run_queue_with_retry( 'WP Cron' );
+} catch ( Throwable $e ) {
+	$result = $e->getMessage();
+}
+smoke_assert( 'ok', $result, 'retry: deadlock retried and run succeeds', $failures, $passes );
+smoke_assert( 2, $runner->calls, 'retry: run invoked twice', $failures, $passes );
+
+$runner->calls  = 0;
+$runner->script = array( new RuntimeException( 'Lock wait timeout exceeded; try restarting transaction' ), 3 );
+do_action( 'action_scheduler_run_queue', 'Async Request' );
+smoke_assert( 2, $runner->calls, 'retry: lock-wait timeout retried through the hook', $failures, $passes );
+
+$runner->calls  = 0;
+$runner->script = array( new RuntimeException( 'Something else broke' ), 1 );
+$caught         = null;
+try {
+	WP_Agent_Action_Scheduler_Runner_Features::run_queue_with_retry( 'WP Cron' );
+} catch ( RuntimeException $e ) {
+	$caught = $e->getMessage();
+}
+smoke_assert( 'Something else broke', $caught, 'retry: non-deadlock exception rethrown', $failures, $passes );
+smoke_assert( 1, $runner->calls, 'retry: non-deadlock exception not retried', $failures, $passes );
+
+$ok = true;
+for ( $attempt = 1; $attempt <= 4; $attempt++ ) {
+	$delay = WP_Agent_Action_Scheduler_Runner_Features::backoff_delay_ms( $attempt );
+	$base  = WP_Agent_Action_Scheduler_Runner_Features::BASE_DELAY_MS * ( 2 ** ( $attempt - 1 ) );
+	$ok    = $ok && $delay >= $base && $delay <= $base + WP_Agent_Action_Scheduler_Runner_Features::BASE_DELAY_MS;
+}
+smoke_assert( true, $ok, 'retry: backoff is exponential with bounded jitter', $failures, $passes );
+smoke_assert( 5, WP_Agent_Action_Scheduler_Runner_Features::MAX_ATTEMPTS, 'retry: bounded to 5 attempts', $failures, $passes );
+
+// 4. Shutdown dispatch.
+ActionScheduler_AsyncRequest_QueueRunner::$dispatches = 0;
+ActionScheduler::$store->due                         = false;
+do_action( 'shutdown' );
+smoke_assert( 0, ActionScheduler_AsyncRequest_QueueRunner::$dispatches, 'dispatch: skipped without due actions', $failures, $passes );
+
+ActionScheduler::$store->due = true;
+$runner->at_max              = true;
+do_action( 'shutdown' );
+smoke_assert( 0, ActionScheduler_AsyncRequest_QueueRunner::$dispatches, 'dispatch: skipped at concurrent-batch ceiling', $failures, $passes );
+
+$runner->at_max = false;
+do_action( 'shutdown' );
+smoke_assert( 1, ActionScheduler_AsyncRequest_QueueRunner::$dispatches, 'dispatch: fires once with due actions', $failures, $passes );
+smoke_assert( true, ActionScheduler::$lock->is_locked( 'async-request-runner' ), 'dispatch: async-request-runner lock set', $failures, $passes );
+
+do_action( 'shutdown' );
+smoke_assert( 1, ActionScheduler_AsyncRequest_QueueRunner::$dispatches, 'dispatch: skipped while lock is held', $failures, $passes );
+
+// 5. Per-blog re-evaluation: blog 2 has the features off, so init restores defaults.
+$GLOBALS['__blog_id'] = 2;
+do_action( 'action_scheduler_init' );
+smoke_assert( 10, has_action( 'action_scheduler_run_queue', $default ), 'blog 2: default AS run callback restored', $failures, $passes );
+smoke_assert( false, has_action( 'action_scheduler_run_queue', $wrapper ), 'blog 2: wrapper removed', $failures, $passes );
+smoke_assert( false, has_action( 'shutdown', $dispatch ), 'blog 2: shutdown dispatch removed', $failures, $passes );
+
+// No reflection on Action Scheduler internals.
+$source = (string) file_get_contents( __DIR__ . '/../src/Workflows/class-wp-agent-action-scheduler-runner-features.php' );
+smoke_assert( false, (bool) preg_match( '/Reflection(Property|Class)/', $source ), 'no ReflectionProperty / ReflectionClass use', $failures, $passes );
+
+echo "Passed: {$passes}, Failed: " . count( $failures ) . "\n";
+exit( count( $failures ) > 0 ? 1 : 0 );
