@@ -93,8 +93,17 @@ add_action(
 	}
 );
 
+/**
+ * Permission check shared by every safe workspace ability.
+ *
+ * The workspace root is install-wide, so on multisite access requires the
+ * network-level `manage_network` capability rather than per-site
+ * `manage_options`. Hosts may widen or narrow this via the
+ * `agents_api_safe_workspace_permission` filter.
+ */
 function agents_workspace_permission(): bool {
-	$allowed = function_exists( 'current_user_can' ) ? current_user_can( 'manage_options' ) : false;
+	$capability = ( function_exists( 'is_multisite' ) && is_multisite() ) ? 'manage_network' : 'manage_options';
+	$allowed    = function_exists( 'current_user_can' ) ? current_user_can( $capability ) : false;
 	return (bool) apply_filters( 'agents_api_safe_workspace_permission', $allowed );
 }
 
