@@ -114,27 +114,45 @@ function smoke_assert( $expected, $actual, string $name, array &$failures, int &
 // like AS's runner, so the no-op branch callback runs on the live action stack.
 
 final class Scoped_Drain_AS {
-	/** @var array<int,array{id:int,hook:string,group:string,status:string}> */
+	/** @var array<int,array{id:int,hook:string,group:string,status:string,claim_id:int,args:array}> */
 	public static array $actions = array();
 	public static bool $throw_group_claim = false;
+	/** @var array<int,int> Requested and actual claim sizes, per stake_claim() call. */
+	public static array $claim_requests = array();
+	/** @var array<int,int> */
+	public static array $claim_sizes = array();
 	private static int $seq      = 0;
 
 	public static function reset(): void {
-		self::$actions = array();
+		self::$actions           = array();
 		self::$throw_group_claim = false;
-		self::$seq     = 0;
+		self::$claim_requests    = array();
+		self::$claim_sizes       = array();
+		self::$seq               = 0;
 	}
 
-	public static function seed( string $hook, string $group, int $count ): void {
+	public static function seed( string $hook, string $group, int $count, array $args = array() ): void {
 		for ( $i = 0; $i < $count; $i++ ) {
 			$id                   = ++self::$seq;
 			self::$actions[ $id ] = array(
-				'id'     => $id,
-				'hook'   => $hook,
-				'group'  => $group,
-				'status' => ActionScheduler_Store::STATUS_PENDING,
+				'id'       => $id,
+				'hook'     => $hook,
+				'group'    => $group,
+				'status'   => ActionScheduler_Store::STATUS_PENDING,
+				'claim_id' => 0,
+				'args'     => $args,
 			);
 		}
+	}
+
+	public static function count_claimed(): int {
+		$n = 0;
+		foreach ( self::$actions as $action ) {
+			if ( 0 !== $action['claim_id'] ) {
+				++$n;
+			}
+		}
+		return $n;
 	}
 
 	/** @return array<int,int> */
@@ -185,6 +203,21 @@ if ( ! class_exists( '\ActionScheduler_ActionClaim' ) ) {
 	}
 }
 
+if ( ! class_exists( '\ActionScheduler_Action' ) ) {
+	class ActionScheduler_Action {
+		public function __construct( private string $hook, private array $args, private string $group ) {}
+		public function get_hook(): string {
+			return $this->hook;
+		}
+		public function get_args(): array {
+			return $this->args;
+		}
+		public function get_group(): string {
+			return $this->group;
+		}
+	}
+}
+
 if ( ! class_exists( '\ActionScheduler_Store' ) ) {
 	class ActionScheduler_Store {
 		const STATUS_COMPLETE = 'complete';
@@ -199,8 +232,9 @@ if ( ! class_exists( '\ActionScheduler_Store' ) ) {
 		}
 
 		/**
-		 * Claim up to $max pending actions in scope; flip them to in-progress so a
-		 * concurrent claim would not re-grab them (mirrors AS).
+		 * Claim up to $max unclaimed pending actions in scope; stamp their claim id
+		 * so a concurrent claim would not re-grab them (mirrors AS: status stays
+		 * pending, claim_id is set).
 		 *
 		 * @param array<int,string> $hooks
 		 */
@@ -209,12 +243,14 @@ if ( ! class_exists( '\ActionScheduler_Store' ) ) {
 			if ( '' !== $group && Scoped_Drain_AS::$throw_group_claim ) {
 				throw new InvalidArgumentException( 'group does not exist; token=top-secret; SELECT * FROM actions' );
 			}
-			$claimed = array();
+			Scoped_Drain_AS::$claim_requests[] = $max;
+			$claim_id = ++self::$claim_seq;
+			$claimed  = array();
 			foreach ( Scoped_Drain_AS::$actions as $id => $action ) {
 				if ( count( $claimed ) >= $max ) {
 					break;
 				}
-				if ( ActionScheduler_Store::STATUS_PENDING !== $action['status'] ) {
+				if ( ActionScheduler_Store::STATUS_PENDING !== $action['status'] || 0 !== $action['claim_id'] ) {
 					continue;
 				}
 				if ( ! empty( $hooks ) && ! in_array( $action['hook'], $hooks, true ) ) {
@@ -223,21 +259,32 @@ if ( ! class_exists( '\ActionScheduler_Store' ) ) {
 				if ( '' !== $group && $action['group'] !== $group ) {
 					continue;
 				}
-				Scoped_Drain_AS::$actions[ $id ]['status'] = ActionScheduler_Store::STATUS_RUNNING;
-				$claimed[]                                 = $id;
+				Scoped_Drain_AS::$actions[ $id ]['claim_id'] = $claim_id;
+				$claimed[]                                   = $id;
 			}
-			return new ActionScheduler_ActionClaim( ++self::$claim_seq, $claimed );
+			Scoped_Drain_AS::$claim_sizes[] = count( $claimed );
+			return new ActionScheduler_ActionClaim( $claim_id, $claimed );
 		}
 
 		public function release_claim( ActionScheduler_ActionClaim $claim ): void {
-			// Any action still 'in-progress' (not processed) reverts to pending, as a
-			// real store would on claim release. A processed action is already terminal.
-			foreach ( $claim->get_actions() as $id ) {
-				if ( isset( Scoped_Drain_AS::$actions[ $id ] )
-					&& ActionScheduler_Store::STATUS_RUNNING === Scoped_Drain_AS::$actions[ $id ]['status'] ) {
-					Scoped_Drain_AS::$actions[ $id ]['status'] = ActionScheduler_Store::STATUS_PENDING;
+			// Every action still carrying this claim id is released, as a real store
+			// does. Status is untouched (pending stays pending).
+			foreach ( Scoped_Drain_AS::$actions as $id => $action ) {
+				if ( (string) $action['claim_id'] === $claim->get_id() ) {
+					Scoped_Drain_AS::$actions[ $id ]['claim_id'] = 0;
 				}
 			}
+		}
+
+		public function unclaim_action( $action_id ): void {
+			if ( isset( Scoped_Drain_AS::$actions[ (int) $action_id ] ) ) {
+				Scoped_Drain_AS::$actions[ (int) $action_id ]['claim_id'] = 0;
+			}
+		}
+
+		public function fetch_action( $action_id ) {
+			$action = Scoped_Drain_AS::$actions[ (int) $action_id ] ?? null;
+			return null === $action ? new ActionScheduler_Action( '', array(), '' ) : new ActionScheduler_Action( $action['hook'], $action['args'], $action['group'] );
 		}
 	}
 }
@@ -253,12 +300,14 @@ if ( ! class_exists( '\ActionScheduler_QueueRunner_Shim' ) ) {
 			try {
 				// Fire the hook exactly like AS's runner — the branch callback runs on
 				// the live action stack (so a nested drain sees doing_action(hook)).
+				$GLOBALS['__processed_ids'][] = $action_id;
 				do_action( $hook, array( 'action_id' => $action_id ) );
 				Scoped_Drain_AS::$actions[ $action_id ]['status'] = ActionScheduler_Store::STATUS_COMPLETE;
 			} catch ( \Throwable $error ) {
 				unset( $error );
 				Scoped_Drain_AS::$actions[ $action_id ]['status'] = ActionScheduler_Store::STATUS_FAILED;
 			}
+			Scoped_Drain_AS::$actions[ $action_id ]['claim_id'] = 0;
 		}
 	}
 }
@@ -486,6 +535,84 @@ smoke_assert( 'scoped_drain_claim_failed', $strict['diagnostic']['code'] ?? '', 
 smoke_assert( 'Action Scheduler could not claim the workflow action group.', $strict['diagnostic']['message'] ?? '', 'strict run scope replaces raw SQL and credentials with a safe group summary', $failures, $passes );
 smoke_assert( true, $strict['diagnostic']['actionable'] ?? false, 'strict run scope marks the safe claim diagnostic actionable', $failures, $passes );
 smoke_assert( 2, Scoped_Drain_AS::count_status( ActionScheduler_Store::STATUS_PENDING ), 'strict run scope leaves both runs pending instead of cross-claiming by hook', $failures, $passes );
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 5. ACTION FILTER: a predicate matching half the actions runs only that half;
+//    the other half is released back to the queue pending and unclaimed.
+// ═════════════════════════════════════════════════════════════════════════════
+
+Scoped_Drain_AS::reset();
+for ( $i = 1; $i <= 8; $i++ ) {
+	Scoped_Drain_AS::seed( $branch_hook, $group, 1, array( 'job_id' => 0 === $i % 2 ? 7 : 9 ) );
+}
+$GLOBALS['__processed_ids'] = array();
+$job_filter                 = static function ( ActionScheduler_Action $action, int $action_id ): bool {
+	unset( $action_id );
+	return 7 === ( $action->get_args()['job_id'] ?? null );
+};
+$filtered = ( new WP_Agent_Workflow_Scoped_Drain() )->drain( array( 'action_filter' => $job_filter ) );
+
+smoke_assert( array( 2, 4, 6, 8 ), $GLOBALS['__processed_ids'], 'action_filter: only the matching half executed', $failures, $passes );
+smoke_assert( 4, Scoped_Drain_AS::count_status( ActionScheduler_Store::STATUS_COMPLETE ), 'action_filter: 4 matching actions COMPLETE', $failures, $passes );
+smoke_assert( 4, Scoped_Drain_AS::count_status( ActionScheduler_Store::STATUS_PENDING ), 'action_filter: 4 non-matching actions left PENDING', $failures, $passes );
+smoke_assert( 0, Scoped_Drain_AS::count_claimed(), 'action_filter: non-matching actions left UNCLAIMED', $failures, $passes );
+smoke_assert( 4, (int) $filtered['actions_processed'], 'action_filter: stats actions_processed = 4', $failures, $passes );
+smoke_assert( 4, (int) $filtered['skipped_by_filter'], 'action_filter: stats skipped_by_filter = 4', $failures, $passes );
+smoke_assert( 'empty', (string) $filtered['stop_reason'], 'action_filter: stops once no matching due actions remain', $failures, $passes );
+smoke_assert( 0, (int) $filtered['remaining_matching'], 'action_filter: remaining_matching = 0', $failures, $passes );
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 6. LOOK-AHEAD SIZING: claims are sized from the matching due count, never the
+//    fixed claim_size, so other groups/jobs are not starved by a broad claim.
+// ═════════════════════════════════════════════════════════════════════════════
+
+Scoped_Drain_AS::reset();
+Scoped_Drain_AS::seed( $branch_hook, $group, 3, array( 'job_id' => 7 ) );
+Scoped_Drain_AS::seed( $branch_hook, $group, 6, array( 'job_id' => 9 ) );
+$look = ( new WP_Agent_Workflow_Scoped_Drain() )->drain(
+	array(
+		'action_filter' => $job_filter,
+		'claim_size'    => 25,
+		'look_ahead'    => true,
+	)
+);
+smoke_assert( true, ! empty( Scoped_Drain_AS::$claim_requests ) && max( Scoped_Drain_AS::$claim_requests ) <= 3, 'look_ahead: every claim requested <= matching due count (3)', $failures, $passes );
+smoke_assert( true, max( Scoped_Drain_AS::$claim_sizes ) <= 3, 'look_ahead: no claim held more than the matching due count', $failures, $passes );
+smoke_assert( 3, (int) $look['largest_claim'], 'look_ahead: stats largest_claim = 3', $failures, $passes );
+smoke_assert( 3, Scoped_Drain_AS::count_status( ActionScheduler_Store::STATUS_COMPLETE ), 'look_ahead: all 3 matching actions COMPLETE', $failures, $passes );
+smoke_assert( 6, Scoped_Drain_AS::count_status( ActionScheduler_Store::STATUS_PENDING ), 'look_ahead: other job actions untouched', $failures, $passes );
+
+// Look-ahead without a filter is capped by the remaining limit budget too.
+Scoped_Drain_AS::reset();
+Scoped_Drain_AS::seed( $branch_hook, $group, 10 );
+( new WP_Agent_Workflow_Scoped_Drain() )->drain(
+	array(
+		'claim_size' => 25,
+		'look_ahead' => true,
+		'limit'      => 4,
+	)
+);
+smoke_assert( 4, max( Scoped_Drain_AS::$claim_requests ), 'look_ahead: claim capped by remaining limit budget', $failures, $passes );
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 7. BUDGET STOP RELEASES CLAIMS: claiming more than the budget allows processes
+//    only the budget and releases the rest back to the queue.
+// ═════════════════════════════════════════════════════════════════════════════
+
+Scoped_Drain_AS::reset();
+Scoped_Drain_AS::seed( $branch_hook, $group, 6 );
+$budget = ( new WP_Agent_Workflow_Scoped_Drain() )->drain(
+	array(
+		'claim_size' => 6,
+		'limit'      => 2,
+	)
+);
+smoke_assert( 6, Scoped_Drain_AS::$claim_sizes[0] ?? 0, 'budget stop: first claim held 6 actions', $failures, $passes );
+smoke_assert( 'limit', (string) $budget['stop_reason'], 'budget stop: stop_reason = limit', $failures, $passes );
+smoke_assert( 2, Scoped_Drain_AS::count_status( ActionScheduler_Store::STATUS_COMPLETE ), 'budget stop: only 2 actions processed', $failures, $passes );
+smoke_assert( 4, Scoped_Drain_AS::count_status( ActionScheduler_Store::STATUS_PENDING ), 'budget stop: 4 unprocessed actions back to PENDING', $failures, $passes );
+smoke_assert( 0, Scoped_Drain_AS::count_claimed(), 'budget stop: no claims stranded', $failures, $passes );
+smoke_assert( 4, (int) $budget['released_unprocessed'], 'budget stop: stats released_unprocessed = 4', $failures, $passes );
 
 echo "Passed: {$passes}, Failed: " . count( $failures ) . "\n";
 exit( count( $failures ) > 0 ? 1 : 0 );

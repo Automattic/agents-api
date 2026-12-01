@@ -331,9 +331,17 @@ The await response uses schema `agents-api/workflow-run-await/v1` and includes:
 | `terminal` | `true` only for `succeeded`, `failed`, `skipped`, or `cancelled`. |
 | `reconnectable` | `false` for terminal runs; `true` for any nonterminal response, including a budget-exhausted or drain-refused suspended run. |
 | `result` | Canonical `agents-api/run-result/v1` run-result envelope when `terminal` is true; `null` while nonterminal. Failed terminal results preserve the canonical error payload. |
-| `drain` | Scoped-drain stats: `batches`, `actions_processed`, `completions`, `failures`, `remaining_pending`, `total_pending`, `warnings`, `stop_reason`, `terminal_state`, comma-separated `hooks`, `group`, and `available`. |
+| `drain` | Scoped-drain stats: `batches`, `actions_processed`, `completions`, `failures`, `remaining_pending`, `total_pending`, `warnings`, `stop_reason`, `terminal_state`, comma-separated `hooks`, `group`, `available`, plus `skipped_by_filter`, `released_unprocessed`, `claimed`, and `largest_claim` (and `remaining_matching` when an action filter is set). |
 
 Supported await/drain options are forwarded to the scoped drain after validation: `hooks` (string list), `group`, `batch_size`, `limit`, `time_limit_ms`, `time_limit`, `stop_before_timeout_ms`, `stop_before_timeout`, and `execution_context`. Omitted or empty hooks fall back to the Action Scheduler branch executor's branch and resume hooks; an omitted group falls back to the workflow Action Scheduler group. Budget stop reasons such as `limit`, `time_limit`, `timeout_margin`, `memory_limit`, `no_progress`, `as_unavailable`, `refused_reentrant`, and `refused_in_claimed_action` are reported in `drain.stop_reason` rather than converted into errors, so callers can return a reconnectable polling response.
+
+`WP_Agent_Workflow_Scoped_Drain::drain()` also accepts three optional scoping options; omitting them keeps the behavior above:
+
+- `action_filter` — `callable( \ActionScheduler_Action $action, int $action_id ): bool`. After each claim only matching actions run; non-matching claimed actions are unclaimed immediately and stay pending for other runners (`skipped_by_filter`). The loop's empty and no-progress checks count only matching due actions.
+- `claim_size` — actions claimed per batch (defaults to the per-batch processing budget).
+- `look_ahead` — size each claim from the matching due pending count, capped by `claim_size` and the remaining `limit` budget.
+
+Claimed actions left unprocessed by a timeout, memory, or budget stop are released before the batch returns and counted in `released_unprocessed`, so a stopped drain never strands claims.
 
 Do not call the drain from inside one of the scoped branch or resume actions. `WP_Agent_Workflow_Scoped_Drain` checks the live action stack and a process-level guard and refuses those contexts to avoid self-deadlocking a worker that is holding an Action Scheduler claim while trying to claim sibling actions.
 
