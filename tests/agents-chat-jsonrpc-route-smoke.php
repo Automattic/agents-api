@@ -199,6 +199,10 @@ agents_api_smoke_assert_equals( 'a.png', $input['attachments'][0]['name'] ?? nul
 $empty = agents_chat_jsonrpc_input_from_params( array( 'message' => array( 'parts' => array() ) ), 'support-agent' );
 agents_api_smoke_assert_equals( true, $empty instanceof WP_Error, 'input rejects empty message', $failures, $passes );
 
+$long_id = agents_chat_jsonrpc_input_from_params( array_merge( $params, array( 'id' => str_repeat( 'R', 129 ) ) ), 'support-agent' );
+agents_api_smoke_assert_equals( 'agents_chat_jsonrpc_invalid_params', $long_id instanceof WP_Error ? $long_id->get_error_code() : null, 'input rejects over-limit run id as invalid params', $failures, $passes );
+agents_api_smoke_assert_equals( 128, $input_schema['properties']['run_id']['maxLength'] ?? null, 'canonical agents/chat schema bounds run_id length', $failures, $passes );
+
 $tool_continuation = agents_chat_jsonrpc_input_from_params(
 	array(
 		'message' => array(

@@ -617,6 +617,15 @@ function agents_queue_chat_message_input_schema(): array {
 	$required[]         = 'session_id';
 	$schema['required'] = $required;
 
+	$properties = is_array( $schema['properties'] ?? null ) ? agents_chat_run_control_string_keyed_array( $schema['properties'] ) : array();
+	if ( is_array( $properties['message'] ?? null ) ) {
+		$properties['message']['maxLength'] = WP_Agent_Chat_Run_Control::MAX_QUEUED_ITEM_BYTES;
+	}
+	if ( is_array( $properties['attachments'] ?? null ) ) {
+		$properties['attachments']['maxItems'] = 20;
+	}
+	$schema['properties'] = $properties;
+
 	return $schema;
 }
 
