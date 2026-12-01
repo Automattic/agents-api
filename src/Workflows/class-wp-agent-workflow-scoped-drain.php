@@ -148,8 +148,27 @@ final class WP_Agent_Workflow_Scoped_Drain {
 	 *     stop_before_timeout?:int,
 	 *     allow_group_fallback?:bool,
 	 *     execution_context?:string,
-	 *     terminal_status_callback?:callable
+	 *     terminal_status_callback?:callable,
+	 *     action_filter?:callable,
+	 *     claim_size?:int,
+	 *     look_ahead?:bool
 	 * } $options Drain options.
+	 *
+	 * Optional scoping/sizing options (all omitted = the original behavior):
+	 *   - `action_filter` — `callable(\ActionScheduler_Action $action, int $action_id): bool`.
+	 *     After each claim only actions passing the predicate run; non-matching
+	 *     claimed actions are unclaimed immediately (left pending, untouched) so
+	 *     other runners can process them. The loop's "anything left?" and
+	 *     no-progress checks count only matching due actions. Reported as
+	 *     `skipped_by_filter`.
+	 *   - `claim_size` — actions to claim per batch (defaults to the batch size,
+	 *     capped by the remaining `limit` budget).
+	 *   - `look_ahead` — size each claim from the count of matching due pending
+	 *     actions in scope, capped by `claim_size` and the remaining budget, so a
+	 *     claim never holds more actions than this drain can use.
+	 *
+	 * Any claimed-but-unprocessed action (timeout, memory, budget stop) is released
+	 * before the batch returns and counted in `released_unprocessed`.
 	 * @return array<string,int|string|bool|array{code:string,message:string,actionable:bool}> Drain stats.
 	 */
 	public function drain( array $options = array() ): array {
@@ -166,6 +185,10 @@ final class WP_Agent_Workflow_Scoped_Drain {
 		$allow_group_fallback = ! isset( $options['allow_group_fallback'] ) || (bool) $options['allow_group_fallback'];
 		$execution_context = (string) ( $options['execution_context'] ?? 'agents-api scoped drain' );
 		$terminal_callback = is_callable( $options['terminal_status_callback'] ?? null ) ? $options['terminal_status_callback'] : null;
+
+		$action_filter = is_callable( $options['action_filter'] ?? null ) ? $options['action_filter'] : null;
+		$claim_size    = isset( $options['claim_size'] ) ? max( 1, (int) $options['claim_size'] ) : 0;
+		$look_ahead    = ! empty( $options['look_ahead'] );
 
 		// SAFETY GATE 1: Action Scheduler's in-process runner must be present. When it
 		// is not, this is a clean no-op — the caller's run drains through whatever
@@ -194,12 +217,16 @@ final class WP_Agent_Workflow_Scoped_Drain {
 		$batches       = 0;
 		$processed     = 0;
 		$warnings      = 0;
+		$skipped       = 0;
+		$released      = 0;
+		$claimed       = 0;
+		$largest_claim = 0;
 		$stop_reason   = 'empty';
 		$terminal      = '';
 		$diagnostic    = null;
 
 		try {
-			while ( $this->due_pending_count( $hooks, $group ) > 0 ) {
+			while ( $this->matching_due_count( $hooks, $group, $action_filter ) > 0 ) {
 				// Stop the instant the run is done — do not waste a batch after
 				// completion. The callback returns a non-empty terminal state (e.g.
 				// 'succeeded' / 'failed') when the run is no longer suspended.
@@ -240,11 +267,29 @@ final class WP_Agent_Workflow_Scoped_Drain {
 					$deadline_at = $started_at + max( 0, $time_limit_ms - $stop_before_ms ) / 1000;
 				}
 
-				$due_before = $this->due_pending_count( $hooks, $group );
-				$batch      = $this->run_batch( $current_batch, $hooks, $group, $deadline_at, $execution_context, $allow_group_fallback );
+				$due_before = $this->matching_due_count( $hooks, $group, $action_filter );
+
+				// Claim sizing. Default: the processing budget for this batch (the
+				// original behavior). An explicit claim_size overrides it, and
+				// look-ahead shrinks the claim to the matching due count so the drain
+				// never holds claims it cannot use.
+				$claim_count = $claim_size > 0 ? $claim_size : $current_batch;
+				if ( $look_ahead ) {
+					$claim_count = min( $claim_count, $due_before );
+					if ( $limit > 0 ) {
+						$claim_count = min( $claim_count, $limit - $processed );
+					}
+					$claim_count = max( 1, $claim_count );
+				}
+
+				$batch = $this->run_batch( $current_batch, $claim_count, $hooks, $group, $deadline_at, $execution_context, $allow_group_fallback, $action_filter );
 				++$batches;
-				$processed += (int) $batch['processed'];
-				$warnings  += (int) $batch['warnings'];
+				$processed    += (int) $batch['processed'];
+				$warnings     += (int) $batch['warnings'];
+				$skipped      += (int) ( $batch['skipped_by_filter'] ?? 0 );
+				$released     += (int) ( $batch['released_unprocessed'] ?? 0 );
+				$claimed      += (int) ( $batch['claimed'] ?? 0 );
+				$largest_claim = max( $largest_claim, (int) ( $batch['claimed'] ?? 0 ) );
 				if ( isset( $batch['diagnostic'] ) ) {
 					$diagnostic = $batch['diagnostic'];
 				}
@@ -257,7 +302,7 @@ final class WP_Agent_Workflow_Scoped_Drain {
 				// No observable progress AND the due set did not shrink → the scope is
 				// stuck (a claim we cannot make, a perpetually-rescheduled action). Stop
 				// rather than spin the loop against it.
-				if ( 0 === (int) $batch['processed'] && $this->due_pending_count( $hooks, $group ) >= $due_before ) {
+				if ( 0 === (int) $batch['processed'] && $this->matching_due_count( $hooks, $group, $action_filter ) >= $due_before ) {
 					$stop_reason = 'no_progress';
 					break;
 				}
@@ -275,7 +320,15 @@ final class WP_Agent_Workflow_Scoped_Drain {
 			self::$draining = false;
 		}
 
-		return $this->build_stats( $before_counts, $this->status_counts( $hooks, $group ), $hooks, $group, $batches, $processed, $warnings, $stop_reason, $terminal, $diagnostic );
+		$stats                         = $this->build_stats( $before_counts, $this->status_counts( $hooks, $group ), $hooks, $group, $batches, $processed, $warnings, $stop_reason, $terminal, $diagnostic );
+		$stats['skipped_by_filter']    = $skipped;
+		$stats['released_unprocessed'] = $released;
+		$stats['claimed']              = $claimed;
+		$stats['largest_claim']        = $largest_claim;
+		if ( null !== $action_filter ) {
+			$stats['remaining_matching'] = $this->matching_due_count( $hooks, $group, $action_filter );
+		}
+		return $stats;
 	}
 
 	/**
@@ -321,13 +374,19 @@ final class WP_Agent_Workflow_Scoped_Drain {
 		if ( isset( $options['group'] ) && is_scalar( $options['group'] ) && '' !== (string) $options['group'] ) {
 			$drain_options['group'] = (string) $options['group'];
 		}
-		foreach ( array( 'batch_size', 'limit', 'time_limit_ms', 'time_limit', 'stop_before_timeout_ms', 'stop_before_timeout' ) as $int_key ) {
+		foreach ( array( 'batch_size', 'claim_size', 'limit', 'time_limit_ms', 'time_limit', 'stop_before_timeout_ms', 'stop_before_timeout' ) as $int_key ) {
 			if ( isset( $options[ $int_key ] ) && is_numeric( $options[ $int_key ] ) ) {
 				$drain_options[ $int_key ] = (int) $options[ $int_key ];
 			}
 		}
 		if ( isset( $options['allow_group_fallback'] ) ) {
 			$drain_options['allow_group_fallback'] = (bool) $options['allow_group_fallback'];
+		}
+		if ( isset( $options['look_ahead'] ) ) {
+			$drain_options['look_ahead'] = (bool) $options['look_ahead'];
+		}
+		if ( isset( $options['action_filter'] ) && is_callable( $options['action_filter'] ) ) {
+			$drain_options['action_filter'] = $options['action_filter'];
 		}
 		if ( isset( $options['execution_context'] ) && is_scalar( $options['execution_context'] ) ) {
 			$drain_options['execution_context'] = (string) $options['execution_context'];
@@ -349,18 +408,22 @@ final class WP_Agent_Workflow_Scoped_Drain {
 	 * @since 0.5.2
 	 *
 	 * @param int               $batch_size        Maximum actions to run this batch.
+	 * @param int               $claim_size        Maximum actions to claim this batch.
 	 * @param array<int,string> $hooks             Hook scope (null-equivalent handled by caller).
 	 * @param string            $group             AS group.
 	 * @param float             $deadline_at       Unix timestamp (with microseconds); 0 = no deadline.
 	 * @param string            $execution_context AS execution context label.
 	 * @param bool              $allow_group_fallback Whether HybridStore may retry without the group.
-	 * @return array{processed:int,warnings:int,stop_reason:string,diagnostic?:array{code:string,message:string,actionable:bool}} Batch result.
+	 * @param callable|null     $action_filter     Optional per-action predicate.
+	 * @return array{processed:int,warnings:int,stop_reason:string,skipped_by_filter?:int,released_unprocessed?:int,claimed?:int,diagnostic?:array{code:string,message:string,actionable:bool}} Batch result.
 	 */
-	private function run_batch( int $batch_size, array $hooks, string $group, float $deadline_at, string $execution_context, bool $allow_group_fallback ): array {
+	private function run_batch( int $batch_size, int $claim_size, array $hooks, string $group, float $deadline_at, string $execution_context, bool $allow_group_fallback, ?callable $action_filter ): array {
 		/** @var \ActionScheduler_Store $store */
 		$store       = \ActionScheduler_Store::instance();
 		$runner      = \ActionScheduler::runner();
 		$processed   = 0;
+		$attempted   = 0;
+		$skipped     = 0;
 		$warnings    = 0;
 		$stop_reason = '';
 		$claim       = null;
@@ -373,7 +436,7 @@ final class WP_Agent_Workflow_Scoped_Drain {
 			// throw "group does not exist" while actions for that group are readable.
 			// Generic callers may retry hook-scoped; run awaiters disable that fallback
 			// because hook-only claims would cross run boundaries.
-			$claim = $this->stake_claim( $store, $batch_size, $hooks, $group, $allow_group_fallback );
+			$claim = $this->stake_claim( $store, max( 1, $claim_size ), $hooks, $group, $allow_group_fallback );
 		} catch ( \Throwable $throwable ) {
 			return array(
 				'processed'   => 0,
@@ -387,8 +450,13 @@ final class WP_Agent_Workflow_Scoped_Drain {
 			);
 		}
 
+		$claimed_ids = array_values( array_filter( array_map( 'intval', (array) $claim->get_actions() ) ) );
+
 		try {
-			foreach ( $claim->get_actions() as $action_id ) {
+			foreach ( $claimed_ids as $action_id ) {
+				if ( $processed >= $batch_size ) {
+					break;
+				}
 				if ( $deadline_at > 0 && microtime( true ) >= $deadline_at ) {
 					$stop_reason = 'timeout_margin';
 					break;
@@ -398,11 +466,14 @@ final class WP_Agent_Workflow_Scoped_Drain {
 					break;
 				}
 
-				$action_id = (int) $action_id;
-				if ( $action_id <= 0 ) {
+				if ( null !== $action_filter && ! $this->action_matches( $store, $action_filter, $action_id ) ) {
+					// Not ours: hand it straight back to the queue, unchanged.
+					$this->unclaim_action( $store, $action_id );
+					++$skipped;
 					continue;
 				}
 
+				++$attempted;
 				try {
 					$runner->process_action( $action_id, $execution_context );
 					++$processed;
@@ -412,20 +483,101 @@ final class WP_Agent_Workflow_Scoped_Drain {
 				} finally {
 					$this->flush_runtime_cache();
 				}
-
-				if ( $processed >= $batch_size ) {
-					break;
-				}
 			}
 		} finally {
+			// Releasing the claim returns every claimed-but-unprocessed action (a
+			// timeout, memory or budget stop mid-claim) to the queue, so a stopped
+			// drain never strands claims.
 			$store->release_claim( $claim );
 		}
 
 		return array(
-			'processed'   => $processed,
-			'warnings'    => $warnings,
-			'stop_reason' => $stop_reason,
+			'processed'            => $processed,
+			'warnings'             => $warnings,
+			'stop_reason'          => $stop_reason,
+			'skipped_by_filter'    => $skipped,
+			'released_unprocessed' => max( 0, count( $claimed_ids ) - $attempted - $skipped ),
+			'claimed'              => count( $claimed_ids ),
 		);
+	}
+
+	/**
+	 * Apply the caller's per-action predicate. A missing action or a throwing
+	 * predicate counts as "not matching" — the action is left for other runners.
+	 *
+	 * @param \ActionScheduler_Store $store     Action Scheduler store.
+	 * @param callable               $filter    Predicate.
+	 * @param int                    $action_id Action id.
+	 */
+	private function action_matches( \ActionScheduler_Store $store, callable $filter, int $action_id ): bool {
+		try {
+			$action = $store->fetch_action( (string) $action_id );
+			if ( '' === (string) $action->get_hook() ) { // Missing action (AS returns a NullAction with no hook).
+				return false;
+			}
+			return (bool) $filter( $action, $action_id );
+		} catch ( \Throwable $throwable ) {
+			unset( $throwable );
+			return false;
+		}
+	}
+
+	/**
+	 * Release one claimed action back to the queue without touching its status.
+	 *
+	 * @param \ActionScheduler_Store $store     Action Scheduler store.
+	 * @param int                    $action_id Action id.
+	 */
+	private function unclaim_action( \ActionScheduler_Store $store, int $action_id ): void {
+		if ( ! method_exists( $store, 'unclaim_action' ) ) {
+			return;
+		}
+		try {
+			$store->unclaim_action( (string) $action_id );
+		} catch ( \Throwable $throwable ) {
+			// The batch's release_claim() still returns it to the queue.
+			unset( $throwable );
+		}
+	}
+
+	/**
+	 * Count due pending actions in scope that pass the optional predicate. Without
+	 * a predicate this is exactly {@see self::due_pending_count()}.
+	 *
+	 * @param array<int,string> $hooks  Scoped hooks.
+	 * @param string            $group  AS group.
+	 * @param callable|null     $filter Optional per-action predicate.
+	 */
+	private function matching_due_count( array $hooks, string $group, ?callable $filter ): int {
+		if ( null === $filter ) {
+			return $this->due_pending_count( $hooks, $group );
+		}
+		if ( ! function_exists( 'as_get_scheduled_actions' ) || ! class_exists( '\ActionScheduler_Store' ) ) {
+			return 0;
+		}
+
+		$store = \ActionScheduler_Store::instance();
+		$total = 0;
+		foreach ( $hooks as $hook ) {
+			$ids = as_get_scheduled_actions(
+				array(
+					'hook'         => $hook,
+					'group'        => $group,
+					'status'       => \ActionScheduler_Store::STATUS_PENDING,
+					'per_page'     => 1000,
+					'date'         => as_get_datetime_object(),
+					'date_compare' => '<=',
+				),
+				'ids'
+			);
+			foreach ( is_array( $ids ) ? $ids : array() as $id ) {
+				if ( is_numeric( $id ) && $this->action_matches( $store, $filter, (int) $id ) ) {
+					++$total;
+				}
+			}
+		}
+
+		return $total;
 	}
 
 	/**
