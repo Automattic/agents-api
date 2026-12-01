@@ -83,7 +83,7 @@ final class WP_Agent_Action_Scheduler_Runner_Policy {
 	 * @var array{async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool}
 	 */
 	public const FEATURE_DEFAULTS = array(
-		self::FEATURE_ASYNC_DISPATCH_OUTSIDE_ADMIN     => false,
+		self::FEATURE_ASYNC_DISPATCH_OUTSIDE_ADMIN    => false,
 		self::FEATURE_RETRY_TRANSIENT_CLAIM_DEADLOCKS => false,
 	);
 
