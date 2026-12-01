@@ -32,67 +32,41 @@ namespace AgentsAPI\AI\Workflows;
 
 defined( 'ABSPATH' ) || exit;
 
-/**
- * Return the runner-policy class name, loading it when no autoloader is present.
- *
- * @return class-string<WP_Agent_Action_Scheduler_Runner_Policy>
- */
-function agents_api_action_scheduler_runner_policy_class(): string {
-	if ( ! class_exists( WP_Agent_Action_Scheduler_Runner_Policy::class ) ) {
-		require_once __DIR__ . '/class-wp-agent-action-scheduler-runner-policy.php';
-	}
-	return WP_Agent_Action_Scheduler_Runner_Policy::class;
-}
-
-/**
- * Read the effective queue-runner time limit the way Action Scheduler does
- * (through its filter chain), for callers that size their own claim windows.
- *
- * @return int Seconds; Action Scheduler's default (30) when the value is not positive.
- */
-function agents_api_runner_policy_time_limit(): int {
-	$policy = agents_api_action_scheduler_runner_policy_class();
-	return $policy::positive_int(
-		apply_filters( 'action_scheduler_queue_runner_time_limit', $policy::DEFAULTS['time_limit'] ),
-		$policy::DEFAULTS['time_limit']
-	);
-}
-
 // Runner knobs at priority 100 so the composed value runs after most direct
 // callers; reaper windows at priority 20. Both unchanged from the previous
 // registrations in register-workflow-branch-executor.php.
 add_filter(
 	'action_scheduler_queue_runner_concurrent_batches',
 	static function ( $batches ) {
-		return agents_api_action_scheduler_runner_policy_class()::concurrent_batches( $batches );
+		return WP_Agent_Action_Scheduler_Runner_Policy::concurrent_batches( $batches );
 	},
 	100
 );
 add_filter(
 	'action_scheduler_queue_runner_batch_size',
 	static function ( $batch_size ) {
-		return agents_api_action_scheduler_runner_policy_class()::batch_size( $batch_size );
+		return WP_Agent_Action_Scheduler_Runner_Policy::batch_size( $batch_size );
 	},
 	100
 );
 add_filter(
 	'action_scheduler_queue_runner_time_limit',
 	static function ( $time_limit ) {
-		return agents_api_action_scheduler_runner_policy_class()::time_limit( $time_limit );
+		return WP_Agent_Action_Scheduler_Runner_Policy::time_limit( $time_limit );
 	},
 	100
 );
 add_filter(
 	'action_scheduler_failure_period',
 	static function ( $period ) {
-		return agents_api_action_scheduler_runner_policy_class()::failure_period( $period );
+		return WP_Agent_Action_Scheduler_Runner_Policy::failure_period( $period );
 	},
 	20
 );
 add_filter(
 	'action_scheduler_timeout_period',
 	static function ( $period ) {
-		return agents_api_action_scheduler_runner_policy_class()::timeout_period( $period );
+		return WP_Agent_Action_Scheduler_Runner_Policy::timeout_period( $period );
 	},
 	20
 );

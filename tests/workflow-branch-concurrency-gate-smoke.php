@@ -160,6 +160,7 @@ function smoke_assert( $expected, $actual, string $name, array &$failures, int &
 require_once __DIR__ . '/../src/Workflows/interface-wp-agent-workflow-branch-executor.php';
 require_once __DIR__ . '/../src/Workflows/class-wp-agent-workflow-action-scheduler-bridge.php';
 require_once __DIR__ . '/../src/Workflows/class-wp-agent-workflow-action-scheduler-branch-executor.php';
+require_once __DIR__ . '/../src/Workflows/class-wp-agent-action-scheduler-runner-policy.php';
 require_once __DIR__ . '/../src/Workflows/register-workflow-branch-executor.php';
 
 use AgentsAPI\AI\Workflows\WP_Agent_Workflow_Action_Scheduler_Branch_Executor;

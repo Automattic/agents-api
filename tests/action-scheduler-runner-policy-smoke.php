@@ -175,7 +175,7 @@ add_filter(
 switch_to_blog( 1 );
 $GLOBALS['__as_actions'] = array();
 smoke_assert( $policies[1], $effective(), 'base only: effective values equal the base policy', $failures, $passes );
-smoke_assert( 60, \AgentsAPI\AI\Workflows\agents_api_runner_policy_time_limit(), 'base only: time-limit reader sees the base policy', $failures, $passes );
+smoke_assert( 60, \AgentsAPI\AI\Workflows\WP_Agent_Action_Scheduler_Runner_Policy::positive_int( apply_filters( 'action_scheduler_queue_runner_time_limit', 30 ), 30 ), 'base only: time-limit reader sees the base policy', $failures, $passes );
 
 // 2. Base plus in-flight branch work.
 smoke_seed( $branch_hook, ActionScheduler_Store::STATUS_RUNNING, 2 );
