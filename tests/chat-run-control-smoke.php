@@ -278,6 +278,75 @@ $default_queued = AgentsAPI\AI\Channels\agents_queue_chat_message(
 );
 agents_api_smoke_assert_equals( 'queued', $default_queued['status'] ?? null, 'default queue handler accepts messages', $failures, $passes );
 
+// Run-control state stays bounded: invalid run ids never write state, finished
+// runs reject queued messages, oversized items are rejected, and terminal runs
+// are evicted by count together with their events and queued items.
+$chat_state_size = static fn(): int => strlen( (string) wp_json_encode( AgentsAPI\AI\WP_Agent_Run_Control::state( 'agents_api_chat_run_control' ) ) );
+$size_before     = $chat_state_size();
+$long_run_id     = AgentsAPI\AI\Channels\agents_chat_dispatch(
+	array(
+		'agent'   => 'demo-agent',
+		'message' => 'Hi',
+		'run_id'  => str_repeat( 'R', 4096 ),
+	)
+);
+$bad_char_run_id = AgentsAPI\AI\Channels\agents_chat_dispatch(
+	array(
+		'agent'      => 'demo-agent',
+		'message'    => 'Hi',
+		'session_id' => 'session-1',
+		'run_id'     => 'run/../x',
+	)
+);
+agents_api_smoke_assert_equals( 'agents_chat_run_invalid_run_id', $long_run_id instanceof WP_Error ? $long_run_id->get_error_code() : null, 'over-limit run_id is rejected', $failures, $passes );
+agents_api_smoke_assert_equals( 'agents_chat_run_invalid_run_id', $bad_char_run_id instanceof WP_Error ? $bad_char_run_id->get_error_code() : null, 'run_id outside the allowed charset is rejected', $failures, $passes );
+agents_api_smoke_assert_equals( $size_before, $chat_state_size(), 'rejected run_id leaves run-control state unchanged', $failures, $passes );
+agents_api_smoke_assert_equals( false, AgentsAPI\AI\Channels\agents_chat_permission(
+		array(
+			'agent'   => '__wordpress_user__',
+			'message' => 'Hi',
+		)
+	), 'reserved agent ids are rejected by chat permission', $failures, $passes );
+
+$oversized_queue = AgentsAPI\AI\Channels\agents_queue_chat_message(
+	array(
+		'agent'      => 'demo-agent',
+		'session_id' => 'session-default',
+		'run_id'     => 'run-default-queue',
+		'message'    => str_repeat( 'Q', AgentsAPI\AI\WP_Agent_Chat_Run_Control::MAX_QUEUED_ITEM_BYTES + 1 ),
+	)
+);
+agents_api_smoke_assert_equals( 'agents_chat_queue_item_too_large', $oversized_queue instanceof WP_Error ? $oversized_queue->get_error_code() : null, 'oversized queued message is rejected', $failures, $passes );
+AgentsAPI\AI\WP_Agent_Chat_Run_Control::finish_run( 'run-default-queue' );
+$finished_state = AgentsAPI\AI\WP_Agent_Run_Control::state( 'agents_api_chat_run_control' );
+agents_api_smoke_assert_equals( false, isset( $finished_state['queues']['session-default'] ), 'finishing a run drops its queued messages', $failures, $passes );
+$finished_queue = AgentsAPI\AI\Channels\agents_queue_chat_message(
+	array(
+		'agent'      => 'demo-agent',
+		'session_id' => 'session-default',
+		'message'    => 'Late',
+	)
+);
+agents_api_smoke_assert_equals( 'agents_chat_run_already_finished', $finished_queue instanceof WP_Error ? $finished_queue->get_error_code() : null, 'queueing against a finished run is rejected', $failures, $passes );
+
+for ( $i = 0; $i < AgentsAPI\AI\WP_Agent_Chat_Run_Control::MAX_TERMINAL_RUNS + 50; $i++ ) {
+	AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run(
+		'run-retention-' . $i,
+		'session-retention',
+		array(),
+		null,
+		array(
+			'type' => 'user',
+			'key'  => '123',
+		)
+	);
+	AgentsAPI\AI\WP_Agent_Chat_Run_Control::finish_run( 'run-retention-' . $i, 'failed' );
+}
+$retained_state = AgentsAPI\AI\WP_Agent_Run_Control::state( 'agents_api_chat_run_control' );
+agents_api_smoke_assert_equals( false, isset( $retained_state['runs']['run-retention-0'] ) || isset( $retained_state['events']['run-retention-0'] ), 'oldest terminal runs and their events are evicted', $failures, $passes );
+agents_api_smoke_assert_equals( true, isset( $retained_state['runs'][ 'run-retention-' . ( AgentsAPI\AI\WP_Agent_Chat_Run_Control::MAX_TERMINAL_RUNS + 49 ) ] ), 'newest terminal run is retained', $failures, $passes );
+agents_api_smoke_assert_equals( true, count( $retained_state['runs'] ) <= AgentsAPI\AI\WP_Agent_Chat_Run_Control::MAX_TERMINAL_RUNS + 10 && count( $retained_state['events'] ) <= count( $retained_state['runs'] ), 'run-control state stays bounded after many failed turns', $failures, $passes );
+
 add_filter(
 	'wp_agent_chat_run_status_handler',
 	static fn() => static fn( array $input ): array => array(

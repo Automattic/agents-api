@@ -79,6 +79,8 @@ Agents API owns the generic run-control ability contracts and default run-contro
 
 Clients can expose status, Stop, and Queue controls whenever these canonical abilities are available and the caller has permission for the selected agent. The default handlers preserve safe behavior for synchronous runtimes; runtime-specific handlers are enhancements, not prerequisites.
 
+The default run-control state is bounded. Client-supplied run ids (`run_id`, or JSON-RPC `params.id`) must be 1-128 characters of `[A-Za-z0-9_.:-]` and are rejected before any state is written. Terminal runs and their events are evicted after one day and beyond the 100 most recent. The default queue only accepts messages for a non-terminal run, caps each item (message, attachments and client context) at 64 KB, a session at 20 queued items and the whole queue at 1 MB, and drops queued items once their run reaches a terminal status. Reserved pseudo-agent ids such as `__wordpress_user__` are never valid `agents/chat` targets.
+
 Run status vocabulary is bounded to `queued`, `running`, `cancelling`, `cancelled`, `completed`, `failed`, `runtime_tool_pending`, `approval_required`, `budget_exceeded`, `stalled`, and `interrupted`. The canonical run payload is:
 
 ```php
