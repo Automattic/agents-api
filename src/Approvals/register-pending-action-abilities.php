@@ -8,6 +8,7 @@
 
 namespace AgentsAPI\AI\Approvals;
 
+use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 
 defined( 'ABSPATH' ) || exit;
@@ -68,6 +69,7 @@ add_action(
 				'input_schema'     => agents_resolve_pending_action_input_schema(),
 				'output_schema'    => agents_resolve_pending_action_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_resolve_pending_action',
+				'permission'       => __NAMESPACE__ . '\\agents_resolve_pending_action_permission',
 				'idempotent'       => false,
 			),
 		);
@@ -86,7 +88,7 @@ add_action(
 					'input_schema'        => $ability['input_schema'],
 					'output_schema'       => $ability['output_schema'],
 					'execute_callback'    => $ability['execute_callback'],
-					'permission_callback' => __NAMESPACE__ . '\\agents_pending_action_permission',
+					'permission_callback' => $ability['permission'] ?? __NAMESPACE__ . '\\agents_pending_action_permission',
 					'meta'                => array(
 						'show_in_rest' => true,
 						'annotations'  => array(
@@ -204,6 +206,11 @@ function agents_resolve_pending_action( array $input ) {
 		return new \WP_Error( 'agents_pending_action_missing_principal', 'An authenticated execution principal is required to resolve a pending action.' );
 	}
 
+	$self_staged = agents_pending_action_model_self_resolution_error( $action_id, $input );
+	if ( null !== $self_staged ) {
+		return $self_staged;
+	}
+
 	$actor = WP_Agent_Resolution_Actor::from_principal( $principal );
 
 	// Keep the actor separate from caller data, and drop reserved top-level keys.
@@ -291,6 +298,75 @@ function agents_pending_action_permission( array $input ): bool {
 		current_user_can( 'manage_options' ),
 		$input
 	);
+}
+
+/**
+ * Permission gate for resolving a pending action.
+ *
+ * Resolution is a human decision. When the ability runs inside a model-driven
+ * dispatch (the ability tool executor or agents/ability-call) it is refused
+ * unless the host explicitly opts the driving agent in.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @return bool
+ */
+function agents_resolve_pending_action_permission( array $input ): bool {
+	if ( ! agents_pending_action_permission( $input ) ) {
+		return false;
+	}
+
+	$caller = agents_pending_action_model_caller();
+	if ( null === $caller ) {
+		return true;
+	}
+
+	/**
+	 * Filter whether a model-driven execution may resolve pending actions.
+	 *
+	 * Defaults to false: approvals staged for human review are not resolvable
+	 * by agent tool calls unless the host opts the agent in.
+	 *
+	 * @param bool                              $allowed Whether to allow resolution. Default false.
+	 * @param string                            $agent   Agent driving the tool call ('' when unknown).
+	 * @param array<string,mixed>               $input   Ability input.
+	 * @param array{source:string,agent:string} $caller  Model-driven dispatch frame.
+	 */
+	return (bool) apply_filters( 'agents_pending_action_model_resolution_allowed', false, $caller['agent'], $input, $caller );
+}
+
+/**
+ * Return the active model-driven dispatch frame, if any.
+ *
+ * @return array{source:string,agent:string}|null
+ */
+function agents_pending_action_model_caller(): ?array {
+	if ( ! class_exists( WP_Agent_Ability_Dispatcher::class ) ) {
+		return null;
+	}
+
+	return WP_Agent_Ability_Dispatcher::current_model_call();
+}
+
+/**
+ * Refuse a model-driven resolution of an action staged by the same agent.
+ *
+ * @param string              $action_id Pending action ID.
+ * @param array<string,mixed> $input     Ability input.
+ * @return \WP_Error|null Error when the resolution must be refused.
+ */
+function agents_pending_action_model_self_resolution_error( string $action_id, array $input ): ?\WP_Error {
+	$caller = agents_pending_action_model_caller();
+	if ( null === $caller ) {
+		return null;
+	}
+
+	$store  = agents_get_pending_action_store( $input );
+	$action = null === $store ? null : $store->get( $action_id, true );
+	if ( '' !== $caller['agent'] && null !== $action && $action->get_agent() !== $caller['agent'] ) {
+		return null;
+	}
+
+	return new \WP_Error( 'agents_pending_action_self_resolution_forbidden', 'A pending action cannot be resolved by the agent that staged it.' );
 }
 
 /**

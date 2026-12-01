@@ -36,6 +36,8 @@ Subclasses provide transport identity and I/O:
 
 Optional overrides include `validate()`, `on_processing_start()`, `on_processing_end()`, `on_complete()`, `extract_attachments()`, `extract_external_message_id()`, `get_room_kind()`, `get_connector_id()`, `client_context_source()`, and `send_notification()`.
 
+`handle()` runs the agent under the channel's explicit identity instead of the ambient WordPress user: it switches to no user (or to the acting user of the principal returned by the overridable `get_execution_principal()`, which is also passed to the chat ability as `principal`) and restores the previous user afterwards. This applies to both the scheduled job and the inline path used when `get_job_action()` is empty. Hosts authorize channel turns through the `agents_chat_permission` filters or a channel principal.
+
 `WP_Agent_Channel::SILENT_SKIP_CODE` lets validation drop well-formed but intentionally ignored events, such as self messages or allow-list misses, without sending a user-facing error.
 
 ## Canonical chat payload
@@ -496,6 +498,8 @@ The backing store is resolved through `WP_Agent_Conversation_Sessions::get_store
 
 Canonical session rows should expose stable generic fields when available: `session_id`, `workspace_type`, `workspace_id`, `owner_type`, `owner_key`, `user_id`, `agent_slug`, `title`, `messages`, `metadata`, `provider`, `model`, `provider_response_id`, `context`, `created_at`, `updated_at`, `last_read_at`, and `expires_at`. `list_sessions()` should omit `messages` when `include_messages` is false. `update_session()` replaces the complete transcript and metadata, and the provider fields link the transcript to provider-side continuation state without making the session store own run-status storage.
 
+These abilities resolve the caller from server-side state only: the `agents_api_execution_principal` resolver chain and the current WordPress user. A `principal` key in ability input is ignored unless it is an in-process `WP_Agent_Execution_Principal` instance passed by PHP to the execute callbacks; serialized (array) principals never establish identity. The input schemas set `additionalProperties: false`. Run-control abilities (`WP_Agent_Chat_Run_Control::context_from_input()`) follow the same rule, and tool calls never forward a model-supplied `principal` argument.
+
 Principal-aware stores should implement `WP_Agent_Principal_Conversation_Store` for non-user owners such as browser sessions, external channels, tokens, or system principals. Stores that hash or hide owner keys should also implement `WP_Agent_Principal_Conversation_Session_Reader` so `get`, `update-title`, and `delete` can verify ownership without exposing raw owner keys in generic rows.
 
 Product-specific state belongs in `metadata` under namespaced keys. For example, a consumer plugin can keep read/progress/reporting fields under `metadata['example_vendor']` while exposing the canonical Agents API fields to channel clients. Consumer-specific abilities, REST routes, and CLI commands can then become compatibility/product aliases over its adapter instead of a parallel generic contract.
@@ -518,6 +522,8 @@ Consumers own the database tables, REST routes, admin/chat UI, queues, product-s
 ### Pending-action resolution
 
 `agents/resolve-pending-action` takes `action_id`, `decision` (`accepted` or `rejected`), and optional `payload` and `context` objects. There is no `resolver` input. The substrate first resolves the authenticated `WP_Agent_Execution_Principal` through `agents_api_execution_principal`, passing server-derived request context only. When the host does not supply a principal, WordPress application-password or validated cookie authentication can supply one; a current user ID alone is not enough. If neither source supplies a principal, resolution fails without invoking the resolver. Token and runtime integrations must supply their authenticated principal through the hook. Hosts can continue registering their own auth sources with `wp_agent_known_auth_sources`.
+
+Resolution is refused for model-driven dispatch: abilities run by `WP_Agent_Ability_Tool_Executor` or `agents/ability-call` are marked through `WP_Agent_Ability_Dispatcher::current_model_call()`, and `agents/resolve-pending-action` denies them unless the host opts the agent in with the `agents_pending_action_model_resolution_allowed` filter. Even when opted in, an agent cannot resolve an action it staged. `agents/ability-call` also refuses to dispatch `agents/list-pending-actions`, `agents/get-pending-action`, and `agents/resolve-pending-action` by default (`agents_ability_call_excluded` filter).
 
 The resolver receives `WP_Agent_Resolution_Actor` as its third argument. It records an explicit host turn actor or, if absent, the canonical principal owner (`actor_type` and `actor_key`; both are null if unknown). It also records `auth_source`, `acting_user_id`, `effective_agent_id` (null when no agent is involved), `autonomous` (from the principal's autonomy policy), `request_context`, and `resolved_at` (UTC from the substrate clock). A represented user ID or `autonomous: false` is not evidence of a browser session; check `auth_source` for that distinction.
 

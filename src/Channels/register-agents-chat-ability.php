@@ -116,11 +116,15 @@ function agents_chat_dispatch( array $input ) {
 		return $principal;
 	}
 
+	// The permission callback has already authorized this principal, so hand
+	// the normalized object to run control; it ignores serialized principals.
+	$run_context_input = $input;
 	if ( $principal instanceof WP_Agent_Execution_Principal ) {
-		$input['principal'] = $principal->to_array();
+		$run_context_input['principal'] = $principal;
+		$input['principal']             = $principal->to_array();
 	}
 
-	$run_context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+	$run_context = WP_Agent_Chat_Run_Control::context_from_input( $run_context_input );
 	if ( is_wp_error( $run_context ) ) {
 		do_action( 'agents_chat_dispatch_failed', $run_context->get_error_code(), $input );
 		return $run_context;
@@ -203,7 +207,19 @@ function agents_chat_dispatch( array $input ) {
  *                                       (e.g. a replayed run_id) or the runtime fails.
  */
 function agents_chat_run_claimed( array $input, callable $run, ?array $run_context = null ) {
-	$run_context = $run_context ?? WP_Agent_Chat_Run_Control::context_from_input( $input );
+	if ( null === $run_context ) {
+		$principal = agents_chat_principal_from_input( $input );
+		if ( is_wp_error( $principal ) ) {
+			do_action( 'agents_chat_dispatch_failed', $principal->get_error_code(), $input );
+			return $principal;
+		}
+
+		$run_context_input = $input;
+		if ( $principal instanceof WP_Agent_Execution_Principal ) {
+			$run_context_input['principal'] = $principal;
+		}
+		$run_context = WP_Agent_Chat_Run_Control::context_from_input( $run_context_input );
+	}
 	if ( is_wp_error( $run_context ) ) {
 		do_action( 'agents_chat_dispatch_failed', $run_context->get_error_code(), $input );
 		return $run_context;

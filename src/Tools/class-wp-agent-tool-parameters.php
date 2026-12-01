@@ -30,6 +30,11 @@ class WP_Agent_Tool_Parameters {
 	public const REDACTED_VALUE = '[redacted]';
 
 	/**
+	 * Ability input key reserved for host-supplied caller identity.
+	 */
+	public const RESERVED_IDENTITY_PARAMETER = 'principal';
+
+	/**
 	 * Merge declared client-context bindings with runtime tool parameters.
 	 *
 	 * Caller-supplied parameters win unless a binding declares
@@ -86,6 +91,11 @@ class WP_Agent_Tool_Parameters {
 		}
 
 		foreach ( $tool_parameters as $key => $value ) {
+			// Caller identity is established by the host runtime, never by
+			// model-supplied arguments.
+			if ( self::RESERVED_IDENTITY_PARAMETER === $key ) {
+				continue;
+			}
 			$parameters[ $key ] = $value;
 		}
 

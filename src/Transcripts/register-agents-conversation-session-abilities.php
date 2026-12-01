@@ -403,21 +403,21 @@ function agents_conversation_sessions_list_for_owner( WP_Agent_Conversation_Stor
 	return $store->list_sessions( $workspace, (int) $owner['key'], $args );
 }
 
-/** @param array<string,mixed> $input Ability input. */
+/**
+ * Resolve the conversation session principal from server-side state.
+ *
+ * Identity is never read from serializable ability input. Only an in-process
+ * WP_Agent_Execution_Principal instance (which JSON/model input cannot
+ * produce) is honored; array principals are ignored and resolution falls
+ * through to the principal resolver chain and the current WordPress user.
+ *
+ * @param array<string,mixed> $input Ability input.
+ */
 function agents_conversation_sessions_principal( array $input ): ?WP_Agent_Execution_Principal {
-	// Caller-supplied principals are honored only outside REST request context.
-	// REST callers go through the standard resolver chain so identity is
-	// established by the request itself rather than declared in the body.
-	$accepts_caller_principal = ! defined( 'REST_REQUEST' );
-
-	if ( $accepts_caller_principal && isset( $input['principal'] ) ) {
-		if ( $input['principal'] instanceof WP_Agent_Execution_Principal ) {
-			return $input['principal'];
-		}
-		if ( is_array( $input['principal'] ) ) {
-			return WP_Agent_Execution_Principal::from_array( agents_conversation_sessions_array_value( $input['principal'] ) );
-		}
+	if ( ( $input['principal'] ?? null ) instanceof WP_Agent_Execution_Principal ) {
+		return $input['principal'];
 	}
+	unset( $input['principal'] );
 
 	$request_context = array( 'request_context' => WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST ) + $input;
 	$principal       = WP_Agent_Execution_Principal::resolve( $request_context );
@@ -589,8 +589,9 @@ function agents_conversation_sessions_workspace_schema(): array {
 /** @return array<string,mixed> */
 function agents_conversation_sessions_list_input_schema(): array {
 	return array(
-		'type'       => 'object',
-		'properties' => array(
+		'type'                 => 'object',
+		'additionalProperties' => false,
+		'properties'           => array(
 			'workspace'     => agents_conversation_sessions_workspace_schema(),
 			'session_owner' => agents_conversation_session_owner_schema(),
 			'limit'         => array( 'type' => 'integer' ),
@@ -630,10 +631,12 @@ function agents_conversation_sessions_create_input_schema(): array {
 /** @return array<string,mixed> */
 function agents_conversation_session_id_input_schema(): array {
 	return array(
-		'type'       => 'object',
-		'required'   => array( 'session_id' ),
-		'properties' => array(
+		'type'                 => 'object',
+		'additionalProperties' => false,
+		'required'             => array( 'session_id' ),
+		'properties'           => array(
 			'session_id'    => array( 'type' => 'string' ),
+			'workspace'     => agents_conversation_sessions_workspace_schema(),
 			'session_owner' => agents_conversation_session_owner_schema(),
 		),
 	);

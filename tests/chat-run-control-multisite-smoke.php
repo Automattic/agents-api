@@ -359,10 +359,12 @@ agents_api_smoke_assert_equals( 'agents_chat_run_not_found', $wrong_workspace_qu
 $wrong_principal_input              = $control_input;
 $wrong_principal_input['principal'] = $other_principal;
 $wrong_principal_input['session_owner'] = array( 'type' => 'user', 'key' => '456' );
+$GLOBALS['__agents_api_multisite_user'] = 456;
 $wrong_principal = agents_get_chat_run( $wrong_principal_input );
 agents_api_smoke_assert_equals( 'agents_chat_run_not_found', $wrong_principal instanceof WP_Error ? $wrong_principal->get_error_code() : '', 'wrong principal cannot inspect a workspace run', $failures, $passes );
 $wrong_principal_queue = agents_queue_chat_message( array_replace( $wrong_principal_input, array( 'agent' => 'demo-agent', 'message' => 'wrong principal' ) ) );
 agents_api_smoke_assert_equals( 'agents_chat_run_not_found', $wrong_principal_queue instanceof WP_Error ? $wrong_principal_queue->get_error_code() : '', 'wrong principal cannot enqueue to a workspace run', $failures, $passes );
+$GLOBALS['__agents_api_multisite_user'] = 123;
 
 $forged_owner_input                  = $control_input;
 $forged_owner_input['session_owner'] = array( 'type' => 'user', 'key' => '456' );

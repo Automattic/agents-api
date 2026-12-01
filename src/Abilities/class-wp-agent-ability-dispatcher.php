@@ -22,6 +22,67 @@ class WP_Agent_Ability_Dispatcher {
 	public const REDACTED_VALUE = WP_Agent_Tool_Parameters::REDACTED_VALUE;
 
 	/**
+	 * Caller source for abilities dispatched by the ability tool executor.
+	 */
+	public const CALLER_TOOL_EXECUTOR = 'tool_executor';
+
+	/**
+	 * Caller source for abilities dispatched through agents/ability-call.
+	 */
+	public const CALLER_ABILITY_CALL = 'ability_call';
+
+	/**
+	 * Stack of in-flight model-driven dispatch frames.
+	 *
+	 * @var array<int,array{source:string,agent:string}>
+	 */
+	private static array $model_calls = array();
+
+	/**
+	 * Dispatch an ability on behalf of a model tool call.
+	 *
+	 * Marks the execution as model-driven for its duration so permission
+	 * callbacks can distinguish it from a direct human/operator request, and
+	 * drops any caller-supplied identity parameter.
+	 *
+	 * @param string       $ability_name Registered ability name.
+	 * @param array<mixed> $parameters   Ability parameters.
+	 * @param string       $source       Caller source (one of the CALLER_* constants).
+	 * @param string       $agent        Effective agent driving the call, when known.
+	 * @return mixed|\WP_Error Ability result, or a WP_Error before dispatch.
+	 */
+	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '' ) {
+		unset( $parameters[ WP_Agent_Tool_Parameters::RESERVED_IDENTITY_PARAMETER ] );
+
+		$parent = self::current_model_call();
+		if ( '' === $agent && null !== $parent ) {
+			$agent = $parent['agent'];
+		}
+
+		self::$model_calls[] = array(
+			'source' => $source,
+			'agent'  => $agent,
+		);
+
+		try {
+			return self::dispatch( $ability_name, $parameters );
+		} finally {
+			array_pop( self::$model_calls );
+		}
+	}
+
+	/**
+	 * Return the innermost model-driven dispatch frame, if any.
+	 *
+	 * @return array{source:string,agent:string}|null
+	 */
+	public static function current_model_call(): ?array {
+		$count = count( self::$model_calls );
+
+		return $count > 0 ? self::$model_calls[ $count - 1 ] : null;
+	}
+
+	/**
 	 * Dispatch an ability through WordPress core's WP_Ability::execute().
 	 *
 	 * @param string       $ability_name Registered ability name.

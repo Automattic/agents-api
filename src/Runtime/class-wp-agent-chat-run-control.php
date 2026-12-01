@@ -69,14 +69,15 @@ class WP_Agent_Chat_Run_Control {
 			}
 		}
 
+		// Identity comes from server-side state only. An in-process principal
+		// object is honored; serializable (array) principals in input are not.
 		$principal = null;
 		try {
 			if ( ( $input['principal'] ?? null ) instanceof WP_Agent_Execution_Principal ) {
 				$principal = $input['principal'];
-			} elseif ( is_array( $input['principal'] ?? null ) ) {
-				$principal = WP_Agent_Execution_Principal::from_array( WP_Agent_Run_Control::string_keyed_array( $input['principal'] ) );
 			} else {
-				$request_context                    = WP_Agent_Run_Control::string_keyed_array( $input );
+				$request_context = WP_Agent_Run_Control::string_keyed_array( $input );
+				unset( $request_context['principal'] );
 				$request_context['request_context'] = WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST;
 				$principal                         = WP_Agent_Execution_Principal::resolve( $request_context );
 			}

@@ -266,6 +266,24 @@ $audience_with_owner = WP_Agent_Execution_Principal::audience( 'audience:public'
 $store_required      = agents_list_conversation_sessions( array( 'principal' => $audience_with_owner ) );
 smoke_assert( 'agents_conversation_session_principal_store_required', $store_required instanceof WP_Error ? $store_required->get_error_code() : '', 'legacy store only accepts user owners', $failures, $passes );
 
+// Outside REST with no logged-in user, a serialized principal in ability
+// input never establishes identity for any of the five abilities.
+$array_principal = $principal->to_array();
+$array_calls     = array(
+	'list'   => array( 'AgentsAPI\Core\Database\Chat\agents_list_conversation_sessions', array() ),
+	'get'    => array( 'AgentsAPI\Core\Database\Chat\agents_get_conversation_session', array( 'session_id' => 's-1' ) ),
+	'create' => array( 'AgentsAPI\Core\Database\Chat\agents_create_conversation_session', array() ),
+	'title'  => array( 'AgentsAPI\Core\Database\Chat\agents_update_conversation_session_title', array( 'session_id' => 's-1', 'title' => 'Forged' ) ),
+	'delete' => array( 'AgentsAPI\Core\Database\Chat\agents_delete_conversation_session', array( 'session_id' => 's-1' ) ),
+);
+foreach ( $array_calls as $label => $call ) {
+	$call_input = array( 'principal' => $array_principal ) + $call[1];
+	smoke_assert( false, AgentsAPI\Core\Database\Chat\agents_conversation_sessions_permission( $call_input ), "array principal is denied permission on {$label}", $failures, $passes );
+	$call_result = call_user_func( $call[0], $call_input );
+	smoke_assert( 'agents_conversation_session_unauthenticated', $call_result instanceof WP_Error ? $call_result->get_error_code() : '', "array principal cannot reach sessions on {$label}", $failures, $passes );
+}
+smoke_assert( 'New title', $store->get_session( 's-1' )['title'] ?? null, 'array principal calls leave the owner session untouched', $failures, $passes );
+
 $deleted = agents_delete_conversation_session( array( 'principal' => $principal, 'session_id' => 's-1' ) );
 smoke_assert( true, $deleted['deleted'] ?? false, 'delete delegates to store', $failures, $passes );
 smoke_assert( null, $store->get_session( 's-1' ), 'delete removes session', $failures, $passes );
@@ -435,6 +453,11 @@ smoke_assert( true, wp_has_ability( AGENTS_UPDATE_CONVERSATION_SESSION_TITLE_ABI
 smoke_assert( true, wp_has_ability( AGENTS_DELETE_CONVERSATION_SESSION_ABILITY ), 'delete ability registers', $failures, $passes );
 smoke_assert( true, isset( smoke_ability_input_schema( AGENTS_CREATE_CONVERSATION_SESSION_ABILITY )['properties']['session_owner'] ), 'create schema exposes session_owner', $failures, $passes );
 smoke_assert( true, isset( smoke_ability_input_schema( AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY )['properties']['session_owner'] ), 'list schema exposes session_owner', $failures, $passes );
+foreach ( array( AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY, AGENTS_GET_CONVERSATION_SESSION_ABILITY, AGENTS_CREATE_CONVERSATION_SESSION_ABILITY, AGENTS_UPDATE_CONVERSATION_SESSION_TITLE_ABILITY, AGENTS_DELETE_CONVERSATION_SESSION_ABILITY ) as $schema_ability ) {
+	$schema = smoke_ability_input_schema( $schema_ability );
+	smoke_assert( false, $schema['additionalProperties'] ?? null, "{$schema_ability} rejects undeclared input keys", $failures, $passes );
+	smoke_assert( false, isset( $schema['properties']['principal'] ), "{$schema_ability} does not accept a principal input", $failures, $passes );
+}
 
 if ( $failures ) {
 	echo "\nFAILED: " . count( $failures ) . " agents conversation session ability assertions failed.\n";

@@ -66,7 +66,12 @@ class WP_Agent_Ability_Tool_Executor implements WP_Agent_Tool_Executor {
 			}
 		}
 
-		$result = WP_Agent_Ability_Dispatcher::dispatch( $ability_name, $parameters );
+		$result = WP_Agent_Ability_Dispatcher::dispatch_for_model(
+			$ability_name,
+			$parameters,
+			WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR,
+			$this->calling_agent( $context )
+		);
 		if ( function_exists( 'is_wp_error' ) && is_wp_error( $result ) ) {
 			return WP_Agent_Tool_Result::error(
 				$tool_name,
@@ -191,6 +196,27 @@ class WP_Agent_Ability_Tool_Executor implements WP_Agent_Tool_Executor {
 				),
 			)
 		);
+	}
+
+	/**
+	 * Resolve the effective agent driving this tool call from host context.
+	 *
+	 * @param array<mixed> $context Host runtime context.
+	 * @return string Agent identifier, or empty string when unknown.
+	 */
+	private function calling_agent( array $context ): string {
+		$principal = $context['principal'] ?? null;
+		if ( $principal instanceof WP_Agent_Execution_Principal ) {
+			return $principal->effective_agent_id;
+		}
+
+		foreach ( array( 'agent', 'agent_slug', 'agent_id' ) as $key ) {
+			if ( is_string( $context[ $key ] ?? null ) && '' !== trim( $context[ $key ] ) ) {
+				return trim( $context[ $key ] );
+			}
+		}
+
+		return '';
 	}
 
 	/**

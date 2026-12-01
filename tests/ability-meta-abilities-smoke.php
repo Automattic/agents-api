@@ -227,6 +227,51 @@ agents_api_smoke_assert_equals( 'agents_ability_call_not_found', $missing instan
 $recursive = AgentsAPI\AI\Tools\agents_ability_call( array( 'name' => 'agents/ability-call' ) );
 agents_api_smoke_assert_equals( true, $recursive instanceof WP_Error, 'ability-call refuses recursion', $failures, $passes );
 
+echo "\n[3b] Model-driven dispatch cannot resolve pending actions:\n";
+if ( ! function_exists( 'wp_is_serving_rest_request' ) ) {
+	function wp_is_serving_rest_request(): bool { return false; }
+}
+if ( ! function_exists( 'wp_doing_cron' ) ) {
+	function wp_doing_cron(): bool { return false; }
+}
+$pending_resolver = new class() implements AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Resolver {
+	public array $decisions = array();
+	public function resolve_pending_action( string $pending_action_id, AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision $decision, AgentsAPI\AI\Approvals\WP_Agent_Resolution_Actor $actor, array $payload = array(), array $context = array() ): mixed {
+		unset( $actor, $payload, $context );
+		$this->decisions[] = $pending_action_id . ':' . $decision->value();
+		return array( 'ok' => true );
+	}
+};
+add_filter( 'wp_agent_pending_action_resolver', static fn() => $pending_resolver );
+add_filter( 'agents_api_execution_principal', static fn() => AgentsAPI\AI\WP_Agent_Execution_Principal::user_session( 1, 'demo-agent' ) );
+$resolve_input = array(
+	'action_id' => 'pa_1',
+	'decision'  => 'accepted',
+);
+
+$via_call = AgentsAPI\AI\Tools\agents_ability_call(
+	array(
+		'name'       => 'agents/resolve-pending-action',
+		'parameters' => $resolve_input,
+	)
+);
+agents_api_smoke_assert_equals( 'agents_ability_call_excluded', $via_call instanceof WP_Error ? $via_call->get_error_code() : '', 'ability-call refuses to dispatch pending-action resolution', $failures, $passes );
+
+$via_tool = ( new AgentsAPI\AI\Tools\WP_Agent_Ability_Tool_Executor() )->executeWP_Agent_Tool_Call(
+	array(
+		'tool_name'  => 'agents/resolve-pending-action',
+		'parameters' => $resolve_input,
+	),
+	array( 'ability' => 'agents/resolve-pending-action' ),
+	array( 'principal' => AgentsAPI\AI\WP_Agent_Execution_Principal::user_session( 1, 'demo-agent' ) )
+);
+agents_api_smoke_assert_equals( false, $via_tool['success'] ?? true, 'tool executor cannot resolve a pending action under an administrator session', $failures, $passes );
+agents_api_smoke_assert_equals( array(), $pending_resolver->decisions, 'model-driven attempts never reach the resolver', $failures, $passes );
+
+$direct = wp_get_ability( 'agents/resolve-pending-action' )->execute( $resolve_input );
+agents_api_smoke_assert_equals( 'accepted', is_array( $direct ) ? ( $direct['decision'] ?? '' ) : '', 'administrator can still resolve directly', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'pa_1:accepted' ), $pending_resolver->decisions, 'direct resolution reaches the resolver', $failures, $passes );
+
 echo "\n[4] Meta-ability permission gates are filterable:\n";
 $GLOBALS['__agents_api_smoke_can'] = false;
 agents_api_smoke_assert_equals( false, AgentsAPI\AI\Tools\agents_ability_search_permission( array() ), 'search permission denies by default without manage_options', $failures, $passes );

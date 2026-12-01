@@ -176,6 +176,12 @@ agents_api_smoke_register_abilities(
 				'limit' => $input['limit'] ?? 10,
 			);
 		},
+		'local/capture'      => static function ( array $input ): array {
+			return array(
+				'has_principal' => array_key_exists( 'principal', $input ),
+				'model_call'    => AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::current_model_call(),
+			);
+		},
 		'local/fail'         => static function (): WP_Error {
 			return new WP_Error( 'local_failed', 'The local ability failed.' );
 		},
@@ -254,6 +260,37 @@ agents_api_smoke_assert_equals( false, $error_result['success'] ?? true, 'abilit
 agents_api_smoke_assert_equals( 'The local ability failed.', $error_result['error'] ?? '', 'ability error message is preserved', $failures, $passes );
 agents_api_smoke_assert_equals( 'local_failed', $error_result['metadata']['error_code'] ?? '', 'ability error code is preserved', $failures, $passes );
 agents_api_smoke_assert_equals( 'ability_error', $error_result['metadata']['error_type'] ?? '', 'ability error type is stable', $failures, $passes );
+
+echo "\n[2b] Model-supplied identity is dropped and the dispatch is marked model-driven:\n";
+$capture_tools  = array(
+	'host/capture' => array(
+		'name'     => 'host/capture',
+		'source'   => 'ability',
+		'executor' => AgentsAPI\AI\Tools\WP_Agent_Tool_Declaration::EXECUTOR_HOST,
+		'ability'  => 'local/capture',
+	),
+);
+$capture_result = $core->executeTool(
+	'host/capture',
+	array(
+		'principal' => array(
+			'acting_user_id'     => 1,
+			'effective_agent_id' => 'x',
+			'auth_source'        => 'user',
+			'request_context'    => 'cli',
+		),
+	),
+	$capture_tools,
+	$executor,
+	array(
+		'tool_call_id' => 'call-capture-1',
+		'principal'    => AgentsAPI\AI\WP_Agent_Execution_Principal::user_session( 7, 'demo-agent' ),
+	)
+);
+
+agents_api_smoke_assert_equals( false, $capture_result['result']['has_principal'] ?? true, 'model-supplied principal argument never reaches the ability', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'source' => 'tool_executor', 'agent' => 'demo-agent' ), $capture_result['result']['model_call'] ?? null, 'tool executor marks dispatch as model-driven for the run agent', $failures, $passes );
+agents_api_smoke_assert_equals( null, AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::current_model_call(), 'model-driven marker is cleared after dispatch', $failures, $passes );
 
 echo "\n[3] Missing ability names produce stable tool errors:\n";
 $missing_result = $executor->executeWP_Agent_Tool_Call(

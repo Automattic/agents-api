@@ -33,6 +33,7 @@
 
 namespace AgentsAPI\AI\Channels;
 
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use WP_Error;
 
 defined( 'ABSPATH' ) || exit;
@@ -260,9 +261,17 @@ abstract class WP_Agent_Channel {
 
 		$this->on_processing_start();
 
+		// Run under the channel's explicit identity rather than whichever
+		// WordPress user happens to be logged in for the request or cron
+		// process that delivers the message.
+		$previous_user_id = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
+		$principal        = $this->get_execution_principal();
+		$this->set_current_user( null === $principal ? 0 : $principal->acting_user_id );
+
 		try {
 			$result = $this->run_agent( $message_text, $data );
 		} finally {
+			$this->set_current_user( $previous_user_id );
 			$this->on_processing_end();
 		}
 
@@ -372,13 +381,47 @@ abstract class WP_Agent_Channel {
 		$client_context                = $external_message->client_context( $this->client_context_source() );
 		$client_context['client_name'] = $this->get_client_name();
 
-		return array(
+		$payload = array(
 			'agent'          => $this->agent_slug,
 			'message'        => $external_message->text,
 			'session_id'     => '' === (string) $this->session_id ? null : $this->session_id,
 			'attachments'    => $external_message->attachments,
 			'client_context' => $client_context,
 		);
+
+		$principal = $this->get_execution_principal();
+		if ( null !== $principal ) {
+			$payload['principal'] = $principal->to_array();
+		}
+
+		return $payload;
+	}
+
+	/**
+	 * Explicit execution principal for runs handled by this channel.
+	 *
+	 * Channel runs never inherit the ambient WordPress user. By default they
+	 * run with no user (the host authorizes the turn through the
+	 * `agents_chat_permission` filters). Override to return a host-configured
+	 * principal with its own capability ceiling; its acting user becomes the
+	 * current user for the duration of the run and it is passed to the chat
+	 * ability as the turn principal.
+	 *
+	 * @return WP_Agent_Execution_Principal|null
+	 */
+	protected function get_execution_principal(): ?WP_Agent_Execution_Principal {
+		return null;
+	}
+
+	/**
+	 * Switch the current WordPress user when the user API is available.
+	 *
+	 * @param int $user_id User ID, or 0 for no user.
+	 */
+	private function set_current_user( int $user_id ): void {
+		if ( function_exists( 'wp_set_current_user' ) ) {
+			wp_set_current_user( $user_id );
+		}
 	}
 
 	/**
