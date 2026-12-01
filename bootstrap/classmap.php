@@ -63,6 +63,7 @@ return array(
 	'agentsapi\\ai\\tools\\wp_agent_tool_source_registry' => 'src/Tools/class-wp-agent-tool-source-registry.php',
 	'agentsapi\\ai\\triggers\\wp_agent_event_trigger' => 'src/Triggers/class-wp-agent-event-trigger.php',
 	'agentsapi\\ai\\triggers\\wp_agent_event_trigger_registry' => 'src/Triggers/class-wp-agent-event-trigger-registry.php',
+	'agentsapi\\ai\\workflows\\wp_agent_action_scheduler_runner_policy' => 'src/Workflows/class-wp-agent-action-scheduler-runner-policy.php',
 	'agentsapi\\ai\\workflows\\wp_agent_workflow_action_scheduler_branch_executor' => 'src/Workflows/class-wp-agent-workflow-action-scheduler-branch-executor.php',
 	'agentsapi\\ai\\workflows\\wp_agent_workflow_action_scheduler_bridge' => 'src/Workflows/class-wp-agent-workflow-action-scheduler-bridge.php',
 	'agentsapi\\ai\\workflows\\wp_agent_workflow_bindings' => 'src/Workflows/class-wp-agent-workflow-bindings.php',

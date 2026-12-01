@@ -89,8 +89,8 @@ final class WP_Agent_Workflow_Action_Scheduler_Branch_Executor implements WP_Age
 	/**
 	 * Upper bound on how many branch actions may run concurrently.
 	 *
-	 * This caps the global `action_scheduler_queue_runner_concurrent_batches` raise
-	 * ({@see register-workflow-branch-executor.php}) so a pathological branch count
+	 * This caps the global Action Scheduler concurrent-batches raise
+	 * ({@see register-action-scheduler-runner-policy.php}) so a pathological branch count
 	 * cannot ask the substrate to run an unbounded number of simultaneous batches —
 	 * each concurrent batch is a live PHP worker process holding a claim, and the
 	 * worker pool is finite. It also bounds the number of concurrent loopback
@@ -395,7 +395,7 @@ final class WP_Agent_Workflow_Action_Scheduler_Branch_Executor implements WP_Age
 	 * That is fine when the queue is otherwise idle. It is NOT fine when ANY claim is
 	 * still outstanding — for example a still-in-progress branch from an UNRELATED
 	 * earlier fan-out held by AS's long-branch reaper window (up to the 3600s
-	 * `action_scheduler_failure_period` this plugin sets). AS's WP-Cron runner gate,
+	 * AS failure period this plugin sets). AS's WP-Cron runner gate,
 	 * `has_maximum_concurrent_batches()`, compares the GLOBAL claim count against the
 	 * ceiling (`get_claim_count() >= concurrent_batches`). With the ceiling back at 1
 	 * and even a single stale claim outstanding the gate stays shut, so the queue
