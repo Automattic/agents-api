@@ -4,8 +4,8 @@
  *
  * WHY THIS EXISTS. Action Scheduler exposes its queue-runner tuning (concurrent
  * batches, batch size, time limit) and its reaper windows (failure and timeout
- * periods) only as process-global filters. When Agents API and a consumer (e.g.
- * Data Machine) each hook those filters directly, whichever callback runs later
+ * periods) only as process-global filters. When Agents API and a consumer plugin
+ * each hook those filters directly, whichever callback runs later
  * silently wins and the other's tuning is lost.
  *
  * Agents API therefore hooks them in exactly ONE place,

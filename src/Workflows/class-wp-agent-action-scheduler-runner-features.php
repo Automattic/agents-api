@@ -2,8 +2,8 @@
 /**
  * Opt-in Action Scheduler queue-runner features.
  *
- * Two generic runner concerns that consumers (e.g. Data Machine) previously
- * patched in their own plugins, enabled per blog through boolean keys of the
+ * Two generic runner concerns that consumers previously patched in their own
+ * plugins, enabled per blog through boolean keys of the
  * `agents_api_action_scheduler_runner_policy` base policy
  * ({@see WP_Agent_Action_Scheduler_Runner_Policy}). Both default to OFF, in
  * which case nothing here touches Action Scheduler's callbacks.

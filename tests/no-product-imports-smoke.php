@@ -59,6 +59,9 @@ $forbidden_product_vocabulary = array(
 	'Studio Native',
 	'studio-native',
 	'studio_native',
+	'Data Machine',
+	'DataMachine',
+	'data-machine',
 );
 
 $forbidden_admin_apis = array(
