@@ -56,6 +56,8 @@ Write abilities return `WP_Error` for an unknown agent, an invalid role or user 
 
 `WP_Agent_Capability_Ceiling` intersects token/client restrictions with a user's WordPress capabilities. `WP_Agent_WordPress_Authorization_Policy` denies unless the ceiling allows the requested capability and `user_can()` allows it for the acting/owner user.
 
+Autonomous principals (`agent_token`, `runtime`, and `system` auth sources by default) without a host-shaped ceiling receive `WP_Agent_Autonomous_Capability_Policy::safe_default_ceiling()`. That default is an allow-list: only `read` and `read_workspace_guidelines` pass, and every other capability — admin, content-mutating, or custom plugin capabilities — is denied even when the token owner holds it. Hosts widen the default with the `agents_api_autonomous_allowed_capabilities` filter, narrow it with `agents_api_autonomous_denied_capabilities` (the deny-list wins over the allow-list), or attach an explicit ceiling to the principal, which is used unchanged.
+
 ## Caller context headers
 
 `WP_Agent_Caller_Context` carries cross-site agent-to-agent caller claims. It is a parser and value object; hosts decide whether to trust the remote host and token.

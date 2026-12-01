@@ -696,6 +696,8 @@ The default parser depth ceiling is `WP_Agent_Caller_Context::DEFAULT_MAX_CHAIN_
 `WP_Agent_WordPress_Authorization_Policy` is the default WordPress-shaped policy. It denies a capability unless both are true:
 
 - The token/client ceiling allows the requested capability, when a ceiling allow-list exists.
+
+Autonomous principals (agent tokens, runtime, and system runs) without a host-shaped ceiling get a read-only default allow-list (`read`, `read_workspace_guidelines`); every other capability is denied unless the host extends `agents_api_autonomous_allowed_capabilities` or attaches an explicit ceiling.
 - The acting/owner WordPress user has the requested capability via `user_can()`.
 
 Hosts can replace this policy by implementing `WP_Agent_Authorization_Policy`, or pass host-owned access/token stores while keeping the generic value objects.

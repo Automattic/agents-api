@@ -104,8 +104,22 @@ function wp_generate_uuid4(): string {
 	return sprintf( '00000000-0000-4000-8000-%012d', $GLOBALS['__uuid_seq'] );
 }
 
+/**
+ * Approximates the save-time KSES pass core runs on `post_content` for users
+ * without `unfiltered_html`: tags are stripped, bare ampersands become
+ * entities, and backslash-zero sequences are removed.
+ */
+function smoke_kses_post_content( string $content ): string {
+	$content = preg_replace( '/<[^>]*>/', '', $content );
+	$content = preg_replace( '/&(?![a-zA-Z]+;|#[0-9]+;)/', '&amp;', (string) $content );
+	return (string) preg_replace( '/\\\\+0+/', '', (string) $content );
+}
+
 function wp_insert_post( array $postarr, bool $wp_error = false ) {
 	unset( $wp_error );
+	if ( array_key_exists( 'post_content', $postarr ) ) {
+		$postarr['post_content'] = smoke_kses_post_content( (string) $postarr['post_content'] );
+	}
 	$id                      = $GLOBALS['__next_id']++;
 	$now                     = gmdate( 'Y-m-d H:i:s' );
 	$post                    = new WP_Post();
@@ -131,7 +145,7 @@ function wp_update_post( array $postarr, bool $wp_error = false ) {
 	}
 	$post = $GLOBALS['__posts'][ $id ];
 	if ( array_key_exists( 'post_content', $postarr ) ) {
-		$post->post_content = (string) $postarr['post_content'];
+		$post->post_content = smoke_kses_post_content( (string) $postarr['post_content'] );
 	}
 	if ( array_key_exists( 'post_title', $postarr ) ) {
 		$post->post_title = (string) $postarr['post_title'];
@@ -507,6 +521,29 @@ if ( isset( $GLOBALS['__posts'] ) && is_array( $GLOBALS['__posts'] ) ) {
 	unset( $GLOBALS['__toctou_stale'] );
 } else {
 	echo "  SKIP TOCTOU interposition (requires in-memory shim)\n";
+}
+
+echo "\n[10] Transcript survives save-time content filtering byte-for-byte:\n";
+$kses_session  = $store->create_session( $workspace, 9, 'demo-agent', array(), 'chat' );
+$kses_messages = array(
+	array( 'role' => 'user', 'content' => 'if a < b' ),
+	array( 'role' => 'assistant', 'content' => 'and c > d' ),
+	array( 'role' => 'user', 'content' => 'see <a href="x" title=\'y\'>link</a> & more &amp; <b' ),
+	array( 'role' => 'assistant', 'content' => 'closing> tag and C:\\0dir "quoted"' ),
+	array( 'role' => 'tool', 'content' => '{"html":"<p class=\\"n\\">ok</p>"}' ),
+);
+smoke_assert( true, $store->update_session( $kses_session, $kses_messages ), 'update_session with markup returns true', $failures, $passes );
+smoke_assert( $kses_messages, $store->get_session( $kses_session )['messages'] ?? null, 'messages with markup, entities and backslashes read back exactly', $failures, $passes );
+
+if ( isset( $GLOBALS['__posts'] ) && is_array( $GLOBALS['__posts'] ) ) {
+	foreach ( $GLOBALS['__posts'] as $pid => $p ) {
+		if ( (string) get_post_meta( $pid, '_agents_api_session_id', true ) === $kses_session ) {
+			$p->post_content = '[{"role":"user"';
+		}
+	}
+	$damaged = $store->get_session( $kses_session );
+	smoke_assert( true, is_array( $damaged ) && array_key_exists( 'messages', $damaged ) && null === $damaged['messages'], 'undecodable transcript is not reported as empty history', $failures, $passes );
+	smoke_assert( 'agents_conversation_transcript_undecodable', $damaged['messages_error'] ?? null, 'undecodable transcript carries an error code', $failures, $passes );
 }
 
 if ( $failures ) {
