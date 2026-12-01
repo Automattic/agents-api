@@ -133,7 +133,11 @@ function agents_ability_call( array $input ) {
 		return new \WP_Error( 'agents_ability_call_recursion', 'agents/ability-call cannot call itself.' );
 	}
 
-	$result = WP_Agent_Ability_Dispatcher::dispatch( $name, $parameters );
+	if ( agents_ability_call_is_excluded( $name ) ) {
+		return new \WP_Error( 'agents_ability_call_excluded', 'This ability cannot be dispatched through agents/ability-call.' );
+	}
+
+	$result = WP_Agent_Ability_Dispatcher::dispatch_for_model( $name, $parameters, WP_Agent_Ability_Dispatcher::CALLER_ABILITY_CALL );
 	if ( is_wp_error( $result ) && 'ability_not_found' === $result->get_error_code() ) {
 		return new \WP_Error( 'agents_ability_call_not_found', 'Ability is not registered.' );
 	}
@@ -147,6 +151,34 @@ function agents_ability_call( array $input ) {
 		'parameters_redacted' => true,
 		'result'              => $result,
 	);
+}
+
+/**
+ * Whether agents/ability-call refuses to dispatch an ability.
+ *
+ * Pending-action review abilities are excluded by default so model-driven
+ * dispatch cannot inspect or decide human approval gates.
+ *
+ * @param string $name Target ability name.
+ */
+function agents_ability_call_is_excluded( string $name ): bool {
+	$excluded = in_array(
+		$name,
+		array(
+			'agents/list-pending-actions',
+			'agents/get-pending-action',
+			'agents/resolve-pending-action',
+		),
+		true
+	);
+
+	/**
+	 * Filter whether agents/ability-call refuses to dispatch an ability.
+	 *
+	 * @param bool   $excluded Whether the ability is excluded.
+	 * @param string $name     Target ability name.
+	 */
+	return (bool) apply_filters( 'agents_ability_call_excluded', $excluded, $name );
 }
 
 /**

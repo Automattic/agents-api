@@ -107,6 +107,20 @@ if ( ! function_exists( 'add_action' ) ) {
 	}
 }
 
+if ( ! function_exists( 'get_current_user_id' ) ) {
+	function get_current_user_id(): int {
+		return (int) ( $GLOBALS['__channel_smoke_user_id'] ?? 0 );
+	}
+}
+
+if ( ! function_exists( 'wp_set_current_user' ) ) {
+	function wp_set_current_user( $id, $name = '' ) {
+		unset( $name );
+		$GLOBALS['__channel_smoke_user_id'] = (int) $id;
+		return null;
+	}
+}
+
 function smoke_assert( $expected, $actual, string $name, array &$failures, int &$passes ): void {
 	if ( $expected === $actual ) {
 		++$passes;
@@ -481,6 +495,29 @@ $ch7->receive( array( 'text' => 'queue me' ) );
 smoke_assert( 1, count( $GLOBALS['__channel_smoke_scheduled'] ), 'receive_schedules_one_event', $failures, $passes );
 smoke_assert( 'test_channel_handle', $GLOBALS['__channel_smoke_scheduled'][0]['hook'], 'receive_uses_job_action', $failures, $passes );
 smoke_assert( array( array( 'text' => 'queue me' ) ), $GLOBALS['__channel_smoke_scheduled'][0]['args'], 'receive_passes_payload', $failures, $passes );
+
+// 9. Channel jobs run under the channel's explicit identity, never the
+// ambient logged-in user, and the previous user is restored afterwards.
+$identity_ability = new class() {
+	public array $user_ids = array();
+	public array $calls    = array();
+	public function execute( array $input ) {
+		$this->calls[]    = $input;
+		$this->user_ids[] = get_current_user_id();
+		return array( 'reply' => 'ok' );
+	}
+};
+$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat']    = $identity_ability;
+$GLOBALS['__channel_smoke_abilities']['my-plugin/custom-chat'] = $identity_ability;
+$ch_identity = new Test_Channel( 'chat-identity' );
+wp_set_current_user( 0 );
+$ch_identity->handle( array( 'text' => 'no ambient user' ) );
+wp_set_current_user( 1 );
+$ch_identity->handle( array( 'text' => 'ambient administrator' ) );
+smoke_assert( array( 0, 0 ), $identity_ability->user_ids, 'channel_job_ignores_ambient_user', $failures, $passes );
+smoke_assert( false, array_key_exists( 'principal', $identity_ability->calls[1] ?? array() ), 'channel_job_payload_carries_no_ambient_principal', $failures, $passes );
+smoke_assert( 1, get_current_user_id(), 'channel_job_restores_previous_user', $failures, $passes );
+wp_set_current_user( 0 );
 
 // ─── Done ───────────────────────────────────────────────────────────
 
