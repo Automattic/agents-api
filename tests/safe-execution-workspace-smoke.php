@@ -30,9 +30,21 @@ if ( ! class_exists( 'WP_Error' ) ) {
 	}
 }
 
+$GLOBALS['__agents_api_smoke_workspace_stub_caps'] = ! function_exists( 'current_user_can' ) && ! function_exists( 'is_multisite' );
+$GLOBALS['__agents_api_smoke_multisite']           = false;
+$GLOBALS['__agents_api_smoke_super_admin']         = true;
+
+if ( ! function_exists( 'is_multisite' ) ) {
+	function is_multisite(): bool {
+		return (bool) $GLOBALS['__agents_api_smoke_multisite'];
+	}
+}
+
 if ( ! function_exists( 'current_user_can' ) ) {
 	function current_user_can( string $capability ): bool {
-		unset( $capability );
+		if ( 'manage_network' === $capability ) {
+			return (bool) $GLOBALS['__agents_api_smoke_super_admin'];
+		}
 		return true;
 	}
 } else {
@@ -229,6 +241,21 @@ agents_api_smoke_assert_equals( true, $symlink_read instanceof WP_Error, 'read r
 agents_api_smoke_assert_equals( 'agents_workspace_path_escape', $symlink_read instanceof WP_Error ? $symlink_read->get_error_code() : '', 'read reports a leaf symlink as a path escape', $failures, $passes );
 
 agents_api_workspace_smoke_rm( $outside );
+
+// On multisite the workspace root is install-wide, so a per-site administrator
+// must not reach it by default; only network administrators may.
+if ( $GLOBALS['__agents_api_smoke_workspace_stub_caps'] ) {
+	agents_api_smoke_assert_equals( true, AgentsAPI\Core\Workspace\agents_workspace_permission(), 'single-site administrator keeps workspace access', $failures, $passes );
+
+	$GLOBALS['__agents_api_smoke_multisite']   = true;
+	$GLOBALS['__agents_api_smoke_super_admin'] = false;
+	agents_api_smoke_assert_equals( false, AgentsAPI\Core\Workspace\agents_workspace_permission(), 'multisite site administrator is denied workspace access', $failures, $passes );
+
+	$GLOBALS['__agents_api_smoke_super_admin'] = true;
+	agents_api_smoke_assert_equals( true, AgentsAPI\Core\Workspace\agents_workspace_permission(), 'multisite network administrator keeps workspace access', $failures, $passes );
+
+	$GLOBALS['__agents_api_smoke_multisite'] = false;
+}
 
 // The site root itself is, by definition, "site-containing" in every backend —
 // using ABSPATH avoids assuming the plugin happens to live inside the site tree.

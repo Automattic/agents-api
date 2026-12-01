@@ -60,6 +60,10 @@ abstract class ActionScheduler_Store {
 
 	/** @param int|string $action_id Action id. */
 	public function cancel_action( $action_id ): void {}
+
+	public function has_pending_actions_due(): bool {
+		return false;
+	}
 }
 
 /**
@@ -109,6 +113,51 @@ class ActionScheduler_Abstract_QueueRunner {
 	 * @param string $context   Execution context label.
 	 */
 	public function process_action( int $action_id, string $context = '' ): void {}
+
+	public function has_maximum_concurrent_batches(): bool {
+		return false;
+	}
+}
+
+/**
+ * Action Scheduler's default queue runner.
+ */
+class ActionScheduler_QueueRunner extends ActionScheduler_Abstract_QueueRunner {
+	public static function instance(): ActionScheduler_QueueRunner {
+		return new ActionScheduler_QueueRunner();
+	}
+
+	/**
+	 * @param string $context Run context.
+	 * @return int Number of processed actions.
+	 */
+	public function run( $context = 'WP Cron' ) {
+		return 0;
+	}
+}
+
+/**
+ * Action Scheduler's lock (e.g. the `async-request-runner` throttle).
+ */
+abstract class ActionScheduler_Lock {
+	public function is_locked( string $lock_type ): bool {
+		return false;
+	}
+
+	public function set( string $lock_type ): bool {
+		return true;
+	}
+}
+
+/**
+ * Action Scheduler's async queue-runner loopback request.
+ */
+class ActionScheduler_AsyncRequest_QueueRunner {
+	public function __construct( ActionScheduler_Store $store ) {
+		unset( $store );
+	}
+
+	public function maybe_dispatch(): void {}
 }
 
 /**
@@ -117,6 +166,14 @@ class ActionScheduler_Abstract_QueueRunner {
 class ActionScheduler {
 	public static function runner(): ActionScheduler_Abstract_QueueRunner {
 		return new ActionScheduler_Abstract_QueueRunner();
+	}
+
+	public static function store(): ActionScheduler_Store {
+		return ActionScheduler_Store::instance();
+	}
+
+	public static function lock(): ActionScheduler_Lock {
+		throw new \RuntimeException( 'stub' );
 	}
 
 	public static function is_initialized( ?string $function_name = null ): bool {

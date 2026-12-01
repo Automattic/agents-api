@@ -30,6 +30,28 @@ class WP_Agent_Chat_Run_Control {
 	public const STATUS_STALLED              = 'stalled';
 	public const STATUS_INTERRUPTED          = 'interrupted';
 	private const OPTION_KEY                 = 'agents_api_chat_run_control';
+
+	/** Maximum length of a client-addressable chat run ID. */
+	public const MAX_RUN_ID_LENGTH = 128;
+
+	/** JSON Schema pattern for client-addressable chat run IDs. */
+	public const RUN_ID_PATTERN = '^[A-Za-z0-9_.:-]{1,128}$';
+
+	/** Terminal runs older than this many seconds are evicted from run-control state. */
+	public const TERMINAL_RUN_RETENTION_SECONDS = 86400;
+
+	/** Maximum number of terminal runs retained in run-control state. */
+	public const MAX_TERMINAL_RUNS = 100;
+
+	/** Maximum encoded size in bytes of one queued message item. */
+	public const MAX_QUEUED_ITEM_BYTES = 65536;
+
+	/** Maximum number of queued messages per session. */
+	public const MAX_QUEUED_ITEMS_PER_SESSION = 20;
+
+	/** Maximum encoded size in bytes of all queued messages. */
+	public const MAX_QUEUED_TOTAL_BYTES = 1048576;
+
 	/** @var array<string,string> */
 	private static array $active_claim_tokens = array();
 
@@ -125,6 +147,28 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
+	 * Whether a run ID is acceptable as a client-addressable chat run key.
+	 */
+	public static function is_valid_run_id( string $run_id ): bool {
+		return 1 === preg_match( '/' . self::RUN_ID_PATTERN . '/D', $run_id );
+	}
+
+	/**
+	 * Return an invalid-run-id error, or null when the run ID is acceptable.
+	 */
+	public static function run_id_error( string $run_id ): ?\WP_Error {
+		if ( self::is_valid_run_id( $run_id ) ) {
+			return null;
+		}
+
+		return new \WP_Error(
+			'agents_chat_run_invalid_run_id',
+			sprintf( 'run_id must be 1-%d characters of letters, digits, "_", ".", ":" or "-".', self::MAX_RUN_ID_LENGTH ),
+			array( 'status' => 400 )
+		);
+	}
+
+	/**
 	 * Generate an opaque client-addressable run ID.
 	 */
 	public static function generate_run_id( string $prefix = 'run_' ): string {
@@ -202,6 +246,10 @@ class WP_Agent_Chat_Run_Control {
 	 * @return array<string,mixed>|\WP_Error Normalized run.
 	 */
 	public static function start_run( string $run_id, string $session_id, array $metadata = array(), ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null, ?WP_Agent_Conversation_Store $conversation_store = null ) {
+		$invalid = self::run_id_error( $run_id );
+		if ( $invalid instanceof \WP_Error ) {
+			return $invalid;
+		}
 		$canonical_owner = self::session_owner_fingerprint( $session_id, $workspace, $owner, $conversation_store );
 		if ( $canonical_owner instanceof \WP_Error ) {
 			return $canonical_owner;
@@ -294,6 +342,10 @@ class WP_Agent_Chat_Run_Control {
 	 * @return array<string,mixed>|\WP_Error
 	 */
 	public static function claim_pending_run( string $run_id, string $claim_token, ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null, array $metadata = array() ) {
+		$invalid = self::run_id_error( $run_id );
+		if ( $invalid instanceof \WP_Error ) {
+			return $invalid;
+		}
 		$fingerprint = self::owner_fingerprint( $owner );
 		if ( $workspace instanceof WP_Agent_Workspace_Scope && '' === $fingerprint ) {
 			return new \WP_Error( 'agents_chat_run_owner_required', 'Explicit workspace run control requires an authenticated conversation owner.' );
@@ -471,28 +523,63 @@ class WP_Agent_Chat_Run_Control {
 			return $canonical_owner;
 		}
 
+		$payload    = array(
+			'agent'          => sanitize_title( self::string_value( $input['agent'] ?? null ) ),
+			'message'        => self::string_value( $input['message'] ?? null ),
+			'attachments'    => is_array( $input['attachments'] ?? null ) ? $input['attachments'] : array(),
+			'client_context' => is_array( $input['client_context'] ?? null ) ? $input['client_context'] : array(),
+		);
+		$item_bytes = self::encoded_size( $payload );
+		if ( $item_bytes > self::MAX_QUEUED_ITEM_BYTES ) {
+			return new \WP_Error(
+				'agents_chat_queue_item_too_large',
+				sprintf( 'Queued messages are limited to %d bytes including attachments and client context.', self::MAX_QUEUED_ITEM_BYTES ),
+				array( 'status' => 400 )
+			);
+		}
+
 		try {
 			$result = self::mutate_state(
-			static function ( array $state ) use ( $input, $session_id, $canonical_owner ): array {
+			static function ( array $state ) use ( $input, $session_id, $canonical_owner, $payload, $item_bytes ): array {
 				$target = self::queue_target_from_state( $input, $state, $canonical_owner );
 				if ( $target instanceof \WP_Error ) {
 					return array( 'state' => $state, 'result' => $target );
 				}
+				if ( self::is_terminal_status( $state['runs'][ $target['run_id'] ]['status'] ?? null ) ) {
+					return array(
+						'state'  => $state,
+						'result' => new \WP_Error( 'agents_chat_run_already_finished', 'Messages cannot be queued for a chat run that has reached a terminal status.', array( 'status' => 409 ) ),
+					);
+				}
+				$session_queue = array_values( $state['queues'][ $session_id ] ?? array() );
+				if ( count( $session_queue ) >= self::MAX_QUEUED_ITEMS_PER_SESSION ) {
+					return array(
+						'state'  => $state,
+						'result' => new \WP_Error( 'agents_chat_queue_full', 'The chat session has too many queued messages.', array( 'status' => 429 ) ),
+					);
+				}
+				if ( self::encoded_size( $state['queues'] ) + $item_bytes > self::MAX_QUEUED_TOTAL_BYTES ) {
+					return array(
+						'state'  => $state,
+						'result' => new \WP_Error( 'agents_chat_queue_full', 'The chat message queue is full.', array( 'status' => 429 ) ),
+					);
+				}
 				$queued_id = 'queued_' . str_replace( 'run_', '', self::generate_run_id() );
-				$item = array(
+				$item      = array(
 					'queued_message_id' => $queued_id,
 					'session_id'        => $session_id,
 					'run_id'            => $target['run_id'],
-					'agent'             => sanitize_title( self::string_value( $input['agent'] ?? null ) ),
-					'message'           => self::string_value( $input['message'] ?? null ),
-					'attachments'       => is_array( $input['attachments'] ?? null ) ? $input['attachments'] : array(),
-					'client_context'    => is_array( $input['client_context'] ?? null ) ? $input['client_context'] : array(),
+					'agent'             => $payload['agent'],
+					'message'           => $payload['message'],
+					'attachments'       => $payload['attachments'],
+					'client_context'    => $payload['client_context'],
 					'created_at'        => self::now(),
 					'_owner'            => $canonical_owner,
 				);
-				$state['queues'][ $session_id ]   = array_values( $state['queues'][ $session_id ] ?? array() );
-				$state['queues'][ $session_id ][] = $item;
-				$position = count( $state['queues'][ $session_id ] );
+
+				$session_queue[]                = $item;
+				$state['queues'][ $session_id ] = $session_queue;
+				$position                       = count( $state['queues'][ $session_id ] );
 				return array(
 					'state'  => $state,
 					'result' => self::normalize_run( array(
@@ -967,6 +1054,10 @@ class WP_Agent_Chat_Run_Control {
 			return new \WP_Error( 'agents_chat_run_session_not_found', 'No conversation session was found for the claimed run.' );
 		}
 
+		if ( array_key_exists( 'messages', $session ) && ! is_array( $session['messages'] ) ) {
+			return new \WP_Error( 'agents_chat_run_session_unreadable', 'The conversation transcript for the claimed run could not be read.' );
+		}
+
 		return array(
 			'run'        => $run,
 			'session'    => $session,
@@ -1125,10 +1216,12 @@ class WP_Agent_Chat_Run_Control {
 				return new \WP_Error( 'agents_chat_run_not_found', 'No chat run was found for the requested session owner.' );
 			}
 		} else {
+			// Prefer the latest active run; a terminal run is only selected when
+			// the session has no active run so callers get an explicit error.
 			$latest_key = '';
 			foreach ( $state['runs'] as $candidate_run_id => $candidate ) {
 				if ( $session_id === trim( self::string_value( $candidate['session_id'] ?? null ) ) && self::fingerprint_matches( $candidate['_owner'] ?? null, $canonical_owner ) ) {
-					$candidate_key = self::string_value( $candidate['updated_at'] ?? '' ) . ':' . self::string_value( $candidate['started_at'] ?? '' ) . ':' . $candidate_run_id;
+					$candidate_key = ( self::is_terminal_status( $candidate['status'] ?? null ) ? '0' : '1' ) . ':' . self::string_value( $candidate['updated_at'] ?? '' ) . ':' . self::string_value( $candidate['started_at'] ?? '' ) . ':' . $candidate_run_id;
 					if ( '' !== $run_id && $candidate_key <= $latest_key ) {
 						continue;
 					}
@@ -1208,7 +1301,14 @@ class WP_Agent_Chat_Run_Control {
 	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:mixed} $mutation
 	 */
 	private static function mutate_state( callable $mutation, ?WP_Agent_Workspace_Scope $workspace, bool $allow_unowned_site_legacy ): mixed {
-		$store = WP_Agent_Run_Control::store();
+		$inner    = $mutation;
+		$mutation = static function ( array $state ) use ( $inner ): array {
+			/** @var array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state */
+			$mutated          = $inner( $state );
+			$mutated['state'] = self::prune_state( $mutated['state'] );
+			return $mutated;
+		};
+		$store    = WP_Agent_Run_Control::store();
 		if ( null === $workspace && method_exists( $store, 'mutate_state' ) ) {
 			try {
 				return $store->mutate_state( self::OPTION_KEY, $mutation );
@@ -1227,6 +1327,69 @@ class WP_Agent_Chat_Run_Control {
 			return $mutated['result'];
 		}
 		throw new \RuntimeException( 'The registered run-control store does not support atomic chat state mutation.' );
+	}
+
+	/**
+	 * Apply retention to run-control state.
+	 *
+	 * Terminal runs are evicted by age and count together with their events,
+	 * and queued messages are dropped once their run is terminal or evicted.
+	 *
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 */
+	private static function prune_state( array $state ): array {
+		$cutoff   = time() - self::TERMINAL_RUN_RETENTION_SECONDS;
+		$terminal = array();
+		foreach ( $state['runs'] as $run_id => $run ) {
+			if ( ! self::is_terminal_status( $run['status'] ?? null ) ) {
+				continue;
+			}
+			$updated = strtotime( self::string_value( $run['updated_at'] ?? '' ) );
+			$updated = false === $updated ? 0 : $updated;
+			if ( $updated < $cutoff ) {
+				unset( $state['runs'][ $run_id ] );
+				continue;
+			}
+			$terminal[ (string) $run_id ] = $updated;
+		}
+
+		if ( count( $terminal ) > self::MAX_TERMINAL_RUNS ) {
+			// Stable sort keeps insertion order among equal timestamps, so the
+			// oldest-inserted runs are evicted first.
+			asort( $terminal );
+			foreach ( array_slice( array_keys( $terminal ), 0, count( $terminal ) - self::MAX_TERMINAL_RUNS ) as $run_id ) {
+				unset( $state['runs'][ $run_id ] );
+			}
+		}
+
+		foreach ( array_keys( $state['events'] ) as $run_id ) {
+			if ( ! isset( $state['runs'][ $run_id ] ) ) {
+				unset( $state['events'][ $run_id ] );
+			}
+		}
+
+		foreach ( $state['queues'] as $session_id => $items ) {
+			$kept = array();
+			foreach ( $items as $item ) {
+				$run = $state['runs'][ self::string_value( $item['run_id'] ?? '' ) ] ?? null;
+				if ( is_array( $run ) && ! self::is_terminal_status( $run['status'] ?? null ) ) {
+					$kept[] = $item;
+				}
+			}
+			if ( array() === $kept ) {
+				unset( $state['queues'][ $session_id ] );
+			} else {
+				$state['queues'][ $session_id ] = $kept;
+			}
+		}
+
+		return $state;
+	}
+
+	private static function encoded_size( mixed $value ): int {
+		$encoded = function_exists( 'wp_json_encode' ) ? wp_json_encode( $value ) : json_encode( $value ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- Fallback outside WordPress.
+		return is_string( $encoded ) ? strlen( $encoded ) : PHP_INT_MAX;
 	}
 
 	private static function run_is_unowned( string $run_id, ?WP_Agent_Workspace_Scope $workspace ): bool {

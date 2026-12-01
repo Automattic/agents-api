@@ -37,8 +37,10 @@ if ( ! function_exists( '_wp_guidelines_map_meta_cap' ) ) {
 	/**
 	 * Maps guideline capabilities to explicit memory and workspace-guidance policy.
 	 *
-	 * Private user-workspace memory is author-only by metadata, not by core private
-	 * post status. Workspace-shared guidance uses an editorial/admin threshold.
+	 * Private user-workspace memory is owner-only by metadata; its non-public post
+	 * status is a second layer, not the policy. Workspace-shared guidance uses an
+	 * editorial/admin threshold. Post-level checks resolve to host primitive
+	 * capabilities because WordPress does not re-map the returned caps.
 	 *
 	 * @access private
 	 *
@@ -59,7 +61,7 @@ if ( ! function_exists( '_wp_guidelines_map_meta_cap' ) ) {
 				return _wp_guidelines_map_private_memory_cap( 'read_post' === $cap ? 'read_private_agent_memory' : 'edit_private_agent_memory', $user_id, $post_id );
 			}
 
-			return 'read_post' === $cap ? array( 'read_workspace_guidelines' ) : array( 'edit_workspace_guidelines' );
+			return _wp_guidelines_map_guideline_primitive_cap( 'read_post' === $cap ? 'read_workspace_guidelines' : 'edit_workspace_guidelines' );
 		}
 
 		if ( in_array( $cap, array( 'read_agent_memory', 'edit_agent_memory', 'read_workspace_guidelines', 'edit_workspace_guidelines' ), true ) ) {

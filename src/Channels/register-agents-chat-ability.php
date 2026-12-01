@@ -230,6 +230,11 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		$input['run_id'] = WP_Agent_Chat_Run_Control::generate_run_id();
 		$run_id          = $input['run_id'];
 	}
+	$invalid_run_id = WP_Agent_Chat_Run_Control::run_id_error( $run_id );
+	if ( $invalid_run_id instanceof \WP_Error ) {
+		do_action( 'agents_chat_dispatch_failed', $invalid_run_id->get_error_code(), $input );
+		return $invalid_run_id;
+	}
 	$run_claim_token                  = WP_Agent_Chat_Run_Control::generate_run_id( 'claim_' );
 	$input['_agents_run_claim_token'] = $run_claim_token;
 
@@ -357,6 +362,14 @@ function agents_chat_string_keyed_array( array $data ): array {
  * @return bool
  */
 function agents_chat_permission( array $input ): bool {
+	// Reserved pseudo-agent ids (for example the current-user effective agent)
+	// are never chat targets; reject them before any access is resolved so the
+	// effective-agent match cannot authorize them.
+	$requested_agent = agents_chat_optional_string( $input['agent'] ?? null ) ?? '';
+	if ( agents_chat_is_reserved_agent_id( strtolower( trim( $requested_agent ) ) ) || agents_chat_is_reserved_agent_id( sanitize_title( $requested_agent ) ) ) {
+		return false;
+	}
+
 	$allowed   = current_user_can( 'manage_options' );
 	$principal = agents_chat_principal_from_input( $input );
 	if ( is_wp_error( $principal ) ) {
@@ -398,6 +411,15 @@ function agents_chat_permission( array $input ): bool {
 		$allowed,
 		$input
 	);
+}
+
+/**
+ * Whether an agent id is a reserved pseudo-agent id (`__name__`).
+ *
+ * @param string $agent Sanitized agent id.
+ */
+function agents_chat_is_reserved_agent_id( string $agent ): bool {
+	return strlen( $agent ) > 4 && str_starts_with( $agent, '__' ) && str_ends_with( $agent, '__' );
 }
 
 /**
@@ -506,7 +528,9 @@ function agents_chat_input_schema(): array {
 			),
 			'run_id'                => array(
 				'type'        => array( 'string', 'null' ),
-				'description' => 'Optional client-supplied idempotency/run key. If omitted, the dispatcher provides an opaque run ID to the runtime and response.',
+				'description' => 'Optional client-supplied idempotency/run key (letters, digits, "_", ".", ":" or "-"). If omitted, the dispatcher provides an opaque run ID to the runtime and response.',
+				'maxLength'   => WP_Agent_Chat_Run_Control::MAX_RUN_ID_LENGTH,
+				'pattern'     => WP_Agent_Chat_Run_Control::RUN_ID_PATTERN,
 			),
 			'token_streaming'       => array(
 				'type'        => 'boolean',

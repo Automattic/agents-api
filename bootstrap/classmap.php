@@ -63,6 +63,7 @@ return array(
 	'agentsapi\\ai\\tools\\wp_agent_tool_source_registry' => 'src/Tools/class-wp-agent-tool-source-registry.php',
 	'agentsapi\\ai\\triggers\\wp_agent_event_trigger' => 'src/Triggers/class-wp-agent-event-trigger.php',
 	'agentsapi\\ai\\triggers\\wp_agent_event_trigger_registry' => 'src/Triggers/class-wp-agent-event-trigger-registry.php',
+	'agentsapi\\ai\\workflows\\wp_agent_action_scheduler_runner_features' => 'src/Workflows/class-wp-agent-action-scheduler-runner-features.php',
 	'agentsapi\\ai\\workflows\\wp_agent_action_scheduler_runner_policy' => 'src/Workflows/class-wp-agent-action-scheduler-runner-policy.php',
 	'agentsapi\\ai\\workflows\\wp_agent_workflow_action_scheduler_branch_executor' => 'src/Workflows/class-wp-agent-workflow-action-scheduler-branch-executor.php',
 	'agentsapi\\ai\\workflows\\wp_agent_workflow_action_scheduler_bridge' => 'src/Workflows/class-wp-agent-workflow-action-scheduler-bridge.php',
@@ -223,5 +224,6 @@ return array(
 	'wp_agent_wordpress_authorization_policy' => 'src/Auth/class-wp-agent-wordpress-authorization-policy.php',
 	'wp_agent_workspace_preload_artifact' => 'src/Packages/class-wp-agent-workspace-preload-artifact.php',
 	'wp_agents_registry' => 'src/Registry/class-wp-agents-registry.php',
+	'wp_guidelines_rest_controller' => 'src/Guidelines/class-wp-guidelines-rest-controller.php',
 	'wp_guidelines_substrate' => 'src/Guidelines/class-wp-guidelines-substrate.php',
 );

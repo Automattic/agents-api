@@ -56,6 +56,8 @@ Write abilities return `WP_Error` for an unknown agent, an invalid role or user 
 
 `WP_Agent_Capability_Ceiling` intersects token/client restrictions with a user's WordPress capabilities. `WP_Agent_WordPress_Authorization_Policy` denies unless the ceiling allows the requested capability and `user_can()` allows it for the acting/owner user.
 
+Autonomous principals (`agent_token`, `runtime`, and `system` auth sources by default) without a host-shaped ceiling receive `WP_Agent_Autonomous_Capability_Policy::safe_default_ceiling()`. That default is an allow-list: only `read` and `read_workspace_guidelines` pass, and every other capability — admin, content-mutating, or custom plugin capabilities — is denied even when the token owner holds it. Hosts widen the default with the `agents_api_autonomous_allowed_capabilities` filter, narrow it with `agents_api_autonomous_denied_capabilities` (the deny-list wins over the allow-list), or attach an explicit ceiling to the principal, which is used unchanged.
+
 ## Caller context headers
 
 `WP_Agent_Caller_Context` carries cross-site agent-to-agent caller claims. It is a parser and value object; hosts decide whether to trust the remote host and token.
@@ -224,6 +226,8 @@ Memory scope identity is `(layer, workspace_type, workspace_id, user_id, agent_i
 ## Guidelines substrate
 
 When Core/Gutenberg does not provide `wp_guideline`, Agents API can register a guideline substrate. It uses explicit capabilities such as `read_agent_memory`, `edit_agent_memory`, `read_private_agent_memory`, `edit_private_agent_memory`, `read_workspace_guidelines`, `edit_workspace_guidelines`, and `promote_agent_memory`. Hosts can disable the polyfill with `wp_guidelines_substrate_enabled` or register `wp_guideline` before Agents API.
+
+The polyfill serves `/wp/v2/guidelines` through `WP_Guidelines_REST_Controller`, which checks `read_post` on every item and collection read regardless of post status and limits collection queries to readable posts before pagination. Private user-workspace memory should be stored with `post_status=private`; the scope metadata remains the access policy.
 
 ## Future coverage
 

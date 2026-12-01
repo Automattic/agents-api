@@ -29,11 +29,12 @@ $guideline_real_tax = function_exists( 'get_taxonomy' ) ? get_taxonomy( 'wp_guid
 
 if ( is_object( $guideline_real_pt ) ) {
 	$post_type_args = array(
-		'public'          => $guideline_real_pt->public,
-		'show_in_rest'    => $guideline_real_pt->show_in_rest,
-		'rest_base'       => $guideline_real_pt->rest_base,
-		'capability_type' => $guideline_real_pt->capability_type,
-		'capabilities'    => array(
+		'public'                => $guideline_real_pt->public,
+		'show_in_rest'          => $guideline_real_pt->show_in_rest,
+		'rest_base'             => $guideline_real_pt->rest_base,
+		'rest_controller_class' => $guideline_real_pt->rest_controller_class,
+		'capability_type'       => $guideline_real_pt->capability_type,
+		'capabilities'          => array(
 			'read'              => $guideline_real_pt->cap->read ?? null,
 			'edit_posts'        => $guideline_real_pt->cap->edit_posts ?? null,
 			'read_private_posts' => $guideline_real_pt->cap->read_private_posts ?? null,
@@ -60,6 +61,7 @@ agents_api_smoke_assert_equals( true, post_type_exists( 'wp_guideline' ), 'wp_gu
 agents_api_smoke_assert_equals( false, $post_type_args['public'] ?? null, 'wp_guideline is non-public', $failures, $passes );
 agents_api_smoke_assert_equals( true, $post_type_args['show_in_rest'] ?? null, 'wp_guideline is REST-visible', $failures, $passes );
 agents_api_smoke_assert_equals( 'guidelines', $post_type_args['rest_base'] ?? null, 'wp_guideline uses shared REST base', $failures, $passes );
+agents_api_smoke_assert_equals( 'WP_Guidelines_REST_Controller', $post_type_args['rest_controller_class'] ?? null, 'wp_guideline REST reads use the guideline controller', $failures, $passes );
 agents_api_smoke_assert_equals( 'guideline', $post_type_args['capability_type'] ?? null, 'wp_guideline uses guideline capability type', $failures, $passes );
 agents_api_smoke_assert_equals( 'read_workspace_guidelines', $post_type_args['capabilities']['read'] ?? null, 'guidelines use explicit read capability', $failures, $passes );
 agents_api_smoke_assert_equals( 'edit_workspace_guidelines', $post_type_args['capabilities']['edit_posts'] ?? null, 'guidelines use explicit edit capability', $failures, $passes );
@@ -100,7 +102,7 @@ if ( $guideline_real_storage ) {
 		array(
 			'post_type'   => 'wp_guideline',
 			'post_title'  => 'Private memory guideline',
-			'post_status' => 'publish',
+			'post_status' => 'private',
 		)
 	);
 	update_post_meta( $private_guideline_id, '_wp_guideline_scope', 'private_user_workspace_memory' );
@@ -121,8 +123,9 @@ if ( $guideline_real_storage ) {
 	$shared_guideline_id  = 201;
 
 	$GLOBALS['__agents_api_smoke_posts'][ $private_guideline_id ] = (object) array(
-		'ID'        => $private_guideline_id,
-		'post_type' => 'wp_guideline',
+		'ID'          => $private_guideline_id,
+		'post_type'   => 'wp_guideline',
+		'post_status' => 'private',
 	);
 	$GLOBALS['__agents_api_smoke_post_meta'][ $private_guideline_id ] = array(
 		'_wp_guideline_scope'        => 'private_user_workspace_memory',
@@ -131,8 +134,9 @@ if ( $guideline_real_storage ) {
 	);
 
 	$GLOBALS['__agents_api_smoke_posts'][ $shared_guideline_id ] = (object) array(
-		'ID'        => $shared_guideline_id,
-		'post_type' => 'wp_guideline',
+		'ID'          => $shared_guideline_id,
+		'post_type'   => 'wp_guideline',
+		'post_status' => 'publish',
 	);
 	$GLOBALS['__agents_api_smoke_post_meta'][ $shared_guideline_id ] = array(
 		'_wp_guideline_scope'        => 'workspace_shared_guidance',
@@ -169,9 +173,9 @@ agents_api_smoke_assert_equals(
 	$passes
 );
 agents_api_smoke_assert_equals(
-	array( 'read_workspace_guidelines' ),
+	array( 'edit_posts' ),
 	apply_filters( 'map_meta_cap', array(), 'read_post', 8, array( $shared_guideline_id ) ),
-	'workspace-shared guideline post reads use explicit guidance capability',
+	'workspace-shared guideline post reads resolve to the editorial threshold',
 	$failures,
 	$passes
 );
@@ -189,6 +193,118 @@ agents_api_smoke_assert_equals(
 	$failures,
 	$passes
 );
+
+echo "\n[4] Guideline REST reads enforce read_post regardless of post status:\n";
+if ( function_exists( 'current_user_can' ) ) {
+	echo "  SKIP REST read checks need the pure-PHP capability harness\n";
+} else {
+	if ( ! class_exists( 'WP_Post_Type' ) ) {
+		// Minimal stand-in for the core post type object.
+		class WP_Post_Type {
+			public string $name = '';
+		}
+	}
+
+	if ( ! class_exists( 'WP_REST_Posts_Controller' ) ) {
+		// Mirrors core's read check, which short-circuits for published posts.
+		class WP_REST_Posts_Controller {
+			protected string $post_type;
+
+			public function __construct( string $post_type ) {
+				$this->post_type = $post_type;
+			}
+
+			protected function check_is_post_type_allowed( $post_type ): bool {
+				return is_object( $post_type );
+			}
+
+			public function check_read_permission( $post ) {
+				if ( 'publish' === $post->post_status ) {
+					return true;
+				}
+
+				return current_user_can( 'read_post', $post->ID );
+			}
+		}
+	}
+
+	function get_post_type_object( string $post_type ) {
+		if ( ! post_type_exists( $post_type ) ) {
+			return null;
+		}
+
+		$object       = new WP_Post_Type();
+		$object->name = $post_type;
+		return $object;
+	}
+
+	$GLOBALS['__guidelines_smoke_user_caps'] = array(
+		0 => array(),
+		3 => array( 'read' ),
+		7 => array( 'read' ),
+		9 => array( 'read', 'edit_posts', 'publish_posts' ),
+	);
+	$GLOBALS['__guidelines_smoke_user_id']   = 0;
+
+	function current_user_can( string $capability, ...$args ): bool {
+		$user_id = (int) $GLOBALS['__guidelines_smoke_user_id'];
+		$granted = $GLOBALS['__guidelines_smoke_user_caps'][ $user_id ] ?? array();
+		$caps    = apply_filters( 'map_meta_cap', array( 'do_not_allow' ), $capability, $user_id, $args );
+		foreach ( $caps as $cap ) {
+			if ( ! in_array( $cap, $granted, true ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	$rest_controller_class = $post_type_args['rest_controller_class'] ?? 'WP_REST_Posts_Controller';
+	$rest_controller       = new $rest_controller_class( 'wp_guideline' );
+	$private_post          = get_post( $private_guideline_id );
+	$shared_post           = get_post( $shared_guideline_id );
+	$rest_reads            = static function ( int $user_id ) use ( $rest_controller, $private_post, $shared_post ): array {
+		$GLOBALS['__guidelines_smoke_user_id'] = $user_id;
+		$readable_ids                          = method_exists( $rest_controller, 'filter_readable_ids' )
+			? $rest_controller::filter_readable_ids( array( $private_post->ID, $shared_post->ID ) )
+			: array( $private_post->ID, $shared_post->ID );
+
+		return array(
+			'private_item' => $rest_controller->check_read_permission( $private_post ),
+			'shared_item'  => $rest_controller->check_read_permission( $shared_post ),
+			'collection'   => $readable_ids,
+		);
+	};
+
+	$no_reads = array(
+		'private_item' => false,
+		'shared_item'  => false,
+		'collection'   => array(),
+	);
+	agents_api_smoke_assert_equals( $no_reads, $rest_reads( 0 ), 'logged-out REST reads expose no memory or shared guidance', $failures, $passes );
+	agents_api_smoke_assert_equals( $no_reads, $rest_reads( 3 ), 'subscriber REST reads expose no memory or shared guidance', $failures, $passes );
+	agents_api_smoke_assert_equals(
+		array(
+			'private_item' => true,
+			'shared_item'  => false,
+			'collection'   => array( $private_guideline_id ),
+		),
+		$rest_reads( 7 ),
+		'memory owner REST reads return only their own memory',
+		$failures,
+		$passes
+	);
+	agents_api_smoke_assert_equals(
+		array(
+			'private_item' => false,
+			'shared_item'  => true,
+			'collection'   => array( $shared_guideline_id ),
+		),
+		$rest_reads( 9 ),
+		'editorial REST reads return shared guidance but not others\' memory',
+		$failures,
+		$passes
+	);
+}
 
 if ( $guideline_real_storage ) {
 	wp_delete_post( $private_guideline_id, true );

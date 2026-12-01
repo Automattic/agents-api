@@ -88,7 +88,7 @@ class WP_Guidelines_Substrate {
 		register_post_type(
 			self::POST_TYPE,
 			array(
-				'labels'             => array(
+				'labels'                => array(
 					'name'                     => _x( 'Guidelines', 'post type general name', 'agents-api' ),
 					'singular_name'            => _x( 'Guideline', 'post type singular name', 'agents-api' ),
 					'add_new'                  => __( 'Add Guideline', 'agents-api' ),
@@ -110,15 +110,16 @@ class WP_Guidelines_Substrate {
 					'view_item'                => __( 'View Guideline', 'agents-api' ),
 					'view_items'               => __( 'View Guidelines', 'agents-api' ),
 				),
-				'public'             => false,
-				'publicly_queryable' => false,
-				'show_ui'            => true,
-				'show_in_menu'       => false,
-				'show_in_rest'       => true,
-				'rest_base'          => 'guidelines',
-				'capability_type'    => 'guideline',
-				'map_meta_cap'       => true,
-				'capabilities'       => array(
+				'public'                => false,
+				'publicly_queryable'    => false,
+				'show_ui'               => true,
+				'show_in_menu'          => false,
+				'show_in_rest'          => true,
+				'rest_base'             => 'guidelines',
+				'rest_controller_class' => 'WP_Guidelines_REST_Controller',
+				'capability_type'       => 'guideline',
+				'map_meta_cap'          => true,
+				'capabilities'          => array(
 					'read'                   => 'read_workspace_guidelines',
 					'create_posts'           => 'edit_workspace_guidelines',
 					'edit_posts'             => 'edit_workspace_guidelines',
@@ -132,12 +133,12 @@ class WP_Guidelines_Substrate {
 					'edit_others_posts'      => 'edit_workspace_guidelines',
 					'delete_others_posts'    => 'edit_workspace_guidelines',
 				),
-				'supports'           => array( 'title', 'editor', 'excerpt', 'author', 'revisions' ),
-				'hierarchical'       => false,
-				'has_archive'        => false,
-				'rewrite'            => false,
-				'query_var'          => false,
-				'can_export'         => true,
+				'supports'              => array( 'title', 'editor', 'excerpt', 'author', 'revisions' ),
+				'hierarchical'          => false,
+				'has_archive'           => false,
+				'rewrite'               => false,
+				'query_var'             => false,
+				'can_export'            => true,
 			)
 		);
 	}

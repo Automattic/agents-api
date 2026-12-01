@@ -370,6 +370,12 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 
 	$session_id = \AgentsAPI\AI\agents_api_scalar_to_string( $params['sessionId'] ?? null );
 	$run_id     = \AgentsAPI\AI\agents_api_scalar_to_string( $params['id'] ?? null );
+	if ( '' !== $run_id && ! WP_Agent_Chat_Run_Control::is_valid_run_id( $run_id ) ) {
+		return new \WP_Error(
+			'agents_chat_jsonrpc_invalid_params',
+			sprintf( 'params.id must be at most %d characters of letters, digits, "_", ".", ":" or "-".', WP_Agent_Chat_Run_Control::MAX_RUN_ID_LENGTH )
+		);
+	}
 
 	$client_context = agents_chat_strip_runtime_tool_declaration_fields( agents_chat_jsonrpc_client_context( $message ) );
 	$client_context = array_merge(
@@ -418,6 +424,11 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 	$input = \AgentsAPI\AI\agents_api_string_keyed_array( $filtered );
 	if ( is_array( $input['client_context'] ?? null ) ) {
 		$input['client_context'] = agents_chat_strip_runtime_tool_declaration_fields( \AgentsAPI\AI\agents_api_string_keyed_array( $input['client_context'] ) );
+	}
+
+	$filtered_run_id = \AgentsAPI\AI\agents_api_scalar_to_string( $input['run_id'] ?? null );
+	if ( '' !== $filtered_run_id && ! WP_Agent_Chat_Run_Control::is_valid_run_id( $filtered_run_id ) ) {
+		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'The filtered run_id is invalid.' );
 	}
 
 	return $input;
