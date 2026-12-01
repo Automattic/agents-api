@@ -551,7 +551,7 @@ When Agents API provides the `wp_guideline` polyfill, guideline access is scoped
 - `edit_workspace_guidelines`
 - `promote_agent_memory`
 
-Private user-workspace memory is identified with guideline metadata, not by `post_status=private` alone:
+Private user-workspace memory is identified with guideline metadata and stored with a non-public status (`post_status=private`) as a second layer:
 
 - `_wp_guideline_scope=private_user_workspace_memory`
 - `_wp_guideline_user_id=<owner user id>`
@@ -560,6 +560,8 @@ Private user-workspace memory is identified with guideline metadata, not by `pos
 Workspace-shared guidance is identified with `_wp_guideline_scope=workspace_shared_guidance` and `_wp_guideline_workspace_id=<workspace id>`.
 
 The substrate maps private memory reads/edits through the explicit owner metadata, so editors and administrators do not gain access merely because they can read private posts. Workspace-shared guidance reads map to the editorial threshold (`edit_posts`), edits map to the publishing threshold (`publish_posts`), and promotion from private memory to shared guidance requires the owner plus the explicit `promote_agent_memory` capability.
+
+The `/wp/v2/guidelines` REST routes are served by `WP_Guidelines_REST_Controller`, which requires `read_post` for every item and collection read regardless of post status and constrains collection queries to readable posts before pagination, so totals never count posts the caller cannot read.
 
 Hosts that provide their own guideline substrate can disable the polyfill with the `wp_guidelines_substrate_enabled` filter or register `wp_guideline` before Agents API does.
 
