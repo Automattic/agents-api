@@ -148,7 +148,18 @@ add_action(
 					'type'       => 'object',
 					'required'   => array( 'city' ),
 					'properties' => array(
-						'city' => array( 'type' => 'string' ),
+						'city'  => array( 'type' => 'string' ),
+						'units' => array(
+							'type'        => 'string',
+							'enum'        => array( 'metric', 'imperial' ),
+							'description' => 'Units for the forecast.',
+						),
+					),
+				),
+				'output_schema'       => array(
+					'type'       => 'object',
+					'properties' => array(
+						'forecast' => array( 'type' => 'string' ),
 					),
 				),
 				'execute_callback'    => static function ( array $input ): array {
@@ -198,14 +209,25 @@ agents_api_smoke_assert_equals( array( 'city' ), $name_search['abilities'][0]['r
 
 $keyword_search = AgentsAPI\AI\Tools\agents_ability_search( array( 'query' => '+forecast' ) );
 agents_api_smoke_assert_equals( 'demo/weather-forecast', $keyword_search['abilities'][0]['name'] ?? '', 'search by required keyword finds forecast ability', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'name', 'summary', 'required_fields' ), array_keys( $keyword_search['abilities'][0] ?? array() ), 'keyword search defaults to the compact shape', $failures, $passes );
+
+$full_search = AgentsAPI\AI\Tools\agents_ability_search( array( 'query' => '+forecast', 'detail' => 'full' ) );
+$forecast    = wp_get_ability( 'demo/weather-forecast' );
+agents_api_smoke_assert_equals( $forecast->get_input_schema(), $full_search['abilities'][0]['input_schema'] ?? null, 'full keyword search returns the registered input schema', $failures, $passes );
+agents_api_smoke_assert_equals( $forecast->get_output_schema(), $full_search['abilities'][0]['output_schema'] ?? null, 'full keyword search returns the registered output schema', $failures, $passes );
 
 $category_search = AgentsAPI\AI\Tools\agents_ability_search( array( 'category' => 'content' ) );
 agents_api_smoke_assert_equals( 'demo/publish-post', $category_search['abilities'][0]['name'] ?? '', 'search by category finds content ability', $failures, $passes );
 
-$select_search = AgentsAPI\AI\Tools\agents_ability_search( array( 'query' => 'select:demo/publish-post,demo/weather-forecast' ) );
+echo "\n[3] ability-search returns schemas for selected abilities:\n";
+$select_search = AgentsAPI\AI\Tools\agents_ability_search( array( 'query' => 'select:demo/publish-post,demo/weather-forecast', 'detail' => 'compact' ) );
 agents_api_smoke_assert_equals( 2, $select_search['count'], 'select query returns explicitly selected abilities', $failures, $passes );
+$selected = array_column( $select_search['abilities'], null, 'name' );
+agents_api_smoke_assert_equals( array( 'metric', 'imperial' ), $selected['demo/weather-forecast']['input_schema']['properties']['units']['enum'] ?? null, 'select returns optional input properties even with compact detail', $failures, $passes );
+agents_api_smoke_assert_equals( $forecast->get_output_schema(), $selected['demo/weather-forecast']['output_schema'] ?? null, 'select returns the registered output schema', $failures, $passes );
+agents_api_smoke_assert_equals( false, array_key_exists( 'output_schema', $selected['demo/publish-post'] ?? array() ), 'select omits unregistered schemas', $failures, $passes );
 
-echo "\n[3] ability-call dispatches through the registered target ability:\n";
+echo "\n[4] ability-call dispatches through the registered target ability:\n";
 $call = AgentsAPI\AI\Tools\agents_ability_call(
 	array(
 		'name'       => 'demo/weather-forecast',
@@ -227,7 +249,7 @@ agents_api_smoke_assert_equals( 'agents_ability_call_not_found', $missing instan
 $recursive = AgentsAPI\AI\Tools\agents_ability_call( array( 'name' => 'agents/ability-call' ) );
 agents_api_smoke_assert_equals( true, $recursive instanceof WP_Error, 'ability-call refuses recursion', $failures, $passes );
 
-echo "\n[4] Meta-ability permission gates are filterable:\n";
+echo "\n[5] Meta-ability permission gates are filterable:\n";
 $GLOBALS['__agents_api_smoke_can'] = false;
 agents_api_smoke_assert_equals( false, AgentsAPI\AI\Tools\agents_ability_search_permission( array() ), 'search permission denies by default without manage_options', $failures, $passes );
 add_filter( 'agents_ability_search_permission', static fn() => true );

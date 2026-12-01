@@ -596,6 +596,18 @@ Do not attach raw request metadata, token ids, owner keys, audience claims, capa
 
 Frontend clients should treat citation access metadata as explanation and display context, not as authorization. Downstream WordPress auth, capabilities, REST permission callbacks, source adapters, and host policy remain the enforcement points.
 
+## Ability discovery
+
+`agents/ability-search` returns compact entries (`name`, `summary`, and `required_fields`) by default. To discover optional parameters, their types, or return values, request full schemas:
+
+| Search input | Result |
+| --- | --- |
+| `{"query":"+forecast"}` | Compact entries for keyword matches. |
+| `{"query":"+forecast","detail":"full"}` | Keyword matches with full schemas. |
+| `{"query":"select:demo/weather-forecast,demo/publish-post"}` | Only the named abilities, with full schemas even when `detail` is `"compact"`. |
+
+`detail` accepts `"compact"` (the default) or `"full"`. Full entries add the registered `input_schema` and `output_schema` without changing the compact fields. If an ability has no input or output schema, the corresponding key is omitted. Once you have the parameter schema, use `agents/ability-call` to invoke the ability by name.
+
 ## Tool execution core
 
 `WP_Agent_Tool_Execution_Core` mediates calls without owning any concrete tool implementation.
