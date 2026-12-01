@@ -455,7 +455,6 @@ smoke_assert( true, isset( smoke_ability_input_schema( AGENTS_CREATE_CONVERSATIO
 smoke_assert( true, isset( smoke_ability_input_schema( AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY )['properties']['session_owner'] ), 'list schema exposes session_owner', $failures, $passes );
 foreach ( array( AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY, AGENTS_GET_CONVERSATION_SESSION_ABILITY, AGENTS_CREATE_CONVERSATION_SESSION_ABILITY, AGENTS_UPDATE_CONVERSATION_SESSION_TITLE_ABILITY, AGENTS_DELETE_CONVERSATION_SESSION_ABILITY ) as $schema_ability ) {
 	$schema = smoke_ability_input_schema( $schema_ability );
-	smoke_assert( false, $schema['additionalProperties'] ?? null, "{$schema_ability} rejects undeclared input keys", $failures, $passes );
 	smoke_assert( false, isset( $schema['properties']['principal'] ), "{$schema_ability} does not accept a principal input", $failures, $passes );
 }
 

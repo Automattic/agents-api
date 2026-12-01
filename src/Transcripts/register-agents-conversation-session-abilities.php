@@ -589,9 +589,8 @@ function agents_conversation_sessions_workspace_schema(): array {
 /** @return array<string,mixed> */
 function agents_conversation_sessions_list_input_schema(): array {
 	return array(
-		'type'                 => 'object',
-		'additionalProperties' => false,
-		'properties'           => array(
+		'type'       => 'object',
+		'properties' => array(
 			'workspace'     => agents_conversation_sessions_workspace_schema(),
 			'session_owner' => agents_conversation_session_owner_schema(),
 			'limit'         => array( 'type' => 'integer' ),
@@ -631,10 +630,9 @@ function agents_conversation_sessions_create_input_schema(): array {
 /** @return array<string,mixed> */
 function agents_conversation_session_id_input_schema(): array {
 	return array(
-		'type'                 => 'object',
-		'additionalProperties' => false,
-		'required'             => array( 'session_id' ),
-		'properties'           => array(
+		'type'       => 'object',
+		'required'   => array( 'session_id' ),
+		'properties' => array(
 			'session_id'    => array( 'type' => 'string' ),
 			'workspace'     => agents_conversation_sessions_workspace_schema(),
 			'session_owner' => agents_conversation_session_owner_schema(),
