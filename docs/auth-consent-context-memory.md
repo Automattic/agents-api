@@ -225,6 +225,8 @@ Memory scope identity is `(layer, workspace_type, workspace_id, user_id, agent_i
 
 When Core/Gutenberg does not provide `wp_guideline`, Agents API can register a guideline substrate. It uses explicit capabilities such as `read_agent_memory`, `edit_agent_memory`, `read_private_agent_memory`, `edit_private_agent_memory`, `read_workspace_guidelines`, `edit_workspace_guidelines`, and `promote_agent_memory`. Hosts can disable the polyfill with `wp_guidelines_substrate_enabled` or register `wp_guideline` before Agents API.
 
+The polyfill serves `/wp/v2/guidelines` through `WP_Guidelines_REST_Controller`, which checks `read_post` on every item and collection read regardless of post status and limits collection queries to readable posts before pagination. Private user-workspace memory should be stored with `post_status=private`; the scope metadata remains the access policy.
+
 ## Future coverage
 
 Future passes should add method-by-method reference pages for `WP_Agent_Execution_Principal`, guideline post/taxonomy internals, identity materialization stores, and each memory result value object. This page documents the integration-level contracts and storage/auth boundaries needed by new consumers.

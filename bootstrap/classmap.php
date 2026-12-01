@@ -224,5 +224,6 @@ return array(
 	'wp_agent_wordpress_authorization_policy' => 'src/Auth/class-wp-agent-wordpress-authorization-policy.php',
 	'wp_agent_workspace_preload_artifact' => 'src/Packages/class-wp-agent-workspace-preload-artifact.php',
 	'wp_agents_registry' => 'src/Registry/class-wp-agents-registry.php',
+	'wp_guidelines_rest_controller' => 'src/Guidelines/class-wp-guidelines-rest-controller.php',
 	'wp_guidelines_substrate' => 'src/Guidelines/class-wp-guidelines-substrate.php',
 );
