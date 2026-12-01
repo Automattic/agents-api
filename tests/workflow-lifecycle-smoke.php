@@ -9,6 +9,8 @@
  *     disabled → unregister, enabled → sync on the Action Scheduler bridge.
  *   - sync() unschedules existing actions before re-registering, so an update
  *     that drops a cron trigger leaves nothing scheduled.
+ *   - register() is idempotent: repeat calls leave the pending action alone;
+ *     changed or removed triggers replace or cancel it.
  *
  * Run with: php tests/workflow-lifecycle-smoke.php
  *
@@ -90,23 +92,48 @@ function smoke_assert( $expected, $actual, string $name, array &$failures, int &
 
 // Stub out Action Scheduler so the bridge thinks it's available and records
 // every call we care about.
-$GLOBALS['__as_calls'] = array();
+$GLOBALS['__as_calls']   = array();
+$GLOBALS['__as_pending'] = array(); // workflow_id => array( id, start ).
+$GLOBALS['__as_next_id'] = 0;
+$GLOBALS['__options']    = array();
+if ( ! function_exists( 'get_option' ) ) {
+	function get_option( string $name, $default = false ) {
+		return $GLOBALS['__options'][ $name ] ?? $default;
+	}
+}
+if ( ! function_exists( 'update_option' ) ) {
+	function update_option( string $name, $value, $autoload = null ): bool {
+		$GLOBALS['__options'][ $name ] = $value;
+		return true;
+	}
+}
 if ( ! function_exists( 'as_schedule_recurring_action' ) ) {
 	function as_schedule_recurring_action( int $start, int $interval, string $hook, array $args = array(), string $group = '' ): int {
-		$GLOBALS['__as_calls'][] = array( 'op' => 'schedule_recurring', 'interval' => $interval, 'hook' => $hook, 'args' => $args, 'group' => $group );
-		return 1;
+		$id = ++$GLOBALS['__as_next_id'];
+		$GLOBALS['__as_pending'][ $args['workflow_id'] ?? '' ] = array( 'id' => $id, 'start' => $start );
+		$GLOBALS['__as_calls'][] = array( 'op' => 'schedule_recurring', 'start' => $start, 'interval' => $interval, 'hook' => $hook, 'args' => $args, 'group' => $group );
+		return $id;
 	}
 }
 if ( ! function_exists( 'as_schedule_cron_action' ) ) {
 	function as_schedule_cron_action( int $start, string $schedule, string $hook, array $args = array(), string $group = '' ): int {
-		$GLOBALS['__as_calls'][] = array( 'op' => 'schedule_cron', 'expression' => $schedule, 'hook' => $hook, 'args' => $args, 'group' => $group );
-		return 1;
+		$id = ++$GLOBALS['__as_next_id'];
+		$GLOBALS['__as_pending'][ $args['workflow_id'] ?? '' ] = array( 'id' => $id, 'start' => $start );
+		$GLOBALS['__as_calls'][] = array( 'op' => 'schedule_cron', 'start' => $start, 'expression' => $schedule, 'hook' => $hook, 'args' => $args, 'group' => $group );
+		return $id;
 	}
 }
 if ( ! function_exists( 'as_unschedule_all_actions' ) ) {
 	function as_unschedule_all_actions( string $hook, array $args = array(), string $group = '' ): int {
+		unset( $GLOBALS['__as_pending'][ $args['workflow_id'] ?? '' ] );
 		$GLOBALS['__as_calls'][] = array( 'op' => 'unschedule', 'hook' => $hook, 'args' => $args, 'group' => $group );
 		return 0;
+	}
+}
+if ( ! function_exists( 'as_next_scheduled_action' ) ) {
+	function as_next_scheduled_action( string $hook, array $args = array(), string $group = '' ) {
+		$pending = $GLOBALS['__as_pending'][ $args['workflow_id'] ?? '' ] ?? null;
+		return null === $pending ? false : $pending['start'];
 	}
 }
 
@@ -208,6 +235,38 @@ $GLOBALS['__as_calls'] = array();
 do_action( 'wp_agent_workflow_registered', $cron_spec );
 $ops = array_column( $GLOBALS['__as_calls'], 'op' );
 smoke_assert( array( 'unschedule', 'schedule_recurring' ), $ops, 'registered hook still routes through register()', $failures, $passes );
+
+// ─── 5. register() is idempotent across repeated requests ──────────────
+
+$daily_spec = make_spec( 'demo/daily', array( array( 'type' => 'cron', 'interval' => 86400 ) ) );
+do_action( 'wp_agent_workflow_registered', $daily_spec );
+$GLOBALS['__as_pending']['demo/daily']['start'] = time() + 3600; // Next run is in the future.
+$pending_before = $GLOBALS['__as_pending']['demo/daily'];
+
+$GLOBALS['__as_calls'] = array();
+for ( $i = 0; $i < 3; $i++ ) {
+	do_action( 'wp_agent_workflow_registered', $daily_spec );
+}
+smoke_assert( array(), $GLOBALS['__as_calls'], 'repeated registration makes no scheduler writes', $failures, $passes );
+smoke_assert( $pending_before, $GLOBALS['__as_pending']['demo/daily'] ?? null, 'repeated registration keeps pending action id and start', $failures, $passes );
+
+$GLOBALS['__as_calls'] = array();
+do_action( 'wp_agent_workflow_registered', make_spec( 'demo/daily', array( array( 'type' => 'cron', 'interval' => 3600 ) ) ) );
+smoke_assert( array( 'unschedule', 'schedule_recurring' ), array_column( $GLOBALS['__as_calls'], 'op' ), 'changed interval replaces the schedule', $failures, $passes );
+smoke_assert( $pending_before['start'], $GLOBALS['__as_calls'][1]['start'] ?? null, 'replacement keeps the existing next run time', $failures, $passes );
+
+unset( $GLOBALS['__as_pending']['demo/daily'] );
+$GLOBALS['__as_calls'] = array();
+do_action( 'wp_agent_workflow_registered', make_spec( 'demo/daily', array( array( 'type' => 'cron', 'interval' => 3600 ) ) ) );
+smoke_assert( array( 'unschedule', 'schedule_recurring' ), array_column( $GLOBALS['__as_calls'], 'op' ), 'missing pending action is rescheduled', $failures, $passes );
+
+$GLOBALS['__as_calls'] = array();
+do_action( 'wp_agent_workflow_registered', make_spec( 'demo/daily', array( array( 'type' => 'on_demand' ) ) ) );
+smoke_assert( array( 'unschedule' ), array_column( $GLOBALS['__as_calls'], 'op' ), 'removed cron trigger cancels the schedule', $failures, $passes );
+
+$GLOBALS['__as_calls'] = array();
+do_action( 'wp_agent_workflow_registered', make_spec( 'demo/daily', array( array( 'type' => 'on_demand' ) ) ) );
+smoke_assert( array(), $GLOBALS['__as_calls'], 'workflow without cron trigger stays a no-op', $failures, $passes );
 
 // ─── Summary ────────────────────────────────────────────────────────────
 
