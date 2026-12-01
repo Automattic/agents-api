@@ -158,6 +158,10 @@ class ActionScheduler_AsyncRequest_QueueRunner {
 		unset( $store );
 	}
 	public function maybe_dispatch(): void {
+		// Mirrors Action Scheduler's allow() gate.
+		if ( ActionScheduler::runner()->has_maximum_concurrent_batches() || ! ActionScheduler::store()->has_pending_actions_due() ) {
+			return;
+		}
 		++self::$dispatches;
 	}
 }
@@ -280,13 +284,16 @@ ActionScheduler_AsyncRequest_QueueRunner::$dispatches = 0;
 ActionScheduler::$store->due                         = false;
 do_action( 'shutdown' );
 smoke_assert( 0, ActionScheduler_AsyncRequest_QueueRunner::$dispatches, 'dispatch: skipped without due actions', $failures, $passes );
+smoke_assert( true, ActionScheduler::$lock->is_locked( 'async-request-runner' ), 'dispatch: lock taken before the due-actions query, like AS', $failures, $passes );
 
-ActionScheduler::$store->due = true;
-$runner->at_max              = true;
+ActionScheduler::$lock->locked = array();
+ActionScheduler::$store->due   = true;
+$runner->at_max                = true;
 do_action( 'shutdown' );
 smoke_assert( 0, ActionScheduler_AsyncRequest_QueueRunner::$dispatches, 'dispatch: skipped at concurrent-batch ceiling', $failures, $passes );
 
-$runner->at_max = false;
+ActionScheduler::$lock->locked = array();
+$runner->at_max                = false;
 do_action( 'shutdown' );
 smoke_assert( 1, ActionScheduler_AsyncRequest_QueueRunner::$dispatches, 'dispatch: fires once with due actions', $failures, $passes );
 smoke_assert( true, ActionScheduler::$lock->is_locked( 'async-request-runner' ), 'dispatch: async-request-runner lock set', $failures, $passes );

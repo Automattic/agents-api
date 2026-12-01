@@ -210,22 +210,15 @@ final class WP_Agent_Action_Scheduler_Runner_Features {
 			return false;
 		}
 
-		$store = \ActionScheduler::store();
-		if ( ! $store->has_pending_actions_due() ) {
-			return false;
-		}
-
-		if ( \ActionScheduler::runner()->has_maximum_concurrent_batches() ) {
-			return false;
-		}
-
+		// Same order as Action Scheduler's own admin dispatch: the 60-second lock
+		// (one option read) gates everything, so at most one request per window
+		// pays for the due-actions and concurrent-batch queries in maybe_dispatch().
 		$lock = \ActionScheduler::lock();
-		if ( $lock->is_locked( self::ASYNC_LOCK ) ) {
+		if ( $lock->is_locked( self::ASYNC_LOCK ) || ! $lock->set( self::ASYNC_LOCK ) ) {
 			return false;
 		}
-		$lock->set( self::ASYNC_LOCK );
 
-		$request = new \ActionScheduler_AsyncRequest_QueueRunner( $store );
+		$request = new \ActionScheduler_AsyncRequest_QueueRunner( \ActionScheduler::store() );
 		$request->maybe_dispatch();
 		return true;
 	}
