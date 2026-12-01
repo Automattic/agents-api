@@ -226,7 +226,11 @@ final class WP_Agent_Workflow_Scoped_Drain {
 		$diagnostic    = null;
 
 		try {
-			while ( $this->matching_due_count( $hooks, $group, $action_filter ) > 0 ) {
+			// One scope count per batch: the post-batch count doubles as the next
+			// iteration's loop guard and baseline. With an action_filter every count
+			// fetches and tests each due action, so recounting is not free.
+			$due_count = $this->matching_due_count( $hooks, $group, $action_filter );
+			while ( $due_count > 0 ) {
 				// Stop the instant the run is done — do not waste a batch after
 				// completion. The callback returns a non-empty terminal state (e.g.
 				// 'succeeded' / 'failed') when the run is no longer suspended.
@@ -267,7 +271,7 @@ final class WP_Agent_Workflow_Scoped_Drain {
 					$deadline_at = $started_at + max( 0, $time_limit_ms - $stop_before_ms ) / 1000;
 				}
 
-				$due_before = $this->matching_due_count( $hooks, $group, $action_filter );
+				$due_before = $due_count;
 
 				// Claim sizing. Default: the processing budget for this batch (the
 				// original behavior). An explicit claim_size overrides it, and
@@ -302,7 +306,8 @@ final class WP_Agent_Workflow_Scoped_Drain {
 				// No observable progress AND the due set did not shrink → the scope is
 				// stuck (a claim we cannot make, a perpetually-rescheduled action). Stop
 				// rather than spin the loop against it.
-				if ( 0 === (int) $batch['processed'] && $this->matching_due_count( $hooks, $group, $action_filter ) >= $due_before ) {
+				$due_count = $this->matching_due_count( $hooks, $group, $action_filter );
+				if ( 0 === (int) $batch['processed'] && $due_count >= $due_before ) {
 					$stop_reason = 'no_progress';
 					break;
 				}
