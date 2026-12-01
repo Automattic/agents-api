@@ -8,7 +8,7 @@
  *
  * ## What this proves (the regression this test locks down)
  *
- * The two filters in {@see register-workflow-branch-executor.php} raise
+ * The two filters owned by {@see register-action-scheduler-runner-policy.php} raise
  * `action_scheduler_queue_runner_concurrent_batches` to the in-flight branch
  * count and pin `action_scheduler_queue_runner_batch_size` to 1 while a fan-out
  * is in flight. Both gate on
@@ -30,7 +30,7 @@
  *
  * This test shims Action Scheduler's QUERY api (`as_get_scheduled_actions` +
  * `ActionScheduler_Store`) with a controllable in-memory action list, then
- * applies the REAL filters registered by register-workflow-branch-executor.php.
+ * applies the REAL filters registered via register-workflow-branch-executor.php.
  * No WordPress, no Action Scheduler install required.
  *
  * @package AgentsAPI\Tests

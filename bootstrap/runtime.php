@@ -53,6 +53,7 @@ require_once $agents_api_root . 'src/Workflows/register-workflows.php';
 require_once $agents_api_root . 'src/Workflows/register-workflow-step-executor.php';
 require_once $agents_api_root . 'src/Workflows/register-agents-workflow-abilities.php';
 require_once $agents_api_root . 'src/Workflows/register-reconcile-workflow-branch.php';
+require_once $agents_api_root . 'src/Workflows/register-action-scheduler-runner-policy.php';
 require_once $agents_api_root . 'src/Workflows/register-workflow-branch-executor.php';
 require_once $agents_api_root . 'src/Workflows/register-workflow-await.php';
 require_once $agents_api_root . 'src/Workflows/register-workflow-bridge-sync.php';

@@ -495,9 +495,12 @@ final class WP_Agent_Workflow_Scoped_Drain {
 			return;
 		}
 
-		$time_limit_raw = apply_filters( 'action_scheduler_queue_runner_time_limit', 30 );
-		$time_limit     = is_numeric( $time_limit_raw ) ? (int) $time_limit_raw : 30;
-		$timeout        = max( 1, $time_limit ) * 10;
+		// The runner-policy registration owns every read of AS's queue-runner
+		// time limit; without it loaded, fall back to Action Scheduler's default.
+		$time_limit = function_exists( __NAMESPACE__ . '\\agents_api_runner_policy_time_limit' )
+			? agents_api_runner_policy_time_limit()
+			: 30;
+		$timeout    = max( 1, $time_limit ) * 10;
 		$cleaner    = new \ActionScheduler_QueueCleaner( $store );
 		$cleaner->reset_timeouts( $timeout );
 		$cleaner->mark_failures( $timeout );
