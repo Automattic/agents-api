@@ -33,6 +33,12 @@ final class WP_Agent_Workflow_Action_Scheduler_Bridge {
 	/** @since 0.103.0 */
 	public const GROUP = 'agents-api';
 
+	/**
+	 * Non-autoloaded option holding what the bridge last scheduled per
+	 * workflow: `workflow_id => ['signature' => string, 'action_id' => int]`.
+	 */
+	private const SCHEDULES_OPTION = 'agents_workflow_schedules';
+
 	public static function is_available(): bool {
 		return function_exists( 'as_schedule_recurring_action' )
 			&& function_exists( 'as_schedule_cron_action' )
@@ -41,8 +47,15 @@ final class WP_Agent_Workflow_Action_Scheduler_Bridge {
 
 	/**
 	 * Register every `cron` trigger on the spec with Action Scheduler.
-	 * Existing schedules for the same workflow are unscheduled first to
-	 * make this idempotent — call freely on every plugin boot.
+	 *
+	 * Idempotent: the bridge persists a signature of the declared cron
+	 * triggers alongside the scheduled action id. When the stored signature
+	 * matches and a pending action still exists, the call is a no-op, so the
+	 * existing action (and its next run time) is left untouched — safe to
+	 * call on every request. Only a changed signature or a missing action
+	 * unschedules and reschedules; when an action already exists its next
+	 * run time is kept as the new start. A spec with no cron triggers
+	 * cancels a schedule this bridge previously recorded for it.
 	 *
 	 * Cron triggers may use either `interval` (seconds, recurring) or
 	 * `expression` (cron string). Mixed usage in a single trigger entry
@@ -51,10 +64,10 @@ final class WP_Agent_Workflow_Action_Scheduler_Bridge {
 	 * @since 0.103.0
 	 *
 	 * @param WP_Agent_Workflow_Spec $spec
-	 * @return int Number of schedules registered.
+	 * @return int Number of schedules registered (or kept in place).
 	 */
 	public static function register( WP_Agent_Workflow_Spec $spec ): int {
-		$count = 0;
+		$schedules = array();
 		foreach ( $spec->get_triggers() as $trigger ) {
 			if ( 'cron' !== ( $trigger['type'] ?? '' ) ) {
 				continue;
@@ -72,28 +85,61 @@ final class WP_Agent_Workflow_Action_Scheduler_Bridge {
 			 */
 			do_action( 'wp_agent_workflow_schedule_requested', $spec, $trigger );
 
-			if ( ! self::is_available() ) {
-				continue;
-			}
-
-			$args = array( 'workflow_id' => $spec->get_id() );
-
-			// Unschedule prior occurrences for idempotency.
-			as_unschedule_all_actions( self::SCHEDULED_HOOK, $args, self::GROUP );
-
-			$scheduled = null;
 			if ( ! empty( $trigger['expression'] ) && is_scalar( $trigger['expression'] ) ) {
+				$schedules[] = array( 'expression' => (string) $trigger['expression'] );
+			} elseif ( ! empty( $trigger['interval'] ) && is_numeric( $trigger['interval'] ) ) {
+				$schedules[] = array( 'interval' => (int) $trigger['interval'] );
+			}
+		}
+
+		if ( ! self::is_available() ) {
+			return 0;
+		}
+
+		$workflow_id = $spec->get_id();
+		$args        = array( 'workflow_id' => $workflow_id );
+		$record      = self::schedule_record( $workflow_id );
+
+		if ( empty( $schedules ) ) {
+			if ( null !== $record ) {
+				self::unregister( $workflow_id );
+			}
+			return 0;
+		}
+
+		$parts = array();
+		foreach ( $schedules as $schedule ) {
+			$parts[] = isset( $schedule['expression'] ) ? 'cron:' . $schedule['expression'] : 'interval:' . $schedule['interval'];
+		}
+		$signature = implode( '|', $parts );
+		$next      = function_exists( 'as_next_scheduled_action' )
+			? as_next_scheduled_action( self::SCHEDULED_HOOK, $args, self::GROUP )
+			: false;
+
+		if ( null !== $record && $record['signature'] === $signature && false !== $next ) {
+			return count( $schedules );
+		}
+
+		// Keep the existing next run time when an action is already queued.
+		$start = is_int( $next ) ? max( $next, time() ) : time();
+
+		as_unschedule_all_actions( self::SCHEDULED_HOOK, $args, self::GROUP );
+
+		$count     = 0;
+		$action_id = 0;
+		foreach ( $schedules as $schedule ) {
+			if ( isset( $schedule['expression'] ) ) {
 				$scheduled = as_schedule_cron_action(
-					time(),
-					(string) $trigger['expression'],
+					$start,
+					$schedule['expression'],
 					self::SCHEDULED_HOOK,
 					$args,
 					self::GROUP
 				);
-			} elseif ( ! empty( $trigger['interval'] ) && is_numeric( $trigger['interval'] ) ) {
+			} else {
 				$scheduled = as_schedule_recurring_action(
-					time(),
-					(int) $trigger['interval'],
+					$start,
+					$schedule['interval'],
 					self::SCHEDULED_HOOK,
 					$args,
 					self::GROUP
@@ -102,7 +148,16 @@ final class WP_Agent_Workflow_Action_Scheduler_Bridge {
 
 			if ( ! empty( $scheduled ) ) {
 				++$count;
+				if ( 0 === $action_id ) {
+					$action_id = (int) $scheduled;
+				}
 			}
+		}
+
+		if ( $action_id > 0 ) {
+			self::record_schedule( $workflow_id, $signature, $action_id );
+		} else {
+			self::forget_schedule( $workflow_id );
 		}
 
 		return $count;
@@ -143,5 +198,70 @@ final class WP_Agent_Workflow_Action_Scheduler_Bridge {
 			array( 'workflow_id' => $workflow_id ),
 			self::GROUP
 		);
+		self::forget_schedule( $workflow_id );
+	}
+
+	/**
+	 * The stored schedule record for a workflow, or null when none exists.
+	 *
+	 * @return array{signature:string, action_id:int}|null
+	 */
+	private static function schedule_record( string $workflow_id ): ?array {
+		$record = self::schedules_map()[ $workflow_id ] ?? null;
+		if ( ! is_array( $record ) ) {
+			return null;
+		}
+
+		$signature = is_string( $record['signature'] ?? null ) ? $record['signature'] : '';
+		$action_id = is_numeric( $record['action_id'] ?? null ) ? (int) $record['action_id'] : 0;
+		if ( '' === $signature || $action_id <= 0 ) {
+			return null;
+		}
+
+		return array(
+			'signature' => $signature,
+			'action_id' => $action_id,
+		);
+	}
+
+	private static function record_schedule( string $workflow_id, string $signature, int $action_id ): void {
+		if ( ! self::has_option_layer() ) {
+			return;
+		}
+		$map                 = self::schedules_map();
+		$map[ $workflow_id ] = array(
+			'signature' => $signature,
+			'action_id' => $action_id,
+		);
+		update_option( self::SCHEDULES_OPTION, $map, false );
+	}
+
+	private static function forget_schedule( string $workflow_id ): void {
+		if ( ! self::has_option_layer() ) {
+			return;
+		}
+		$map = self::schedules_map();
+		if ( ! array_key_exists( $workflow_id, $map ) ) {
+			return;
+		}
+		unset( $map[ $workflow_id ] );
+		update_option( self::SCHEDULES_OPTION, $map, false );
+	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	private static function schedules_map(): array {
+		if ( ! self::has_option_layer() ) {
+			return array();
+		}
+		$value = get_option( self::SCHEDULES_OPTION, array() );
+		/** @var array<string, mixed> $map Row shape is written by record_schedule(); anything else is treated as an empty map. */
+		$map = is_array( $value ) ? $value : array();
+		return $map;
+	}
+
+	private static function has_option_layer(): bool {
+		return function_exists( 'get_option' ) && function_exists( 'update_option' );
 	}
 }
