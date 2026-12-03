@@ -152,6 +152,18 @@ interface WP_Agent_Routine_Backend {
 	public function pending_by_routine(): array;
 
 	/**
+	 * Earliest pending wake for each requested routine, for status surfaces
+	 * such as "next run" columns. A read only: it never repairs or reconciles.
+	 *
+	 * @since 0.21.0
+	 *
+	 * @param list<string> $routine_ids Routine ids to resolve.
+	 * @return array<string, int|null> routine_id => Unix timestamp of the next
+	 *         pending wake, or null when none is pending.
+	 */
+	public function next_runs( array $routine_ids ): array;
+
+	/**
 	 * Cancel one pending schedule handle previously returned by
 	 * {@see pending_by_routine()}.
 	 *
