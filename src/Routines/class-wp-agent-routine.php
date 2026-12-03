@@ -59,6 +59,7 @@ final class WP_Agent_Routine {
 	private string $prompt      = '';
 	private string $session_id  = '';
 	private int $stagger_window = 0;
+	private int $first_run      = 0;
 	/** @var array<string, mixed> */
 	private array $meta = array();
 
@@ -73,7 +74,10 @@ final class WP_Agent_Routine {
 	 *                                    string), `prompt` (string),
 	 *                                    `session_id` (string), `stagger`
 	 *                                    (bool|int — see
-	 *                                    {@see stagger_offset()}), `meta`
+	 *                                    {@see stagger_offset()}),
+	 *                                    `first_run` (int Unix timestamp,
+	 *                                    interval routines only — see
+	 *                                    {@see get_first_run()}), `meta`
 	 *                                    (array).
 	 */
 	public function __construct( string $id, array $args ) {
@@ -125,6 +129,16 @@ final class WP_Agent_Routine {
 		}
 
 		$this->stagger_window = self::resolve_stagger_window( $args['stagger'] ?? null, $this->trigger_type );
+
+		if ( isset( $args['first_run'] ) ) {
+			if ( ! is_numeric( $args['first_run'] ) || (int) $args['first_run'] <= 0 ) {
+				throw new \InvalidArgumentException( esc_html( sprintf( 'Routine "%s" `first_run` must be a positive Unix timestamp.', $id ) ) );
+			}
+			if ( ! $has_interval ) {
+				throw new \InvalidArgumentException( esc_html( sprintf( 'Routine "%s" `first_run` applies to interval routines; a cron `expression` already defines its slots.', $id ) ) );
+			}
+			$this->first_run = (int) $args['first_run'];
+		}
 
 		$this->prompt     = isset( $args['prompt'] ) && is_scalar( $args['prompt'] ) ? (string) $args['prompt'] : '';
 		$this->session_id = isset( $args['session_id'] ) && is_scalar( $args['session_id'] ) && '' !== (string) $args['session_id']
@@ -208,12 +222,31 @@ final class WP_Agent_Routine {
 	 * the expression already *is* the slot.
 	 */
 	public function stagger_offset(): int {
-		if ( self::TRIGGER_INTERVAL !== $this->trigger_type || $this->stagger_window <= 0 || $this->interval_s <= 0 ) {
+		if ( self::TRIGGER_INTERVAL !== $this->trigger_type || $this->first_run > 0 || $this->stagger_window <= 0 || $this->interval_s <= 0 ) {
 			return 0;
 		}
 
 		$max_offset = min( $this->interval_s, $this->stagger_window );
 		return crc32( 'agents_routine_stagger_' . $this->id ) % $max_offset;
+	}
+
+	/**
+	 * Requested first-run Unix timestamp for an interval routine (0 = none).
+	 *
+	 * A backend uses it in place of `now + stagger_offset()` only when it
+	 * starts a new schedule chain, and only while it is in the future. It is
+	 * not schedule-significant: changing it never replaces a live chain, so a
+	 * relative anchor recomputed on every boot causes no churn.
+	 */
+	public function get_first_run(): int {
+		return $this->first_run;
+	}
+
+	/**
+	 * First-run timestamp for a new interval chain started at `$now`.
+	 */
+	public function next_first_run( int $now ): int {
+		return $this->first_run > $now ? $this->first_run : $now + $this->stagger_offset();
 	}
 
 	/**
@@ -290,6 +323,9 @@ final class WP_Agent_Routine {
 		if ( self::TRIGGER_INTERVAL === $this->trigger_type ) {
 			$out['interval'] = $this->interval_s;
 			$out['stagger']  = $this->stagger_window;
+			if ( $this->first_run > 0 ) {
+				$out['first_run'] = $this->first_run;
+			}
 		} else {
 			$out['expression'] = $this->expression;
 		}

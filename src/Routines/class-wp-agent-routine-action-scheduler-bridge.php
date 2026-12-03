@@ -364,7 +364,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 				);
 			} else {
 				$new_id = as_schedule_recurring_action(
-					time() + $routine->stagger_offset(),
+					$routine->next_first_run( time() ),
 					$routine->get_interval_seconds(),
 					self::SCHEDULED_HOOK,
 					array( 'routine_id' => $routine_id ),
