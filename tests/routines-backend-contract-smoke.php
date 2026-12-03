@@ -195,6 +195,11 @@ class Contract_Fake_Backend implements WP_Agent_Routine_Backend {
 		return $this->pending;
 	}
 
+	public function next_runs( array $routine_ids ): array {
+		$this->calls[] = 'next_runs';
+		return array_fill_keys( $routine_ids, null );
+	}
+
 	public function cancel( int $handle ): bool {
 		$this->calls[] = 'cancel:' . $handle;
 		foreach ( $this->pending as $routine_id => $handles ) {

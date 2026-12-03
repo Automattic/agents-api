@@ -519,6 +519,101 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	}
 
 	/**
+	 * Earliest pending wake per routine.
+	 *
+	 * Resolves the whole set with one indexed query against the Action
+	 * Scheduler database store when it is active, and falls back to one
+	 * `as_next_scheduled_action()` lookup per routine otherwise.
+	 *
+	 * @param list<string> $routine_ids Routine ids to resolve.
+	 * @return array<string, int|null>
+	 */
+	public function next_runs( array $routine_ids ): array {
+		$out = array();
+		foreach ( $routine_ids as $routine_id ) {
+			if ( '' !== $routine_id ) {
+				$out[ $routine_id ] = null;
+			}
+		}
+		if ( array() === $out || ! function_exists( 'as_next_scheduled_action' ) ) {
+			return $out;
+		}
+
+		$direct = $this->next_runs_from_db_store( array_keys( $out ) );
+		if ( null !== $direct ) {
+			return array_replace( $out, $direct );
+		}
+
+		foreach ( array_keys( $out ) as $routine_id ) {
+			$timestamp          = as_next_scheduled_action( self::SCHEDULED_HOOK, array( 'routine_id' => $routine_id ), self::GROUP );
+			$out[ $routine_id ] = is_int( $timestamp ) && $timestamp > 0 ? $timestamp : null;
+		}
+		return $out;
+	}
+
+	/**
+	 * One grouped query over the Action Scheduler database store, matching the
+	 * indexed `args` column exactly as the store writes it. Null when that
+	 * store is not the active one.
+	 *
+	 * @param list<string> $routine_ids Routine ids to resolve.
+	 * @return array<string, int>|null Routine id => next wake, pending routines only.
+	 */
+	private function next_runs_from_db_store( array $routine_ids ): ?array {
+		$wpdb = $GLOBALS['wpdb'] ?? null;
+		if ( ! $wpdb instanceof \wpdb || ! class_exists( '\ActionScheduler' ) || ! class_exists( '\ActionScheduler_DBStore' ) || ! \ActionScheduler::store() instanceof \ActionScheduler_DBStore
+			|| empty( $wpdb->actionscheduler_actions ) || empty( $wpdb->actionscheduler_groups )
+		) {
+			return null;
+		}
+
+		// The store keeps args JSON up to its 191-byte index length inline.
+		$by_args = array();
+		foreach ( $routine_ids as $routine_id ) {
+			$args = (string) wp_json_encode( array( 'routine_id' => $routine_id ) );
+			if ( strlen( $args ) > 191 ) {
+				return null;
+			}
+			$by_args[ $args ] = $routine_id;
+		}
+
+		$out = array();
+		foreach ( array_chunk( array_keys( $by_args ), 500 ) as $chunk ) {
+			$placeholders = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One bounded read of Action Scheduler-owned tables; placeholders are generated.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT a.args, MIN(a.scheduled_date_gmt) AS next_gmt
+					FROM %i a
+					INNER JOIN %i g ON g.group_id = a.group_id
+					WHERE a.hook = %s AND g.slug = %s AND a.status = %s AND a.args IN ({$placeholders})
+					GROUP BY a.args",
+					array_merge(
+						array( $wpdb->actionscheduler_actions, $wpdb->actionscheduler_groups, self::SCHEDULED_HOOK, self::GROUP, \ActionScheduler_Store::STATUS_PENDING ),
+						$chunk
+					)
+				),
+				ARRAY_A
+			);
+			// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+			if ( ! is_array( $rows ) ) {
+				return null;
+			}
+			foreach ( $rows as $row ) {
+				if ( ! is_string( $row['args'] ?? null ) || ! is_string( $row['next_gmt'] ?? null ) ) {
+					continue;
+				}
+				$routine_id = $by_args[ $row['args'] ] ?? null;
+				$timestamp  = strtotime( $row['next_gmt'] . ' UTC' );
+				if ( null !== $routine_id && false !== $timestamp && $timestamp > 0 ) {
+					$out[ $routine_id ] = $timestamp;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/**
 	 * The request-scoped pending-actions cache, grouped by routine id.
 	 * Populated by exactly one bulk `as_get_scheduled_actions()` call
 	 * (hook + group + status = pending only — bounded by the number of

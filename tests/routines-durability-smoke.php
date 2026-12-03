@@ -377,6 +377,17 @@ function as_enqueue_async_action( string $hook, array $args = array(), string $g
 	return smoke_as_save( $hook, $args, $group, time() );
 }
 
+/** @param array<array-key,mixed> $args @return int|false */
+function as_next_scheduled_action( string $hook, array $args = array(), string $group = '' ) {
+	$next = false;
+	foreach ( $GLOBALS['smoke_as'] as $row ) {
+		if ( $row['hook'] === $hook && $row['group'] === $group && $row['args'] === $args && ActionScheduler_Store::STATUS_PENDING === $row['status'] ) {
+			$next = false === $next ? $row['timestamp'] : min( $next, $row['timestamp'] );
+		}
+	}
+	return $next;
+}
+
 /** @param array<array-key,mixed> $args */
 function as_unschedule_all_actions( string $hook, array $args = array(), string $group = '' ): void {
 	foreach ( $GLOBALS['smoke_as'] as $id => $row ) {
@@ -1277,6 +1288,21 @@ foreach ( array( 'expression' => array( 'expression' => '0 15 * * 4', 'first_run
 		durable_assert( true, true, "first_run: rejects {$case}" );
 	}
 }
+
+// ---------------------------------------------------------------------------
+// next_runs: the earliest pending wake per requested routine, null otherwise.
+// ---------------------------------------------------------------------------
+
+smoke_reset_state();
+$anchor = time() + 604800;
+WP_Agent_Routine_Registry::register( 'next-alpha', array( 'agent' => 'commander', 'interval' => 604800, 'first_run' => $anchor ) );
+WP_Agent_Routine_Registry::register( 'next-beta', array( 'agent' => 'commander', 'interval' => 3600, 'first_run' => $anchor + 60 ) );
+WP_Agent_Routine_Registry::unregister( 'next-beta' );
+durable_assert(
+	array( 'next-alpha' => $anchor, 'next-beta' => null, 'next-missing' => null ),
+	WP_Agent_Routine_Registry::backend()->next_runs( array( 'next-alpha', 'next-beta', 'next-missing' ) ),
+	'next_runs: pending routines resolve to their next wake; unscheduled and unknown ones to null'
+);
 
 // ---------------------------------------------------------------------------
 
