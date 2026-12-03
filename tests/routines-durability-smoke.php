@@ -1248,6 +1248,37 @@ durable_assert( array(), $GLOBALS['smoke_cron_schedule_calls'], 'cron repair: an
 durable_assert( $preexisting_event_at, $GLOBALS['smoke_cron_events']['wp_agent_routines_reconcile']['timestamp'] ?? 0, 'cron repair: the existing event is left untouched' );
 
 // ---------------------------------------------------------------------------
+// first_run: an interval chain starts at a future anchor, never re-anchors a
+// live chain, and falls back to the stagger slot once the anchor has passed.
+// ---------------------------------------------------------------------------
+
+smoke_reset_state();
+$anchor   = time() + 604800;
+$anchored = WP_Agent_Routine_Registry::register( 'stag-alpha', array( 'agent' => 'commander', 'interval' => 604800, 'first_run' => $anchor ) );
+$rows     = array_values( smoke_pending_rows() );
+durable_assert( array( $anchor, 604800 ), array( $rows[0]['timestamp'] ?? null, $rows[0]['interval'] ?? null ), 'first_run: a new chain starts at the future anchor' );
+durable_assert( array( 0, $anchor ), array( $anchored->stagger_offset(), $anchored->to_array()['first_run'] ?? null ), 'first_run: an anchored routine is unstaggered and exposes the anchor' );
+
+$as_next_before = $GLOBALS['smoke_as_next_id'];
+WP_Agent_Routine_Registry::register( 'stag-alpha', array( 'agent' => 'commander', 'interval' => 604800, 'first_run' => $anchor + 60 ) );
+durable_assert( $as_next_before, $GLOBALS['smoke_as_next_id'], 'first_run: a recomputed anchor keeps the live chain' );
+
+smoke_reset_state();
+$before = time();
+WP_Agent_Routine_Registry::register( 'stag-alpha', array( 'agent' => 'commander', 'interval' => 3600, 'first_run' => $before - 60 ) );
+$rows = array_values( smoke_pending_rows() );
+durable_assert( true, ( $rows[0]['timestamp'] ?? 0 ) >= $before && ( $rows[0]['timestamp'] ?? 0 ) <= time(), 'first_run: a past anchor starts the chain now' );
+
+foreach ( array( 'expression' => array( 'expression' => '0 15 * * 4', 'first_run' => $anchor ), 'non-positive' => array( 'interval' => 3600, 'first_run' => 0 ) ) as $case => $args ) {
+	try {
+		new WP_Agent_Routine( 'bad-first-run', array( 'agent' => 'commander' ) + $args );
+		durable_assert( true, false, "first_run: rejects {$case}" );
+	} catch ( \InvalidArgumentException $e ) {
+		durable_assert( true, true, "first_run: rejects {$case}" );
+	}
+}
+
+// ---------------------------------------------------------------------------
 
 if ( count( $failures ) > 0 ) {
 	echo 'FAIL ' . count( $failures ) . " failures\n";
