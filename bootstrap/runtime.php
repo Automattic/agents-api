@@ -47,6 +47,8 @@ require_once $agents_api_root . 'src/Tasks/register-agents-task-abilities.php';
 require_once $agents_api_root . 'src/Channels/register-frontend-chat-rest-route.php';
 require_once $agents_api_root . 'src/Channels/register-frontend-chat-session-list-rest-route.php';
 require_once $agents_api_root . 'src/Channels/register-agents-chat-jsonrpc-route.php';
+require_once $agents_api_root . 'src/Channels/register-agents-a2a-card.php';
+require_once $agents_api_root . 'src/Channels/functions-agents-a2a-tasks.php';
 require_once $agents_api_root . 'src/Channels/register-agents-dispatch-message-ability.php';
 require_once $agents_api_root . 'src/Workflows/register-workflow-step-types.php';
 require_once $agents_api_root . 'src/Workflows/register-workflows.php';

@@ -399,6 +399,12 @@ smoke_assert( 'chat', $session['context'] ?? null, 'context preserved', $failure
 smoke_assert( array(), $session['messages'] ?? null, 'messages start empty', $failures, $passes );
 smoke_assert( true, array_key_exists( 'provider_response_id', $session ) && null === $session['provider_response_id'], 'provider_response_id present and null until set', $failures, $passes );
 
+$named_id = $store->create_named_session( 'client-context-1', $workspace, array( 'type' => 'user', 'key' => '7' ), 'demo-agent' );
+smoke_assert( 'client-context-1', $named_id, 'create_named_session preserves the caller-chosen id', $failures, $passes );
+smoke_assert( '', $store->create_named_session( $named_id, $workspace, array( 'type' => 'user', 'key' => '8' ), 'demo-agent' ), 'create_named_session does not replace an existing context', $failures, $passes );
+smoke_assert( '7', $store->get_session( $named_id )['owner_key'] ?? null, 'named session retains its original owner', $failures, $passes );
+$store->delete_session( $named_id );
+
 echo "\n[3] update_session persists messages + provider continuity:\n";
 $ok = $store->update_session( $session_id, array( array( 'role' => 'user', 'content' => 'hi' ) ), array( 'k' => 'v2' ), 'anthropic', 'claude', 'resp_123' );
 smoke_assert( true, $ok, 'update_session returns true', $failures, $passes );

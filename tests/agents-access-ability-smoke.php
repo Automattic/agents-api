@@ -106,9 +106,10 @@ add_action(
 		wp_register_agent(
 			'editor-agent',
 			array(
-				'label'       => 'Editor Agent',
-				'description' => 'Edits posts.',
-				'meta'        => array( 'source_plugin' => 'tests' ),
+				'label'        => 'Editor Agent',
+				'description'  => 'Edits posts.',
+				'human_facing' => true,
+				'meta'         => array( 'source_plugin' => 'tests' ),
 			)
 		);
 
@@ -259,6 +260,8 @@ agents_api_smoke_assert_equals( true, $public_access['allowed'] ?? false, 'logge
 
 $ability_list = AgentsAPI\AI\Auth\agents_list_accessible_agents( array( 'workspace_id' => 'site:42' ) );
 agents_api_smoke_assert_equals( 'editor-agent', $ability_list['agents'][0]['slug'] ?? null, 'list-accessible ability returns granted registered agent', $failures, $passes );
+$listed = array_column( $ability_list['agents'], 'human_facing', 'slug' );
+agents_api_smoke_assert_equals( array( true, false ), array( $listed['editor-agent'] ?? null, $listed['public-agent'] ?? null ), 'accessible agents list includes discovery flags', $failures, $passes );
 
 agents_access_smoke_set_user( 0 );
 add_filter(

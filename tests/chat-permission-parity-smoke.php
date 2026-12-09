@@ -31,6 +31,7 @@ if ( ! class_exists( 'WP_REST_Request' ) ) {
 	class WP_REST_Request {
 		public function __construct( private array $params = array(), private array $json = array() ) {}
 		public function get_param( string $key ) { return $this->params[ $key ] ?? null; }
+		public function get_url_params(): array { return $this->params; }
 		public function get_json_params(): array { return $this->json; }
 	}
 }

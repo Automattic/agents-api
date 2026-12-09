@@ -88,104 +88,107 @@ external daemon / mobile client / message relay
 Agents API owns the generic bridge registration, queue-first delivery, pending
 polling, and ack logic so runtimes do not copy product-specific bridge code.
 
-### JSON-RPC Protocol Endpoint
+### A2A JSON-RPC endpoint
 
-A protocol client is a browser or app component that speaks a generic JSON-RPC
-chat wire, rather than a WordPress plugin (direct channel) or a bridge daemon.
-This is the shape consumed by JSON-RPC chat UIs that send `message/send` and
-`message/stream` over HTTP/SSE.
+Agents API implements the A2A 0.3 JSON-RPC binding for chat. Fetch a public Agent
+Card at `GET /.well-known/agent-card.json` or at
+`GET /wp-json/agents-api/v1/agent/{slug}/agent-card.json`. Use the card's `url`
+for RPC requests; it includes the `rest_route` query string on plain-permalink sites.
+On servers that reserve `.well-known` for static files, forward this specific path
+to WordPress. For a subdirectory site the path is relative to its home URL.
+
+Register an agent with `human_facing => true` during `wp_agents_api_init`, or
+filter `wp_agent_is_human_facing` (boolean, `WP_Agent`). The flag defaults to false
+and also appears in each `agents/list-accessible-agents` entry. It controls
+public discovery, not permission to invoke the endpoint. Chat still uses the
+canonical `agents/chat` authorization gate. Authenticate with WordPress Basic
+application passwords over HTTPS, or with a same-origin login cookie and a
+`wp_rest` nonce in `X-WP-Nonce`.
+
+Example card:
+
+```json
+{
+  "protocolVersion": "0.3.0",
+  "name": "Help",
+  "description": "Answers site questions.",
+  "url": "https://example.test/wp-json/agents-api/v1/agent/help",
+  "preferredTransport": "JSONRPC",
+  "version": "0.22.0",
+  "capabilities": {"streaming": true},
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["text/plain"],
+  "skills": [{"id": "help", "name": "Help", "description": "Answers site questions.", "tags": ["chat"]}],
+  "securitySchemes": {
+    "applicationPassword": {"type": "http", "scheme": "basic"},
+    "wordpressNonce": {"type": "apiKey", "in": "header", "name": "X-WP-Nonce"}
+  },
+  "security": [{"applicationPassword": []}, {"wordpressNonce": []}]
+}
+```
+
+If a runtime supports image attachments, advertise its MIME types with
+`agents_a2a_image_input_modes` and/or `agents_a2a_image_output_modes` (list of
+image MIME types, `WP_Agent`). Input file parts are forwarded as canonical
+attachments. Text is always advertised.
+
+#### A2A agent directory
+
+The well-known card defaults to the first human-facing agent in registration
+order. `agents_a2a_primary_agent` receives that slug and the slug-keyed set of
+human-facing agents; return one of those slugs to change the primary. When other
+agents are discoverable, the primary card includes an optional
+`capabilities.extensions` entry with URI
+`https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-agent-directory`.
+Its `params.agentCardUrls` is a list of absolute URLs for the other agents' cards.
+
+#### Sending a message and recovering a task
+
+POST a JSON-RPC request to the card URL. For instance:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"kind":"message","role":"user","messageId":"msg-1","contextId":"client-context-1","parts":[{"kind":"text","text":"Hello"}]}}}
+```
+
+`message/send` returns a `Task`: `id` is the run id, `contextId` is the session
+id, and `status.message` can contain an agent reply with both `taskId` and
+`contextId`. Use `message.contextId` to continue a conversation or create a new
+one with that id; the former `params.sessionId` is not read. Context ids accept
+up to 128 ASCII letters, digits, `_`, `.`, `:`, and `-` (`pending:` is reserved).
+Contexts are checked against the calling principal, workspace, and target agent.
+Enable a durable store (e.g. `add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' );`).
+The bundled table and posts stores implement `WP_Agent_Named_Conversation_Store`;
+custom stores implement that interface to support client-chosen ids.
+
+Call `tasks/get` with `params: {"id":"<task-id>"}` on the same endpoint to
+recover current state and this run's assistant replies in `history`. A queued
+runtime should return a canonical pending outcome, then append or update reply
+messages and set run status using the claim-bound chat-run write abilities.
+Task recovery is scoped to the same principal and agent and follows the run
+store's retention policy. Clients can pass `historyLength` to limit the returned
+history. Model discovery and selection are not part of this A2A contract yet.
+
+#### Streaming
+
+`message/stream` uses the same params and sends JSON-RPC results as SSE `data:`
+frames. A `task` comes first, followed by `artifact-update` text chunks and/or
+`status-update` events. A completed interaction ends with `final: true`.
 
 ```text
-JSON-RPC chat client
--> POST agents-api/v1/agent/{agent_id}   (JSON-RPC 2.0)
--> agents/chat ability  (message/send)   or
--> streaming runtime    (message/stream, Server-Sent Events)
--> Task / message/delta frames
+data: {"jsonrpc":"2.0","id":1,"result":{"kind":"task","id":"run-1","contextId":"ctx-1","status":{"state":"working"}}}
+
+data: {"jsonrpc":"2.0","id":1,"result":{"kind":"artifact-update","taskId":"run-1","contextId":"ctx-1","artifact":{"artifactId":"run-1-reply","parts":[{"kind":"text","text":"Hello"}]},"append":false,"lastChunk":true}}
+
+data: {"jsonrpc":"2.0","id":1,"result":{"kind":"status-update","taskId":"run-1","contextId":"ctx-1","status":{"state":"completed","timestamp":"2026-01-01T00:00:00Z"},"final":true}}
 ```
 
-`register-agents-chat-jsonrpc-route.php` registers this endpoint. It is a thin
-envelope over the same `agents/chat` ability the direct channels use, so it
-inherits the same handler, session store, run-control, and permissions.
-
-**Wire (mapped onto the canonical chat contract):**
-
-| Method | Transport | Request | Response |
-| --- | --- | --- | --- |
-| `message/send` | JSON | `{jsonrpc, id, method, params}` | `{jsonrpc, id, result: Task}` |
-| `message/stream` | SSE | same, `Accept: text/event-stream` | `data: {…}` frames |
-
-`params` is `MessageSendParams` (`{id?, sessionId?, message, metadata?}`); the
-user's text is the concatenation of the message's `text` parts (parts with
-`contentType: "context"` are excluded from the visible message). The response
-`Task` is derived from the canonical `agents/chat` output:
-
-```text
-agents/chat output   JSON-RPC Task
-------------------   -------------
-run_id            -> id
-session_id        -> sessionId
-reply             -> status.message.parts[0].text
-completed===false -> status.state: "input-required" (else "completed")
-```
-
-**Streaming (`message/stream`).** The endpoint emits two SSE frame types:
-per-token `message/delta` notifications, then a terminal `result: Task` frame.
-
-Token streaming requires a streaming runtime registered via the
-`wp_agent_chat_stream_handler` filter (or the `register_chat_stream_handler()`
-helper). The streaming handler is the token-by-token sibling of the synchronous
-`wp_agent_chat_handler`:
-
-```php
-use function AgentsAPI\AI\Channels\register_chat_stream_handler;
-
-register_chat_stream_handler(
-	function ( array $input, callable $emit ): array {
-		// Emit canonical deltas as tokens arrive.
-		$emit( array( 'type' => 'content', 'text' => 'Hel' ) );
-		$emit( array( 'type' => 'content', 'text' => 'lo' ) );
-		// Tool deltas are also supported:
-		// array( 'type' => 'tool_call',     'tool_call_id' => 't1', 'tool_name' => 'search', 'index' => 0 )
-		// array( 'type' => 'tool_argument', 'tool_call_id' => 't1', 'text' => '{"q":"…"}', 'index' => 0 )
-
-		// Return the canonical agents/chat output once complete.
-		return array(
-			'session_id' => $input['session_id'] ?? '',
-			'reply'      => 'Hello',
-			'run_id'     => $input['run_id'] ?? '',
-			'completed'  => true,
-		);
-	}
-);
-```
-
-When no streaming runtime is registered, `message/stream` degrades gracefully:
-it runs the synchronous `agents/chat` handler and emits a single terminal Task
-frame. The endpoint therefore works with any sync handler, just without
-token-level granularity.
-
-The provider/turn-runner itself stays out of Agents API — both the sync and
-streaming handlers are consumer territory (the same boundary as `agents/chat`).
-
-**End-to-end wiring.** A runnable endpoint composes three pieces:
-
-```php
-// 1. Durable sessions: opt into the default WordPress-native conversation store.
-add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' );
-
-// 2. A runtime: register a chat handler (sync) and/or a stream handler (tokens).
-//    Pass an agent slug as the 3rd arg to scope the handler to one agent so
-//    multiple consumer plugins can coexist on the same site without colliding:
-//    register_chat_handler( $my_sync_handler, 10, 'my-agent-slug' );
-AgentsAPI\AI\Channels\register_chat_handler( $my_sync_handler );
-AgentsAPI\AI\Channels\register_chat_stream_handler( $my_stream_handler );
-
-// 3. Point the client at agents-api/v1/agent/{agent_id}.
-```
-
-Pieces 1 (the conversation store) and 3 (the endpoint) ship in Agents API; the
-store is the persistence example, and the endpoint is the transport. Piece 2 —
-the runtime that calls a provider — is supplied by a consumer plugin.
+A streaming runtime registered with `register_chat_stream_handler()` emits
+canonical `array( 'type' => 'content', 'text' => $chunk )` deltas and returns the
+same canonical result as its synchronous handler. Without a stream handler,
+the synchronous runtime is used. Queued runs stream newly persisted replies
+until completion, disconnect, or the bounded wait (600 seconds by default;
+`agents_a2a_stream_timeout_seconds` can lower it). A timeout closes the connection
+without changing the task state; use `tasks/get` to continue polling.
 
 ## Connectors API Boundary
 

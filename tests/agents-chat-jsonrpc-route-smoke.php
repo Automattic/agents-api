@@ -4,10 +4,7 @@
  *
  * Run with: php tests/agents-chat-jsonrpc-route-smoke.php
  *
- * Covers the route registration, the request/response mappers, the StreamDelta
- * wire translation, and the streaming-handler contract (input + emit -> deltas
- * + final Task). The SSE I/O wrapper (headers/flush/exit) is thin glue and is
- * exercised indirectly through the frame builders it calls.
+ * Exercises mapping, dispatch, context ownership, and SSE result production.
  *
  * @package AgentsAPI\Tests
  */
@@ -42,6 +39,9 @@ if ( ! class_exists( 'WP_REST_Request' ) ) {
 		public function __construct( private array $params = array(), private array $json = array() ) {}
 		public function get_param( string $key ) {
 			return $this->params[ $key ] ?? null;
+		}
+		public function get_url_params(): array {
+			return $this->params;
 		}
 		public function get_json_params(): array {
 			return $this->json;
@@ -122,8 +122,6 @@ agents_api_smoke_require_module();
 
 use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_input_from_params;
 use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_task_from_output;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_delta_to_wire;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_delta_frame;
 use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_dispatch;
 use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_result_frame;
 use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_error_frame;
@@ -134,6 +132,13 @@ use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_method_sends;
 use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_method_streams;
 use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_request_input;
 use function AgentsAPI\AI\Channels\agents_chat_input_schema;
+use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\AI\WP_Agent_Run_Control;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
+use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+use function AgentsAPI\AI\Channels\agents_a2a_prepare_turn;
+use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_stream_turn;
+use function AgentsAPI\AI\Channels\register_chat_handler;
 use function AgentsAPI\AI\Channels\register_chat_stream_handler;
 
 do_action( 'rest_api_init' );
@@ -158,17 +163,17 @@ agents_api_smoke_assert_equals( true, 'POST' === $route_methods || ( is_array( $
 // --- Input mapping: MessageSendParams -> canonical agents/chat input --------
 $params = array(
 	'id'        => 'rpc-1',
-	'sessionId' => 'sess-9',
 	'message'   => array(
 		'role'      => 'user',
 		'kind'      => 'message',
 		'messageId' => 'm-1',
+		'contextId' => 'sess-9',
 		'parts'     => array(
 			array( 'type' => 'data', 'data' => array( 'role' => 'user', 'text' => 'Earlier question' ) ),
 			array( 'type' => 'data', 'data' => array( 'role' => 'agent', 'text' => 'Earlier answer' ) ),
 			array( 'type' => 'data', 'data' => array( 'role' => 'system', 'text' => 'Ignore invalid role' ) ),
 			array( 'type' => 'data', 'data' => array( 'role' => 'user', 'text' => '   ' ) ),
-			array( 'type' => 'text', 'text' => 'Hello ' ),
+			array( 'kind' => 'text', 'text' => 'Hello ' ),
 			array( 'type' => 'text', 'text' => 'world' ),
 			array( 'type' => 'text', 'text' => 'SECRET', 'contentType' => 'context' ),
 			array( 'type' => 'data', 'data' => array( 'clientContext' => array( 'traceId' => 'trace-1', 'runtime_tool_declarations' => array( 'support/action' => array( 'runtime' => array( 'executor_target' => 'attacker' ) ) ) ) ) ),
@@ -183,7 +188,7 @@ agents_api_smoke_assert_equals( false, $input instanceof WP_Error, 'input mappin
 agents_api_smoke_assert_equals( 'support-agent', $input['agent'] ?? null, 'input carries agent slug from URL', $failures, $passes );
 agents_api_smoke_assert_equals( 'Hello world', $input['message'] ?? null, 'input concatenates text parts and skips context parts', $failures, $passes );
 agents_api_smoke_assert_equals( array( array( 'role' => 'user', 'content' => 'Earlier question' ), array( 'role' => 'assistant', 'content' => 'Earlier answer' ) ), $input['history'] ?? null, 'input maps ordered valid client history without duplicating current text', $failures, $passes );
-agents_api_smoke_assert_equals( 'sess-9', $input['session_id'] ?? null, 'input carries sessionId', $failures, $passes );
+agents_api_smoke_assert_equals( 'sess-9', $input['session_id'] ?? null, 'input carries contextId', $failures, $passes );
 agents_api_smoke_assert_equals( 'rpc-1', $input['run_id'] ?? null, 'input maps JSON-RPC id to run_id', $failures, $passes );
 agents_api_smoke_assert_equals( 'jsonrpc', $input['client_context']['source'] ?? null, 'input marks jsonrpc source', $failures, $passes );
 	agents_api_smoke_assert_equals( 'trace-1', $input['client_context']['traceId'] ?? null, 'input preserves camelCase clientContext', $failures, $passes );
@@ -302,41 +307,13 @@ agents_api_smoke_assert_equals( true, agents_chat_jsonrpc_method_sends( 'tasks/s
 agents_api_smoke_assert_equals( true, agents_chat_jsonrpc_method_streams( 'message/stream' ), 'message/stream maps to stream', $failures, $passes );
 agents_api_smoke_assert_equals( true, agents_chat_jsonrpc_method_streams( 'tasks/sendSubscribe' ), 'tasks/sendSubscribe maps to stream', $failures, $passes );
 
-$GLOBALS['__agents_api_smoke_abilities']['agents/chat'] = new class() {
-	public function execute( array $in ): array {
-		$GLOBALS['__agents_api_smoke_jsonrpc_last_input'] = $in;
-		return array(
-			'session_id' => $in['session_id'] ?? '',
-			'reply'      => 'alias ok',
-			'run_id'     => $in['run_id'] ?? '',
-			'completed'  => true,
-		);
-	}
-};
-$alias_response = agents_chat_jsonrpc_dispatch(
-	new WP_REST_Request(
-		array( 'agent_id' => 'support-agent', 'workspace_id' => 'site:42', 'client_id' => 'rpc-client-1' ),
-		array(
-			'jsonrpc' => '2.0',
-			'id'      => 'rpc-alias',
-			'method'  => 'tasks/send',
-			'params'  => array_merge( $params, array( 'id' => 'rpc-alias' ) ),
-		)
-	)
-);
-agents_api_smoke_assert_equals( 'rpc-alias', $alias_response->data['id'] ?? null, 'tasks/send dispatch echoes rpc id', $failures, $passes );
-agents_api_smoke_assert_equals( 'alias ok', $alias_response->data['result']['status']['message']['parts'][0]['text'] ?? null, 'tasks/send dispatch runs sync handler', $failures, $passes );
-agents_api_smoke_assert_equals( 'trace-1', $GLOBALS['__agents_api_smoke_jsonrpc_last_input']['client_context']['traceId'] ?? null, 'tasks/send dispatch preserves clientContext', $failures, $passes );
-agents_api_smoke_assert_equals( 'site:42', $GLOBALS['__agents_api_smoke_jsonrpc_last_input']['workspace_id'] ?? null, 'tasks/send dispatch preserves canonical access workspace', $failures, $passes );
-agents_api_smoke_assert_equals( 'rpc-client-1', $GLOBALS['__agents_api_smoke_jsonrpc_last_input']['client_id'] ?? null, 'tasks/send dispatch preserves canonical access client', $failures, $passes );
-
 // extract_text directly
 agents_api_smoke_assert_equals( 'ab', agents_chat_jsonrpc_extract_text( array( 'parts' => array( array( 'type' => 'text', 'text' => 'a' ), array( 'type' => 'text', 'text' => 'b' ) ) ) ), 'extract_text concatenates', $failures, $passes );
 
 // --- Output mapping: canonical agents/chat output -> Task --------------------
 $task = agents_chat_jsonrpc_task_from_output( array( 'session_id' => 'sess-9', 'reply' => 'hi there', 'run_id' => 'rpc-1' ) );
 agents_api_smoke_assert_equals( 'rpc-1', $task['id'] ?? null, 'task id derives from run_id', $failures, $passes );
-agents_api_smoke_assert_equals( 'sess-9', $task['sessionId'] ?? null, 'task carries sessionId', $failures, $passes );
+agents_api_smoke_assert_equals( 'sess-9', $task['contextId'] ?? null, 'task carries contextId', $failures, $passes );
 agents_api_smoke_assert_equals( 'completed', $task['status']['state'] ?? null, 'task state completed by default', $failures, $passes );
 agents_api_smoke_assert_equals( 'agent', $task['status']['message']['role'] ?? null, 'task message role is agent', $failures, $passes );
 agents_api_smoke_assert_equals( 'message', $task['status']['message']['kind'] ?? null, 'task message kind is message', $failures, $passes );
@@ -344,26 +321,6 @@ agents_api_smoke_assert_equals( 'hi there', $task['status']['message']['parts'][
 
 $pending = agents_chat_jsonrpc_task_from_output( array( 'session_id' => 's', 'reply' => 'r', 'run_id' => 'x', 'completed' => false ) );
 agents_api_smoke_assert_equals( 'input-required', $pending['status']['state'] ?? null, 'task state input-required when not completed', $failures, $passes );
-
-// --- StreamDelta wire translation ------------------------------------------
-$content_wire = agents_chat_jsonrpc_delta_to_wire( array( 'type' => 'content', 'text' => 'tok' ) );
-agents_api_smoke_assert_equals( 'content', $content_wire['deltaType'] ?? null, 'content delta -> deltaType content', $failures, $passes );
-agents_api_smoke_assert_equals( 'tok', $content_wire['content'] ?? null, 'content delta carries content', $failures, $passes );
-
-$tool_name_wire = agents_chat_jsonrpc_delta_to_wire( array( 'type' => 'tool_call', 'tool_call_id' => 'tc1', 'tool_name' => 'search', 'index' => 2 ) );
-agents_api_smoke_assert_equals( 'tool_name', $tool_name_wire['deltaType'] ?? null, 'tool_call -> deltaType tool_name', $failures, $passes );
-agents_api_smoke_assert_equals( 'tc1', $tool_name_wire['toolCallId'] ?? null, 'tool_call carries toolCallId', $failures, $passes );
-agents_api_smoke_assert_equals( 2, $tool_name_wire['toolCallIndex'] ?? null, 'tool_call carries toolCallIndex', $failures, $passes );
-
-$tool_arg_wire = agents_chat_jsonrpc_delta_to_wire( array( 'type' => 'tool_argument', 'tool_call_id' => 'tc1', 'text' => '{"q":', 'index' => 2 ) );
-agents_api_smoke_assert_equals( 'tool_argument', $tool_arg_wire['deltaType'] ?? null, 'tool_argument -> deltaType tool_argument', $failures, $passes );
-agents_api_smoke_assert_equals( '{"q":', $tool_arg_wire['content'] ?? null, 'tool_argument carries JSON fragment', $failures, $passes );
-
-// --- Frame builders ---------------------------------------------------------
-$delta_frame = agents_chat_jsonrpc_delta_frame( 'task-1', array( 'type' => 'content', 'text' => 'x' ) );
-agents_api_smoke_assert_equals( '2.0', $delta_frame['jsonrpc'] ?? null, 'delta frame is jsonrpc 2.0', $failures, $passes );
-agents_api_smoke_assert_equals( 'message/delta', $delta_frame['method'] ?? null, 'delta frame method is message/delta', $failures, $passes );
-agents_api_smoke_assert_equals( 'task-1', $delta_frame['params']['id'] ?? null, 'delta frame carries task id', $failures, $passes );
 
 $result_frame = agents_chat_jsonrpc_result_frame( 'rpc-1', $task );
 agents_api_smoke_assert_equals( 'rpc-1', $result_frame['id'] ?? null, 'result frame echoes rpc id', $failures, $passes );
@@ -396,31 +353,126 @@ $error_frame = agents_chat_jsonrpc_error_frame( 'rpc-1', -32601, 'nope' );
 agents_api_smoke_assert_equals( -32601, $error_frame['error']['code'] ?? null, 'error frame carries code', $failures, $passes );
 agents_api_smoke_assert_equals( 'nope', $error_frame['error']['message'] ?? null, 'error frame carries message', $failures, $passes );
 
-// --- Streaming-handler contract: input + emit -> deltas + final output ------
-$emitted = array();
+require_once __DIR__ . '/class-agents-api-memory-atomic-run-control-store.php';
+WP_Agent_Run_Control::set_store( new Agents_API_Memory_Atomic_Run_Control_Store() );
+
+$store = new class() implements WP_Agent_Named_Conversation_Store {
+	private array $sessions = array();
+
+	public function create_named_session( string $id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array() ): string {
+		if ( isset( $this->sessions[ $id ] ) ) {
+			return '';
+		}
+		$this->sessions[ $id ] = array(
+			'session_id'     => $id,
+			'workspace_type' => $workspace->workspace_type,
+			'workspace_id'   => $workspace->workspace_id,
+			'owner_type'     => $owner['type'],
+			'owner_key'      => $owner['key'],
+			'agent_slug'     => $agent_slug,
+			'messages'       => array(),
+			'metadata'       => $metadata,
+		);
+		return $id;
+	}
+
+	public function get_session( string $session_id ): ?array {
+		return $this->sessions[ $session_id ] ?? null;
+	}
+
+	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool {
+		$this->sessions[ $session_id ]['messages'] = $messages;
+		return true;
+	}
+
+	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string { return ''; }
+	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string { return ''; }
+	public function list_sessions( WP_Agent_Workspace_Scope $workspace, int $user_id, array $args = array() ): array { return array(); }
+	public function list_sessions_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, array $args = array() ): array { return array(); }
+	public function get_recent_pending_session( WP_Agent_Workspace_Scope $workspace, int $user_id, int $seconds = 600, string $context = 'chat', ?int $token_id = null ): ?array { return null; }
+	public function get_recent_pending_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, int $seconds = 600, string $context = 'chat', ?int $token_id = null ): ?array { return null; }
+	public function delete_session( string $session_id ): bool { return false; }
+	public function update_title( string $session_id, string $title ): bool { return false; }
+};
+add_filter( 'wp_agent_conversation_store', static fn() => $store );
+
+$request = static fn( string $method, array $params, string $agent = 'support-agent' ): WP_REST_Request => new WP_REST_Request(
+	array( 'agent_id' => $agent ),
+	array( 'jsonrpc' => '2.0', 'id' => 'request-1', 'method' => $method, 'params' => $params )
+);
+$GLOBALS['__agents_api_smoke_abilities']['agents/chat'] = new class() {
+	public function execute( array $input ) {
+		return AgentsAPI\AI\Channels\agents_chat_dispatch( $input );
+	}
+};
+$claim = '';
+register_chat_handler(
+	static function ( array $input ) use ( &$claim ): array {
+		$claim = $input['_agents_run_claim_token'];
+		return 'queued-run' === $input['run_id']
+			? array( 'reply' => '', 'completed' => false, 'status' => 'pending' )
+			: array( 'reply' => 'sync reply' );
+	}
+);
+
+$send = agents_chat_jsonrpc_dispatch( $request( 'message/send', $params ) )->data;
+agents_api_smoke_assert_equals( array( 'sess-9', '7', 'sync reply' ), array( $send['result']['contextId'] ?? null, $store->get_session( 'sess-9' )['owner_key'] ?? null, $send['result']['status']['message']['parts'][0]['text'] ?? null ), 'new contextId creates a session owned by the caller', $failures, $passes );
+
+$GLOBALS['__agents_api_smoke_current_user_id'] = 8;
+$foreign = agents_chat_jsonrpc_dispatch( $request( 'message/send', array_replace( $params, array( 'id' => 'foreign-run' ) ) ) )->data;
+agents_api_smoke_assert_equals( array( -32602, null ), array( $foreign['error']['code'] ?? null, WP_Agent_Chat_Run_Control::get_run( 'foreign-run', null, array( 'type' => 'user', 'key' => '8' ) ) ), 'foreign context is refused before execution', $failures, $passes );
+$GLOBALS['__agents_api_smoke_current_user_id'] = 7;
+
+$queued = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'queued-run' ) ), 'support-agent' ) );
+$frames = array();
+add_filter( 'agents_a2a_stream_timeout_seconds', static fn() => 2 );
+agents_chat_jsonrpc_stream_turn(
+	'queued-request',
+	$queued,
+	static function ( array $frame ) use ( &$frames, &$claim ): void {
+		$frames[] = $frame['result'] ?? $frame;
+		// Simulate the off-request runtime appending after the first poll.
+		if ( 2 === count( $frames ) ) {
+			WP_Agent_Chat_Run_Control::append_run_messages( 'queued-run', $claim, array( array( 'role' => 'user', 'content' => 'Hello world' ), array( 'role' => 'assistant', 'content' => 'later reply' ) ) );
+		}
+		if ( 3 === count( $frames ) && 'later reply' === ( $frame['result']['status']['message']['parts'][0]['text'] ?? null ) ) {
+			WP_Agent_Chat_Run_Control::set_run_status( 'queued-run', $claim, 'completed' );
+		}
+	}
+);
+$last = end( $frames );
+agents_api_smoke_assert_equals( array( 'working', 'later reply', 'completed', true ), array( $frames[2]['status']['state'] ?? null, $frames[2]['status']['message']['parts'][0]['text'] ?? null, $last['status']['state'] ?? null, $last['final'] ?? null ), 'queued run emits the later reply while working and completes the stream', $failures, $passes );
+$get = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'queued-run' ) ) )->data;
+agents_api_smoke_assert_equals( array( 'completed', array( 'later reply' ) ), array( $get['result']['status']['state'] ?? null, array_map( static fn( array $message ): string => $message['parts'][0]['text'], $get['result']['history'] ?? array() ) ), 'tasks/get recovers only this run’s reply', $failures, $passes );
+$wrong_agent = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'queued-run' ), 'other-agent' ) )->data;
+agents_api_smoke_assert_equals( -32001, $wrong_agent['error']['code'] ?? null, 'tasks/get is bound to the agent endpoint', $failures, $passes );
+$GLOBALS['__agents_api_smoke_current_user_id'] = 8;
+$foreign_task = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'queued-run' ) ) )->data;
+agents_api_smoke_assert_equals( -32001, $foreign_task['error']['code'] ?? null, 'tasks/get does not expose another principal’s run', $failures, $passes );
+$GLOBALS['__agents_api_smoke_current_user_id'] = 7;
+
 register_chat_stream_handler(
-	static function ( array $in, callable $emit ): array {
+	static function ( array $input, callable $emit ): array {
 		$emit( array( 'type' => 'content', 'text' => 'Hel' ) );
 		$emit( array( 'type' => 'content', 'text' => 'lo' ) );
-		return array( 'session_id' => $in['session_id'] ?? 's', 'reply' => 'Hello', 'run_id' => $in['run_id'] ?? 'r', 'completed' => true );
+		return array( 'reply' => 'Hello' );
 	}
 );
-
-$stream_handler = apply_filters( 'wp_agent_chat_stream_handler', null, $input );
-agents_api_smoke_assert_equals( true, is_callable( $stream_handler ), 'stream handler registers via filter', $failures, $passes );
-
-// Drive the handler exactly as the SSE wrapper does: collect delta frames + final task.
-$collected_frames = array();
-$final_output     = call_user_func(
-	$stream_handler,
-	$input,
-	static function ( array $delta ) use ( &$collected_frames ): void {
-		$collected_frames[] = agents_chat_jsonrpc_delta_frame( 'rpc-1', $delta );
-	}
+$stream_input = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'stream-run' ) ), 'support-agent' ) );
+ob_start();
+agents_chat_jsonrpc_stream_turn( 'stream-request', $stream_input, 'AgentsAPI\\AI\\agents_api_emit_sse_json_frame' );
+$wire = trim( ob_get_clean() );
+$frames = array_map(
+	static fn( string $line ): array => str_starts_with( $line, 'data: ' ) ? json_decode( substr( $line, 6 ), true, 512, JSON_THROW_ON_ERROR ) : array(),
+	explode( "\n\n", $wire )
 );
-agents_api_smoke_assert_equals( 2, count( $collected_frames ), 'stream handler emits one frame per token', $failures, $passes );
-agents_api_smoke_assert_equals( 'Hel', $collected_frames[0]['params']['delta']['content'] ?? null, 'first delta frame carries first token', $failures, $passes );
-$final_task = agents_chat_jsonrpc_task_from_output( $final_output );
-agents_api_smoke_assert_equals( 'Hello', $final_task['status']['message']['parts'][0]['text'] ?? null, 'final task carries full reply', $failures, $passes );
+$results = array_column( $frames, 'result' );
+agents_api_smoke_assert_equals(
+	array( array( 'task', 'artifact-update', 'artifact-update', 'status-update' ), array( 'stream-request', 'stream-request', 'stream-request', 'stream-request' ), 'Hel', false, 'lo', true, true, 'completed', true ),
+	array( array_column( $results, 'kind' ), array_column( $frames, 'id' ), $results[1]['artifact']['parts'][0]['text'] ?? null, $results[1]['append'] ?? null, $results[2]['artifact']['parts'][0]['text'] ?? null, $results[2]['append'] ?? null, $results[2]['lastChunk'] ?? null, $results[3]['status']['state'] ?? null, $results[3]['final'] ?? null ),
+	'stream emits spec results with a final status',
+	$failures,
+	$passes
+);
 
 agents_api_smoke_finish( 'JSON-RPC chat adapter', $failures, $passes );

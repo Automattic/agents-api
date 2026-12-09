@@ -170,10 +170,11 @@ if ( ! class_exists( 'WP_Agent_Access' ) ) {
 		 */
 		private static function agent_to_access_summary( WP_Agent $agent ): array {
 			return array(
-				'slug'        => $agent->get_slug(),
-				'label'       => $agent->get_label(),
-				'description' => $agent->get_description(),
-				'meta'        => $agent->get_meta(),
+				'slug'         => $agent->get_slug(),
+				'label'        => $agent->get_label(),
+				'description'  => $agent->get_description(),
+				'human_facing' => $agent->is_human_facing(),
+				'meta'         => $agent->get_meta(),
 			);
 		}
 

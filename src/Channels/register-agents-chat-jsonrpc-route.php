@@ -1,27 +1,6 @@
 <?php
 /**
- * JSON-RPC chat adapter (message/send + message/stream).
- *
- * Exposes the canonical agents/chat ability over a JSON-RPC 2.0 wire keyed by
- * agent id, so protocol clients that speak `message/send` (request/response)
- * and `message/stream` (Server-Sent Events) can drive a registered runtime.
- * Legacy Agent Protocol task method names (`tasks/send`, `tasks/sendSubscribe`)
- * are accepted as aliases for compatibility with older clients.
- *
- * The route is intentionally a thin envelope: `message/send` is one synchronous
- * agents/chat call wrapped in a Task; `message/stream` emits the same Task over
- * SSE, plus per-token `message/delta` frames when a streaming runtime is
- * registered via the `wp_agent_chat_stream_handler` filter. Without a streaming
- * runtime, `message/stream` degrades gracefully to a single terminal Task frame
- * produced by the synchronous agents/chat handler.
- *
- * Wire shape (mapped onto canonical agents/chat output):
- *   agents/chat output   JSON-RPC Task
- *   ------------------   -------------
- *   run_id            -> id
- *   session_id        -> sessionId
- *   reply             -> status.message.parts[0].text
- *   completed===false -> status.state: 'input-required' (else 'completed')
+ * A2A 0.3 JSON-RPC chat transport.
  *
  * @package AgentsAPI
  */
@@ -76,10 +55,8 @@ add_action(
  * `wp_agent_chat_handler`. It receives the canonical agents/chat input plus an
  * `$emit` callback and must:
  *   - call `$emit( $delta )` for each chunk as it arrives, where `$delta` is a
- *     canonical delta array (see agents_chat_jsonrpc_delta_to_wire for shapes):
+ *     canonical delta array (only content deltas are sent to A2A clients):
  *       array( 'type' => 'content',  'text' => '...' )
- *       array( 'type' => 'tool_call', 'tool_call_id' => '', 'tool_name' => '', 'index' => 0 )
- *       array( 'type' => 'tool_argument', 'tool_call_id' => '', 'text' => '<json fragment>', 'index' => 0 )
  *   - return the canonical agents/chat output array (or WP_Error) once complete.
  *
  * Equivalent to `add_filter( 'wp_agent_chat_stream_handler', ... )` but reads
@@ -111,7 +88,8 @@ function register_chat_stream_handler( callable $handler, int $priority = 10 ): 
  * @param \WP_REST_Request $request REST request.
  */
 function agents_chat_jsonrpc_permission( \WP_REST_Request $request ): bool|\WP_Error {
-	$agent = sanitize_title( \AgentsAPI\AI\agents_api_scalar_to_string( $request->get_param( 'agent_id' ) ) );
+	$scope = agents_chat_jsonrpc_request_scope( $request );
+	$agent = $scope['agent'];
 	if ( '' === $agent ) {
 		return new \WP_Error(
 			'agents_chat_jsonrpc_forbidden',
@@ -120,13 +98,10 @@ function agents_chat_jsonrpc_permission( \WP_REST_Request $request ): bool|\WP_E
 		);
 	}
 
-	$input = agents_chat_jsonrpc_request_input( $request );
+	$body  = (array) $request->get_json_params();
+	$input = 'tasks/get' === ( $body['method'] ?? null ) ? $scope : agents_chat_jsonrpc_request_input( $request );
 	if ( is_wp_error( $input ) ) {
-		$input = array(
-			'agent'        => $agent,
-			'workspace_id' => $request->get_param( 'workspace_id' ),
-			'client_id'    => $request->get_param( 'client_id' ),
-		);
+		$input = $scope;
 	}
 	$allowed = agents_chat_permission( $input );
 
@@ -158,8 +133,7 @@ function agents_chat_jsonrpc_permission( \WP_REST_Request $request ): bool|\WP_E
  * @return \WP_REST_Response
  */
 function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Response {
-	$agent  = sanitize_title( \AgentsAPI\AI\agents_api_scalar_to_string( $request->get_param( 'agent_id' ) ) );
-	$body   = $request->get_json_params();
+	$body   = (array) $request->get_json_params();
 	$rpc_id = agents_chat_jsonrpc_request_id( $body );
 	$method = isset( $body['method'] ) && is_string( $body['method'] ) ? $body['method'] : '';
 	$params = isset( $body['params'] ) && is_array( $body['params'] ) ? $body['params'] : array();
@@ -170,23 +144,39 @@ function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Res
 		);
 	}
 
+	if ( 'tasks/get' === $method ) {
+		$task_id = $params['id'] ?? null;
+		if ( ! is_string( $task_id ) || ! WP_Agent_Chat_Run_Control::is_valid_run_id( $task_id ) ) {
+			return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, 'params.id must be a valid task id.' ) );
+		}
+		$history_length = $params['historyLength'] ?? null;
+		if ( null !== $history_length && ( ! is_int( $history_length ) || $history_length < 0 ) ) {
+			return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, 'params.historyLength must be a non-negative integer.' ) );
+		}
+		$task = agents_a2a_get_task( $task_id, agents_chat_jsonrpc_request_scope( $request ) );
+		if ( isset( $task['history'] ) && null !== $history_length ) {
+			$task['history'] = 0 === $history_length ? array() : array_slice( $task['history'], -$history_length );
+		}
+		return rest_ensure_response( null === $task
+			? agents_chat_jsonrpc_error_frame( $rpc_id, -32001, 'Task not found.' )
+			: agents_chat_jsonrpc_result_frame( $rpc_id, $task ) );
+	}
+
+	if ( ! agents_chat_jsonrpc_method_sends( $method ) && ! agents_chat_jsonrpc_method_streams( $method ) ) {
+		return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_METHOD_NOT_FOUND, sprintf( 'Unknown JSON-RPC method "%s".', $method ) ) );
+	}
+
 	$input = agents_chat_jsonrpc_request_input( $request );
+	if ( ! is_wp_error( $input ) ) {
+		$input = agents_a2a_prepare_turn( $input );
+	}
 	if ( is_wp_error( $input ) ) {
-		return rest_ensure_response(
-			agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, $input->get_error_message() )
-		);
+		return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, $input->get_error_message() ) );
 	}
 
 	if ( agents_chat_jsonrpc_method_streams( $method ) ) {
-		// Streams directly and exits; never returns to the REST server.
 		agents_chat_jsonrpc_stream( $rpc_id, $input );
 		exit;
-	}
-
-	if ( ! agents_chat_jsonrpc_method_sends( $method ) ) {
-		return rest_ensure_response(
-			agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_METHOD_NOT_FOUND, sprintf( 'Unknown JSON-RPC method "%s".', $method ) )
-		);
 	}
 
 	$output = agents_chat_jsonrpc_run_sync( $input );
@@ -197,7 +187,7 @@ function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Res
 	}
 
 	return rest_ensure_response(
-		agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output ), $output )
+		agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output, $input ), $output )
 	);
 }
 
@@ -211,11 +201,9 @@ function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Res
  * @return array<string,mixed>|\WP_Error
  */
 function agents_chat_jsonrpc_request_input( \WP_REST_Request $request ) {
+	/** @var \WeakMap<\WP_REST_Request,array<string,mixed>|\WP_Error>|null $cache */
 	static $cache = null;
-
-	if ( ! $cache instanceof \SplObjectStorage ) {
-		$cache = new \SplObjectStorage();
-	}
+	$cache      ??= new \WeakMap();
 	if ( $cache->offsetExists( $request ) ) {
 		$cached = $cache[ $request ];
 		if ( is_array( $cached ) ) {
@@ -227,13 +215,14 @@ function agents_chat_jsonrpc_request_input( \WP_REST_Request $request ) {
 		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'The cached JSON-RPC chat input is invalid.' );
 	}
 
-	$agent  = sanitize_title( \AgentsAPI\AI\agents_api_scalar_to_string( $request->get_param( 'agent_id' ) ) );
-	$body   = $request->get_json_params();
+	$scope  = agents_chat_jsonrpc_request_scope( $request );
+	$agent  = $scope['agent'];
+	$body   = (array) $request->get_json_params();
 	$params = isset( $body['params'] ) && is_array( $body['params'] ) ? $body['params'] : array();
 	$input  = agents_chat_jsonrpc_input_from_params( $params, $agent, $body );
 	if ( is_array( $input ) ) {
-		$input['workspace_id'] = $request->get_param( 'workspace_id' );
-		$input['client_id']    = $request->get_param( 'client_id' );
+		$input['workspace_id'] = $scope['workspace_id'];
+		$input['client_id']    = $scope['client_id'];
 	}
 
 	$cache[ $request ] = $input;
@@ -279,70 +268,119 @@ function agents_chat_jsonrpc_run_sync( array $input ) {
 }
 
 /**
- * Stream a chat turn as Server-Sent Events.
+ * Write the stream directly to the HTTP response.
  *
- * Emits per-token `message/delta` frames when a streaming runtime is registered
- * (wp_agent_chat_stream_handler), then a terminal `result: Task` frame. Without
- * a streaming runtime it falls back to the synchronous handler and emits a
- * single terminal frame. This function writes to the output buffer and is
- * expected to be followed by `exit`.
- *
- * @param string|int|null     $rpc_id JSON-RPC request id to echo on the terminal frame.
- * @param array<string,mixed> $input  Canonical agents/chat input.
- * @return void
+ * @param string|int|null     $rpc_id JSON-RPC request id.
+ * @param array<string,mixed> $input Prepared chat input.
  */
 function agents_chat_jsonrpc_stream( $rpc_id, array $input ): void {
 	\AgentsAPI\AI\agents_api_open_sse_response();
-
-	$task_id = \AgentsAPI\AI\agents_api_scalar_to_string( $input['run_id'] ?? null );
-	if ( '' === $task_id ) {
-		$task_id         = WP_Agent_Chat_Run_Control::generate_run_id();
-		$input['run_id'] = $task_id;
+	if ( function_exists( 'set_time_limit' ) ) {
+		set_time_limit( 660 );
 	}
+	agents_chat_jsonrpc_stream_turn( $rpc_id, $input, '\\AgentsAPI\\AI\\agents_api_emit_sse_json_frame' );
+}
 
-	$stream_handler = apply_filters( 'wp_agent_chat_stream_handler', null, $input );
+/**
+ * Run one turn, emitting JSON-RPC frames for the SSE writer.
+ *
+ * @param string|int|null                  $rpc_id JSON-RPC request id.
+ * @param array<string,mixed>             $input Prepared chat input.
+ * @param callable(array<string,mixed>):void $write Frame writer.
+ */
+function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write ): void {
+	$task_id                    = agents_chat_optional_string( $input['run_id'] ?? null ) ?? WP_Agent_Chat_Run_Control::generate_run_id();
+	$context_id                 = agents_chat_optional_string( $input['session_id'] ?? null );
+	$input['run_id']            = $task_id;
+	$input['token_streaming'] ??= true;
+	$send                       = static function ( array $result ) use ( $rpc_id, $write ): void {
+		$write( array(
+			'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
+			'id'      => $rpc_id,
+			'result'  => $result,
+		) );
+	};
+	// Hold back one chunk so the last artifact part can carry lastChunk.
+	$stream   = new class() {
+		public bool $started          = false;
+		public ?string $pending_chunk = null;
+		/** @var string[] */
+		public array $buffer = array();
+	};
+	$append   = false;
+	$artifact = static function ( string $text, bool $last ) use ( $task_id, &$context_id, &$append, $send ): void {
+		$send( array(
+			'kind'      => 'artifact-update',
+			'taskId'    => $task_id,
+			'contextId' => $context_id,
+			'artifact'  => array(
+				'artifactId' => $task_id . '-reply',
+				'parts'      => array(
+					array(
+						'kind' => 'text',
+						'text' => $text,
+					),
+				),
+			),
+			'append'    => $append,
+			'lastChunk' => $last,
+		) );
+		$append = true;
+	};
+	$emit     = static function ( array $delta ) use ( $stream, $artifact ): void {
+		if ( 'content' !== ( $delta['type'] ?? null ) || ! is_string( $delta['text'] ?? null ) || '' === $delta['text'] ) {
+			return;
+		}
+		if ( ! $stream->started ) {
+			$stream->buffer[] = $delta['text'];
+			return;
+		}
+		if ( null !== $stream->pending_chunk ) {
+			$artifact( $stream->pending_chunk, false );
+		}
+		$stream->pending_chunk = $delta['text'];
+	};
 
-	if ( is_callable( $stream_handler ) ) {
-		/**
-		 * @param array<string,mixed> $delta Canonical delta emitted by the runtime.
-		 */
-		$emit = static function ( array $delta ) use ( $task_id ): void {
-			\AgentsAPI\AI\agents_api_emit_sse_json_frame(
-				agents_chat_jsonrpc_delta_frame( $task_id, \AgentsAPI\AI\agents_api_string_keyed_array( $delta ) )
-			);
-		};
-
-		// Reserve the run before the streaming runtime executes so a replayed
-		// run_id fails closed (agents_chat_run_already_started) instead of
-		// repeating tool/provider side effects. This is the same exact-once
-		// boundary the synchronous agents/chat dispatcher enforces.
-		$output = agents_chat_run_claimed(
-			$input,
-			static function ( array $claimed_input ) use ( $stream_handler, $emit ) {
-				return call_user_func( $stream_handler, $claimed_input, $emit );
-			}
-		);
-	} else {
-		// Graceful degradation: no streaming runtime, run the sync handler
-		// (agents/chat -> agents_chat_dispatch), which claims the run itself.
-		$output = agents_chat_jsonrpc_run_sync( $input );
+	$handler = apply_filters( 'wp_agent_chat_stream_handler', null, $input );
+	try {
+		$output = is_callable( $handler )
+			? agents_chat_run_claimed(
+				$input,
+				static function ( array $claimed ) use ( $handler, $emit, $send, $task_id, $context_id, $stream ) {
+					if ( null !== $context_id ) {
+						$send( agents_chat_jsonrpc_task( $task_id, $context_id, 'working' ) );
+						$stream->started = true;
+					}
+					return $handler( $claimed, $emit );
+				}
+			)
+			: agents_chat_jsonrpc_run_sync( $input );
+	} catch ( \Throwable $error ) {
+		unset( $error );
+		$output = new \WP_Error( 'agents_a2a_runtime_failed', 'The chat runtime failed.' );
 	}
-
-	if ( is_wp_error( $output ) ) {
-		\AgentsAPI\AI\agents_api_emit_sse_json_frame(
-			agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INTERNAL, $output->get_error_message() )
-		);
+	if ( is_wp_error( $output ) && ! $stream->started ) {
+		$write( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INTERNAL, $output->get_error_message() ) );
 		return;
 	}
-
-	$output = \AgentsAPI\AI\agents_api_string_keyed_array( $output );
-	if ( '' === \AgentsAPI\AI\agents_api_scalar_to_string( $output['run_id'] ?? null ) ) {
-		$output['run_id'] = $task_id;
+	$task       = is_wp_error( $output )
+		? agents_chat_jsonrpc_task( $task_id, $context_id ?? $task_id, 'failed' )
+		: agents_chat_jsonrpc_task_from_output( $output, $input );
+	$context_id = $task['contextId'];
+	if ( ! $stream->started ) {
+		$send( agents_chat_jsonrpc_task( $task_id, $context_id, 'submitted' ) );
+		$stream->started = true;
+		foreach ( $stream->buffer as $text ) {
+			$emit( array(
+				'type' => 'content',
+				'text' => $text,
+			) );
+		}
 	}
-
-	\AgentsAPI\AI\agents_api_emit_sse_json_frame(
-		agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output ), $output )
-	);
+	if ( null !== $stream->pending_chunk ) {
+		$artifact( $stream->pending_chunk, true );
+	}
+	agents_a2a_stream_status( $task_id, $context_id, $task, $input, $send );
 }
 
 /**
@@ -358,7 +396,7 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'A non-empty agent id is required.' );
 	}
 
-	$message = isset( $params['message'] ) && is_array( $params['message'] ) ? $params['message'] : array();
+	$message        = isset( $params['message'] ) && is_array( $params['message'] ) ? $params['message'] : array();
 	$text           = agents_chat_jsonrpc_extract_text( $message );
 	$input_messages = agents_chat_jsonrpc_input_messages( $message );
 	if ( is_wp_error( $input_messages ) ) {
@@ -368,8 +406,11 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'params.message must contain non-empty text or paired tool call/results.' );
 	}
 
-	$session_id = \AgentsAPI\AI\agents_api_scalar_to_string( $params['sessionId'] ?? null );
-	$run_id     = \AgentsAPI\AI\agents_api_scalar_to_string( $params['id'] ?? null );
+	$session_id = array_key_exists( 'contextId', $message ) ? $message['contextId'] : '';
+	if ( array_key_exists( 'contextId', $message ) && ( ! is_string( $session_id ) || ! preg_match( '/^[A-Za-z0-9_.:-]{1,128}$/D', $session_id ) || str_starts_with( $session_id, 'pending:' ) ) ) {
+		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'message.contextId must be a non-empty identifier of at most 128 letters, digits, underscores, dots, colons, or hyphens.' );
+	}
+	$run_id = \AgentsAPI\AI\agents_api_scalar_to_string( $params['id'] ?? null );
 	if ( '' !== $run_id && ! WP_Agent_Chat_Run_Control::is_valid_run_id( $run_id ) ) {
 		return new \WP_Error(
 			'agents_chat_jsonrpc_invalid_params',
@@ -445,7 +486,7 @@ function agents_chat_jsonrpc_input_messages( array $message ) {
 	$calls   = array();
 	$results = array();
 	foreach ( $parts as $part ) {
-		$data = is_array( $part ) && 'data' === ( $part['type'] ?? null ) && is_array( $part['data'] ?? null ) ? $part['data'] : array();
+		$data = is_array( $part ) && 'data' === ( $part['kind'] ?? $part['type'] ?? null ) && is_array( $part['data'] ?? null ) ? $part['data'] : array();
 		$id   = \AgentsAPI\AI\agents_api_scalar_to_string( $data['toolCallId'] ?? null );
 		if ( '' === $id ) {
 			continue;
@@ -481,7 +522,7 @@ function agents_chat_jsonrpc_input_messages( array $message ) {
 		if ( '' !== $result_tool_name && $result_tool_name !== $tool_name ) {
 			return new \WP_Error( 'agents_chat_jsonrpc_tool_name_mismatch', 'Inbound tool call and result toolId values must match.', array( 'status' => 400 ) );
 		}
-		$messages[] = \AgentsAPI\AI\WP_Agent_Message::toolCall( '', $tool_name, $parameters, 0, array( 'tool_call_id' => $id ) );
+		$messages[]  = \AgentsAPI\AI\WP_Agent_Message::toolCall( '', $tool_name, $parameters, 0, array( 'tool_call_id' => $id ) );
 		$result_json = wp_json_encode( $results[ $id ]['result'] );
 		$messages[]  = \AgentsAPI\AI\WP_Agent_Message::toolResult(
 			false === $result_json ? '' : $result_json,
@@ -503,10 +544,13 @@ function agents_chat_jsonrpc_input_messages( array $message ) {
 function agents_chat_jsonrpc_history( array $message ): array {
 	$parts   = is_array( $message['parts'] ?? null ) ? $message['parts'] : array();
 	$history = array();
-	$roles   = array( 'user' => 'user', 'agent' => 'assistant' );
+	$roles   = array(
+		'user'  => 'user',
+		'agent' => 'assistant',
+	);
 
 	foreach ( $parts as $part ) {
-		if ( ! is_array( $part ) || 'data' !== ( $part['type'] ?? null ) || ! is_array( $part['data'] ?? null ) ) {
+		if ( ! is_array( $part ) || 'data' !== ( $part['kind'] ?? $part['type'] ?? null ) || ! is_array( $part['data'] ?? null ) ) {
 			continue;
 		}
 
@@ -516,7 +560,10 @@ function agents_chat_jsonrpc_history( array $message ): array {
 			continue;
 		}
 
-		$history[] = array( 'role' => $roles[ $role ], 'content' => $content );
+		$history[] = array(
+			'role'    => $roles[ $role ],
+			'content' => $content,
+		);
 	}
 
 	return $history;
@@ -533,7 +580,7 @@ function agents_chat_jsonrpc_client_context( array $message ): array {
 	$client_context = array();
 
 	foreach ( $parts as $part ) {
-		if ( ! is_array( $part ) || 'data' !== ( $part['type'] ?? null ) ) {
+		if ( ! is_array( $part ) || 'data' !== ( $part['kind'] ?? $part['type'] ?? null ) ) {
 			continue;
 		}
 
@@ -547,55 +594,52 @@ function agents_chat_jsonrpc_client_context( array $message ): array {
 }
 
 /**
- * Map canonical agents/chat output onto a JSON-RPC Task.
+ * Map canonical agents/chat output onto an A2A Task.
  *
- * @param array<string,mixed> $output Canonical agents/chat output.
- * @return array<string,mixed> Task.
+ * @param array<string,mixed> $output Canonical output.
+ * @param array<string,mixed> $input Prepared turn.
+ * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>}
  */
-function agents_chat_jsonrpc_task_from_output( array $output ): array {
-	$run_id     = \AgentsAPI\AI\agents_api_scalar_to_string( $output['run_id'] ?? null );
-	$session_id = \AgentsAPI\AI\agents_api_scalar_to_string( $output['session_id'] ?? null );
+function agents_chat_jsonrpc_task_from_output( array $output, array $input = array() ): array {
+	$run_id     = agents_chat_optional_string( $input['run_id'] ?? $output['run_id'] ?? null ) ?? WP_Agent_Chat_Run_Control::generate_run_id();
+	$context_id = agents_chat_optional_string( $input['session_id'] ?? $output['session_id'] ?? null ) ?? $run_id;
+	$outcome    = \AgentsAPI\AI\WP_Agent_Run_Outcome::normalize( $output['run_outcome'] ?? null, $output );
+	$state      = 'incomplete' === $outcome['status'] ? 'input-required' : agents_a2a_state( \AgentsAPI\AI\WP_Agent_Run_Outcome::run_control_status( $output ) );
+	$task       = agents_chat_jsonrpc_task( $run_id, $context_id, $state );
 	$reply      = \AgentsAPI\AI\agents_api_scalar_to_string( $output['reply'] ?? null );
-
-	// `completed` defaults to true when absent (mirrors run-control in agents_chat_dispatch).
-	$completed = ! array_key_exists( 'completed', $output ) || ! empty( $output['completed'] );
-	$state     = $completed ? 'completed' : 'input-required';
-
-	$task = array(
-		'id'     => '' !== $run_id ? $run_id : ( '' !== $session_id ? $session_id : 'run' ),
-		'status' => array(
-			'state'   => $state,
-			'message' => agents_chat_jsonrpc_agent_message( $reply, $run_id ),
-		),
-	);
-
-	if ( '' !== $session_id ) {
-		$task['sessionId'] = $session_id;
+	if ( '' !== $reply ) {
+		$task['status']['message'] = agents_chat_jsonrpc_agent_message( $reply, $run_id, $context_id );
 	}
-
 	return $task;
 }
 
-/**
- * Build an agent Message object for a Task status.
- *
- * @param string $text   Assistant text.
- * @param string $run_id Run id used to derive a stable message id.
- * @return array<string,mixed>
- */
-function agents_chat_jsonrpc_agent_message( string $text, string $run_id ): array {
-	$message_id = ( '' !== $run_id ? $run_id : 'run' ) . '-message';
-
+/** @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>} */
+function agents_chat_jsonrpc_task( string $run_id, string $context_id, string $state ): array {
 	return array(
+		'kind'      => 'task',
+		'id'        => $run_id,
+		'contextId' => $context_id,
+		'status'    => array(
+			'state'     => $state,
+			'timestamp' => gmdate( DATE_ATOM ),
+		),
+	);
+}
+
+/** @return array<string,mixed> */
+function agents_chat_jsonrpc_agent_message( string $text, string $run_id, string $context_id, string $message_id = '' ): array {
+	return array(
+		'kind'      => 'message',
 		'role'      => 'agent',
 		'parts'     => array(
 			array(
-				'type' => 'text',
+				'kind' => 'text',
 				'text' => $text,
 			),
 		),
-		'messageId' => $message_id,
-		'kind'      => 'message',
+		'messageId' => '' !== $message_id ? $message_id : $run_id . '-message',
+		'taskId'    => $run_id,
+		'contextId' => $context_id,
 	);
 }
 
@@ -652,64 +696,6 @@ function agents_chat_jsonrpc_error_frame( $rpc_id, int $code, string $message ):
 }
 
 /**
- * Build a `message/delta` notification frame from a canonical delta.
- *
- * @param string              $task_id Task id the delta belongs to.
- * @param array<string,mixed> $delta   Canonical delta.
- * @return array<string,mixed>
- */
-function agents_chat_jsonrpc_delta_frame( string $task_id, array $delta ): array {
-	return array(
-		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
-		'method'  => 'message/delta',
-		'params'  => array(
-			'id'    => $task_id,
-			'delta' => agents_chat_jsonrpc_delta_to_wire( $delta ),
-		),
-	);
-}
-
-/**
- * Translate a canonical delta into the client's StreamDelta wire shape.
- *
- * Canonical -> wire:
- *   content       { type:'content',       text }                          -> { deltaType:'content', content:text }
- *   tool_call     { type:'tool_call',     tool_call_id, tool_name, index } -> { deltaType:'tool_name', content:tool_name, toolCallId, toolCallName, toolCallIndex }
- *   tool_argument { type:'tool_argument', tool_call_id, text, index }      -> { deltaType:'tool_argument', content:text, toolCallId, toolCallIndex }
- *
- * @param array<string,mixed> $delta Canonical delta.
- * @return array<string,mixed> Wire StreamDelta.
- */
-function agents_chat_jsonrpc_delta_to_wire( array $delta ): array {
-	$type = \AgentsAPI\AI\agents_api_scalar_to_string( $delta['type'] ?? null );
-
-	if ( 'tool_call' === $type ) {
-		return array(
-			'deltaType'     => 'tool_name',
-			'content'       => \AgentsAPI\AI\agents_api_scalar_to_string( $delta['tool_name'] ?? null ),
-			'toolCallId'    => \AgentsAPI\AI\agents_api_scalar_to_string( $delta['tool_call_id'] ?? null ),
-			'toolCallName'  => \AgentsAPI\AI\agents_api_scalar_to_string( $delta['tool_name'] ?? null ),
-			'toolCallIndex' => \AgentsAPI\AI\agents_api_numeric_to_int( $delta['index'] ?? null ),
-		);
-	}
-
-	if ( 'tool_argument' === $type ) {
-		return array(
-			'deltaType'     => 'tool_argument',
-			'content'       => \AgentsAPI\AI\agents_api_scalar_to_string( $delta['text'] ?? null ),
-			'toolCallId'    => \AgentsAPI\AI\agents_api_scalar_to_string( $delta['tool_call_id'] ?? null ),
-			'toolCallIndex' => \AgentsAPI\AI\agents_api_numeric_to_int( $delta['index'] ?? null ),
-		);
-	}
-
-	// Default: content delta.
-	return array(
-		'deltaType' => 'content',
-		'content'   => \AgentsAPI\AI\agents_api_scalar_to_string( $delta['text'] ?? ( $delta['content'] ?? null ) ),
-	);
-}
-
-/**
  * Extract concatenated user text from a JSON-RPC Message's text parts.
  * Parts with contentType 'context' are excluded from the visible message.
  *
@@ -721,7 +707,7 @@ function agents_chat_jsonrpc_extract_text( array $message ): string {
 	$texts = array();
 
 	foreach ( $parts as $part ) {
-		if ( ! is_array( $part ) || 'text' !== ( $part['type'] ?? null ) ) {
+		if ( ! is_array( $part ) || 'text' !== ( $part['kind'] ?? $part['type'] ?? null ) ) {
 			continue;
 		}
 		if ( 'context' === ( $part['contentType'] ?? null ) ) {
@@ -744,7 +730,7 @@ function agents_chat_jsonrpc_attachments( array $message ): array {
 	$attachments = array();
 
 	foreach ( $parts as $part ) {
-		if ( ! is_array( $part ) || 'file' !== ( $part['type'] ?? null ) ) {
+		if ( ! is_array( $part ) || 'file' !== ( $part['kind'] ?? $part['type'] ?? null ) ) {
 			continue;
 		}
 		$file          = isset( $part['file'] ) && is_array( $part['file'] ) ? $part['file'] : array();
@@ -773,18 +759,12 @@ function agents_chat_jsonrpc_request_id( array $body ) {
  * Request context for principal/access helpers.
  *
  * @param \WP_REST_Request $request REST request.
- * @return array<string,mixed>
+ * @return array{agent:string,workspace_id:mixed,client_id:mixed}
  */
-function agents_chat_jsonrpc_scope( \WP_REST_Request $request ): array {
-	$scope                     = \AgentsAPI\AI\Auth\agents_access_request_scope(
-		array(
-			'workspace_id' => $request->get_param( 'workspace_id' ),
-			'client_id'    => $request->get_param( 'client_id' ),
-		)
+function agents_chat_jsonrpc_request_scope( \WP_REST_Request $request ): array {
+	return array(
+		'agent'        => sanitize_title( \AgentsAPI\AI\agents_api_scalar_to_string( $request->get_url_params()['agent_id'] ?? null ) ),
+		'workspace_id' => $request->get_param( 'workspace_id' ),
+		'client_id'    => $request->get_param( 'client_id' ),
 	);
-	$scope['request_metadata'] = array(
-		'rest_route' => AGENTS_CHAT_JSONRPC_NAMESPACE . '/agent/' . sanitize_title( \AgentsAPI\AI\agents_api_scalar_to_string( $request->get_param( 'agent_id' ) ) ),
-	);
-
-	return $scope;
 }
