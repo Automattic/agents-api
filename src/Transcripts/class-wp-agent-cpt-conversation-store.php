@@ -457,6 +457,66 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 		return true;
 	}
 
+	/* ------------------------------ Migration ------------------------------ */
+
+	/**
+	 * IDs of every session post, oldest first.
+	 *
+	 * @return array<int,int>
+	 */
+	public function session_post_ids(): array {
+		$query = new \WP_Query(
+			array(
+				'post_type'              => self::POST_TYPE,
+				'post_status'            => 'any',
+				'posts_per_page'         => -1,
+				'orderby'                => 'ID',
+				'order'                  => 'ASC',
+				'fields'                 => 'ids',
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+				'update_post_meta_cache' => false,
+				'suppress_filters'       => true,
+			)
+		);
+
+		$ids = array();
+		foreach ( $query->posts as $post ) {
+			$id = $post instanceof \WP_Post ? $post->ID : self::int_value( $post );
+			if ( $id > 0 ) {
+				$ids[] = $id;
+			}
+		}
+		return $ids;
+	}
+
+	/**
+	 * Export one session post for migration to another backend.
+	 *
+	 * Returns the contract-shaped session plus the raw stored transcript (so an
+	 * undecodable transcript is copied as-is) and the pending-dedup token id.
+	 *
+	 * @param int $post_id Session post ID.
+	 * @return array{session:array<string,mixed>,raw_messages:string,token_id:int|null}|null Null when the post is not a session post or has no session id.
+	 */
+	public function export_session_post( int $post_id ): ?array {
+		$post = get_post( $post_id );
+		if ( ! $post instanceof \WP_Post || self::POST_TYPE !== $post->post_type ) {
+			return null;
+		}
+		if ( '' === $this->meta_string( $post->ID, self::META_SESSION_ID ) ) {
+			return null;
+		}
+
+		$token_id = get_post_meta( $post->ID, self::META_TOKEN_ID, true );
+
+		return array(
+			'session'      => $this->session_array( $post ),
+			'raw_messages' => (string) $post->post_content,
+			'token_id'     => is_numeric( $token_id ) ? (int) $token_id : null,
+		);
+	}
+
 	/* ----------------------------- Internals ------------------------------ */
 
 	/**

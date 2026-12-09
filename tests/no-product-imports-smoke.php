@@ -1,6 +1,7 @@
 <?php
 /**
- * Static smoke test proving Agents API stays product-free, UI-free, and table-free.
+ * Static smoke test proving Agents API stays product-free, UI-free, and table-free
+ * (apart from the opt-in table conversation store).
  *
  * Run with: php tests/no-product-imports-smoke.php
  *
@@ -90,6 +91,12 @@ $forbidden_table_ownership_patterns = array(
 	'/\bregister_activation_hook\s*\(/i'       => 'registers activation hook',
 );
 
+// The opt-in table conversation store (#614) is the one sanctioned table owner:
+// it installs its schema only when a site selects the 'table' backend.
+$allowed_table_owners = array(
+	'src/Transcripts/class-wp-agent-table-conversation-store.php',
+);
+
 $matches = array();
 $files   = array();
 foreach ( $production_paths as $path ) {
@@ -144,6 +151,9 @@ foreach ( $files as $file ) {
 	}
 
 	foreach ( $forbidden_table_ownership_patterns as $pattern => $reason ) {
+		if ( in_array( $relative_path, $allowed_table_owners, true ) && 'registers activation hook' !== $reason ) {
+			continue;
+		}
 		if ( preg_match( $pattern, $source ) ) {
 			$matches[] = $relative_path . ' ' . $reason;
 		}

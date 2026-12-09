@@ -1,0 +1,414 @@
+<?php
+/**
+ * MariaDB integration coverage for the opt-in table conversation store.
+ *
+ * Boots a real WordPress against the integration database (installed into the
+ * `aatbl_` table prefix), installs the sessions table through dbDelta, and
+ * exercises the store contract, the single-UPDATE lock across two independent
+ * connections, parity with the CPT store's return shapes, and the
+ * posts-to-table migration (including the WP-CLI command).
+ *
+ * Requires AGENTS_API_WP_ROOT and AGENTS_API_DB_* environment variables.
+ *
+ * @package AgentsAPI\Tests
+ */
+
+// phpcs:disable -- CLI integration harness.
+
+$wp_root = rtrim( (string) getenv( 'AGENTS_API_WP_ROOT' ), '/' );
+if ( '' === $wp_root || ! is_file( $wp_root . '/wp-settings.php' ) ) {
+	fwrite( STDERR, "AGENTS_API_WP_ROOT must point to a WordPress checkout.\n" );
+	exit( 1 );
+}
+if ( ! function_exists( 'pcntl_fork' ) ) {
+	fwrite( STDERR, "pcntl is required for two-connection integration tests.\n" );
+	exit( 1 );
+}
+
+define( 'ABSPATH', $wp_root . '/' );
+define( 'DB_NAME', (string) getenv( 'AGENTS_API_DB_NAME' ) );
+define( 'DB_USER', (string) getenv( 'AGENTS_API_DB_USER' ) );
+define( 'DB_PASSWORD', (string) getenv( 'AGENTS_API_DB_PASSWORD' ) );
+define( 'DB_HOST', (string) getenv( 'AGENTS_API_DB_HOST' ) );
+define( 'DB_CHARSET', 'utf8mb4' );
+define( 'DB_COLLATE', '' );
+define( 'WP_INSTALLING', true );
+define( 'WP_DEBUG', false );
+define( 'WP_DEBUG_DISPLAY', false );
+define( 'WP_HTTP_BLOCK_EXTERNAL', true );
+define( 'WP_SITEURL', 'http://example.org' );
+define( 'WP_HOME', 'http://example.org' );
+define( 'DISABLE_WP_CRON', true );
+
+$table_prefix = 'aatbl_';
+
+$_SERVER['HTTP_HOST']       = 'example.org';
+$_SERVER['SERVER_NAME']     = 'example.org';
+$_SERVER['REQUEST_URI']     = '/';
+$_SERVER['REQUEST_METHOD']  = 'GET';
+$_SERVER['SERVER_PROTOCOL'] = 'HTTP/1.1';
+
+require ABSPATH . 'wp-settings.php';
+
+add_filter( 'pre_http_request', static fn() => new WP_Error( 'http_blocked', 'No HTTP in integration tests.' ) );
+
+function wp_new_blog_notification( $blog_title, $blog_url, $user_id, $password ) {
+	unset( $blog_title, $blog_url, $user_id, $password );
+}
+
+require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+
+global $wpdb;
+foreach ( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table_prefix ) . '%' ) ) as $existing_table ) {
+	$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $existing_table ) );
+}
+wp_cache_flush();
+wp_install( 'Agents API Integration', 'admin', 'admin@example.org', true, '', 'password' );
+
+// Load the Agents API classes from the generated runtime classmap.
+$agents_api_classmap = require __DIR__ . '/../bootstrap/classmap.php';
+spl_autoload_register(
+	static function ( string $symbol ) use ( $agents_api_classmap ): void {
+		$file = $agents_api_classmap[ strtolower( $symbol ) ] ?? null;
+		if ( null !== $file ) {
+			require_once __DIR__ . '/../' . $file;
+		}
+	}
+);
+
+/** Captures WP-CLI output so the migrate command can run in-process. */
+class WP_CLI {
+	/** @var array<int,string> */
+	public static array $lines = array();
+
+	public static function add_command( string $name, $callable, array $args = array() ): bool {
+		unset( $name, $callable, $args );
+		return true;
+	}
+	public static function log( string $message ): void {
+		self::$lines[] = $message;
+	}
+	public static function success( string $message ): void {
+		self::$lines[] = 'Success: ' . $message;
+	}
+	public static function warning( string $message ): void {
+		self::$lines[] = 'Warning: ' . $message;
+	}
+	public static function error( string $message, $exit = true ): void {
+		unset( $exit );
+		self::$lines[] = 'Error: ' . $message;
+		throw new RuntimeException( $message );
+	}
+}
+
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Lock;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store_Migrator;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Cpt_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Sessions_CLI_Command;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
+use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+
+function integration_assert( bool $condition, string $message ): void {
+	if ( ! $condition ) {
+		throw new RuntimeException( 'FAILED: ' . $message );
+	}
+	echo "  PASS {$message}\n";
+}
+
+/**
+ * Run a worker in two forked processes, each with its own connection.
+ *
+ * Children exit with SIGKILL so their shutdown does not close the parent's
+ * inherited database socket.
+ *
+ * @return array<int,array<string,mixed>>
+ */
+function integration_pair( callable $worker ): array {
+	$dir = sys_get_temp_dir() . '/agents-api-table-race-' . bin2hex( random_bytes( 6 ) );
+	mkdir( $dir, 0700 );
+	$pids = array();
+	for ( $index = 0; $index < 2; ++$index ) {
+		$pid = pcntl_fork();
+		if ( 0 === $pid ) {
+			file_put_contents( $dir . '/ready-' . $index, '1' );
+			while ( ! is_file( $dir . '/go' ) ) {
+				usleep( 1000 );
+			}
+			try {
+				$result = $worker( $index );
+			} catch ( Throwable $error ) {
+				$result = array( 'exception' => $error->getMessage() );
+			}
+			file_put_contents( $dir . '/result-' . $index, json_encode( $result ) );
+			if ( function_exists( 'posix_kill' ) ) {
+				posix_kill( posix_getpid(), SIGKILL );
+			}
+			exit( 0 );
+		}
+		$pids[] = $pid;
+	}
+	$deadline = microtime( true ) + 10;
+	while ( ( ! is_file( $dir . '/ready-0' ) || ! is_file( $dir . '/ready-1' ) ) && microtime( true ) < $deadline ) {
+		usleep( 1000 );
+	}
+	touch( $dir . '/go' );
+	foreach ( $pids as $pid ) {
+		pcntl_waitpid( $pid, $status );
+	}
+	$results = array();
+	for ( $index = 0; $index < 2; ++$index ) {
+		$decoded   = json_decode( (string) @file_get_contents( $dir . '/result-' . $index ), true );
+		$results[] = is_array( $decoded ) ? $decoded : array();
+	}
+	foreach ( glob( $dir . '/*' ) ?: array() as $file ) {
+		unlink( $file );
+	}
+	rmdir( $dir );
+	return $results;
+}
+
+function integration_connection(): wpdb {
+	$db = new wpdb( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST );
+	$db->set_prefix( $GLOBALS['table_prefix'] );
+	return $db;
+}
+
+/** @param array<string,mixed> $session */
+function integration_without_volatile( array $session ): array {
+	unset( $session['session_id'], $session['created_at'], $session['updated_at'] );
+	ksort( $session );
+	return $session;
+}
+
+echo "table-conversation-store-integration\n";
+
+$store     = new WP_Agent_Table_Conversation_Store();
+$table     = $store->table_name();
+$workspace = WP_Agent_Workspace_Scope::from_parts( 'site', '42' );
+
+echo "\n[1] Schema installs through dbDelta with a stored version:\n";
+integration_assert( 'aatbl_agents_api_sessions' === $table, 'table name is the per-site prefix + agents_api_sessions' );
+integration_assert( ! $store->table_exists(), 'table does not exist before the table backend is selected' );
+integration_assert( $store->maybe_install_schema(), 'maybe_install_schema succeeds' );
+integration_assert( $store->table_exists(), 'table exists after install' );
+integration_assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION === get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'schema version option recorded' );
+$indexes = array_unique( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW INDEX FROM %i', $table ), 2 ) );
+sort( $indexes );
+integration_assert( array( 'PRIMARY', 'owner_scope_created', 'session_id', 'source_post_id' ) === array_values( $indexes ), 'primary, session_id, source_post_id and owner_scope_created indexes exist' );
+$redelta = dbDelta( $store->schema_sql() );
+integration_assert( array() === $redelta, 'a second dbDelta pass is a no-op' );
+$explain = $wpdb->get_row( $wpdb->prepare( 'EXPLAIN SELECT * FROM %i WHERE owner_scope = %s AND context = %s AND created_gmt >= %s ORDER BY created_gmt DESC, id DESC LIMIT 1', $table, str_repeat( 'a', 64 ), 'chat', '2020-01-01 00:00:00' ), ARRAY_A );
+integration_assert( 'owner_scope_created' === ( $explain['key'] ?? '' ) || str_contains( (string) ( $explain['possible_keys'] ?? '' ), 'owner_scope_created' ), 'pending lookup can use the owner_scope_created index' );
+
+echo "\n[2] Implements the canonical contracts:\n";
+integration_assert( $store instanceof WP_Agent_Principal_Conversation_Store, 'implements WP_Agent_Principal_Conversation_Store' );
+integration_assert( $store instanceof WP_Agent_Conversation_Lock, 'implements WP_Agent_Conversation_Lock' );
+
+echo "\n[3] Create / get / update / title / delete:\n";
+$session_id = $store->create_session( $workspace, 7, 'demo-agent', array( 'k' => 'v', 'token_id' => 99 ), 'chat' );
+integration_assert( 1 === preg_match( '/^[0-9a-f-]{36}$/', $session_id ), 'create_session returns a uuid' );
+$session = $store->get_session( $session_id );
+integration_assert( is_array( $session ) && $session_id === $session['session_id'], 'get_session round-trips the id' );
+integration_assert( 'site' === $session['workspace_type'] && '42' === $session['workspace_id'], 'workspace preserved' );
+integration_assert( 'user' === $session['owner_type'] && '7' === $session['owner_key'] && 7 === $session['user_id'], 'int user delegates to the user owner' );
+integration_assert( 'demo-agent' === $session['agent_slug'] && 'chat' === $session['context'] && 'chat' === $session['mode'], 'agent slug, context and mode preserved' );
+integration_assert( '' === $session['title'] && array() === $session['messages'], 'title and messages start empty' );
+integration_assert( array( 'k' => 'v', 'token_id' => 99 ) === $session['metadata'], 'metadata preserved' );
+integration_assert( null === $session['provider_response_id'] && null === $session['last_read_at'] && null === $session['expires_at'], 'nullable fields start null' );
+integration_assert( 1 === preg_match( '/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $session['created_at'] ), 'created_at is a GMT datetime' );
+
+$messages = array(
+	array( 'role' => 'user', 'content' => 'see <a href="x">link</a> & "quotes" C:\\0dir' ),
+	array( 'role' => 'tool', 'content' => '{"html":"<p class=\\"n\\">ok</p>"}' ),
+);
+integration_assert( $store->update_session( $session_id, $messages, array( 'k' => 'v2' ), 'anthropic', 'claude', 'resp_1' ), 'update_session returns true' );
+$session = $store->get_session( $session_id );
+integration_assert( $messages === $session['messages'], 'messages round-trip byte-for-byte' );
+integration_assert( array( 'k' => 'v2' ) === $session['metadata'], 'metadata replaced' );
+integration_assert( 'anthropic' === $session['provider'] && 'claude' === $session['model'] && 'resp_1' === $session['provider_response_id'], 'provider continuity persisted' );
+$store->update_session( $session_id, $messages, array( 'k' => 'v3' ) );
+$session = $store->get_session( $session_id );
+integration_assert( 'anthropic' === $session['provider'] && 'claude' === $session['model'] && 'resp_1' === $session['provider_response_id'], 'empty provider/model and null response id keep stored values' );
+integration_assert( false === $store->update_session( 'missing', array() ), 'update_session on a missing session returns false' );
+integration_assert( $store->update_title( $session_id, 'My <b>session</b> "quoted"' ), 'update_title returns true' );
+integration_assert( $store->update_title( $session_id, 'My <b>session</b> "quoted"' ), 'update_title with an unchanged title still returns true' );
+integration_assert( 'My <b>session</b> "quoted"' === $store->get_session( $session_id )['title'], 'title persisted verbatim' );
+integration_assert( false === $store->update_title( 'missing', 'x' ), 'update_title on a missing session returns false' );
+integration_assert( $store->delete_session( $session_id ), 'delete_session returns true' );
+integration_assert( null === $store->get_session( $session_id ), 'session gone after delete' );
+integration_assert( $store->delete_session( $session_id ), 'delete is idempotent' );
+integration_assert( null === $store->get_session( '' ), 'empty session id is not found' );
+
+echo "\n[4] Owner principals and list scoping:\n";
+$audience = array( 'type' => 'audience', 'key' => 'browser:one' );
+$aud_id   = $store->create_session_for_owner( $workspace, $audience, 'demo-agent' );
+$aud      = $store->get_session( $aud_id );
+integration_assert( 'audience' === $aud['owner_type'] && 'browser:one' === $aud['owner_key'] && 0 === $aud['user_id'], 'audience owner is first-class with user_id 0' );
+$default_owner = $store->get_session( $store->create_session_for_owner( $workspace, array() ) );
+integration_assert( 'user' === $default_owner['owner_type'] && '0' === $default_owner['owner_key'], 'missing owner normalizes to user 0' );
+$u1 = $store->create_session( $workspace, 7, 'demo-agent', array(), 'chat' );
+$u2 = $store->create_session( $workspace, 7, 'other-agent', array(), 'chat' );
+$u3 = $store->create_session( $workspace, 7, 'demo-agent', array(), 'channel' );
+$store->create_session( $workspace, 8, 'demo-agent' );
+$store->create_session( WP_Agent_Workspace_Scope::from_parts( 'site', '43' ), 7, 'demo-agent' );
+$user7 = $store->list_sessions( $workspace, 7 );
+integration_assert( array( $u3, $u2, $u1 ) === array_column( $user7, 'session_id' ), 'list returns only the owner\'s workspace sessions, newest first' );
+integration_assert( ! array_key_exists( 'messages', $user7[0] ), 'list omits messages by default' );
+integration_assert( array_key_exists( 'messages', $store->list_sessions( $workspace, 7, array( 'include_messages' => true ) )[0] ), 'include_messages returns messages' );
+integration_assert( array( $u3, $u1 ) === array_column( $store->list_sessions( $workspace, 7, array( 'agent_slug' => 'demo-agent' ) ), 'session_id' ), 'agent_slug filter' );
+integration_assert( array( $u3 ) === array_column( $store->list_sessions( $workspace, 7, array( 'context' => 'channel' ) ), 'session_id' ), 'context filter' );
+integration_assert( array( $u2 ) === array_column( $store->list_sessions( $workspace, 7, array( 'limit' => 1, 'offset' => 1 ) ), 'session_id' ), 'limit and offset' );
+integration_assert( array( $aud_id ) === array_column( $store->list_sessions_for_owner( $workspace, $audience ), 'session_id' ), 'audience owner sees only its session' );
+
+echo "\n[5] Recent pending session:\n";
+$pending = $store->get_recent_pending_session( $workspace, 7, 600, 'chat' );
+integration_assert( is_array( $pending ) && $u2 === $pending['session_id'], 'newest empty session in the context is pending' );
+integration_assert( null === $store->get_recent_pending_session( $workspace, 7, 600, 'missing-context' ), 'other contexts are not matched' );
+$store->update_session( $u2, array( array( 'role' => 'user', 'content' => 'x' ) ) );
+integration_assert( null === $store->get_recent_pending_session( $workspace, 7, 600, 'chat' ), 'a non-empty unlocked newest session is not pending' );
+$lock = $store->acquire_session_lock( $u2, 300 );
+integration_assert( $u2 === ( $store->get_recent_pending_session( $workspace, 7, 600, 'chat' )['session_id'] ?? null ), 'a locked non-empty session is pending' );
+$store->release_session_lock( $u2, (string) $lock );
+$token_session = $store->create_session( $workspace, 9, 'demo-agent', array( 'token_id' => 5 ) );
+integration_assert( $token_session === ( $store->get_recent_pending_session( $workspace, 9, 600, 'chat', 5 )['session_id'] ?? null ), 'token_id filter matches' );
+integration_assert( null === $store->get_recent_pending_session( $workspace, 9, 600, 'chat', 6 ), 'token_id filter excludes other tokens' );
+$wpdb->query( $wpdb->prepare( 'UPDATE %i SET created_gmt = %s WHERE session_id = %s', $table, gmdate( 'Y-m-d H:i:s', time() - 3600 ), $token_session ) );
+integration_assert( null === $store->get_recent_pending_session( $workspace, 9, 600, 'chat', 5 ), 'sessions older than the window are not pending' );
+$damaged_id = $store->create_session( $workspace, 10 );
+$wpdb->query( $wpdb->prepare( 'UPDATE %i SET messages = %s WHERE session_id = %s', $table, '[{"role":"user"', $damaged_id ) );
+$damaged = $store->get_session( $damaged_id );
+integration_assert( array_key_exists( 'messages', $damaged ) && null === $damaged['messages'], 'undecodable transcript has null messages' );
+integration_assert( 'agents_conversation_transcript_undecodable' === ( $damaged['messages_error'] ?? null ), 'undecodable transcript carries messages_error' );
+integration_assert( null === $store->get_recent_pending_session( $workspace, 10 ), 'an undecodable transcript is never treated as pending-empty' );
+
+echo "\n[6] Lock acquire / contend / release / expiry:\n";
+$lock_id = $store->create_session( $workspace, 7 );
+$token   = $store->acquire_session_lock( $lock_id, 300 );
+integration_assert( is_string( $token ) && '' !== $token, 'acquire returns a token on a free session' );
+integration_assert( null === $store->acquire_session_lock( $lock_id, 300 ), 'second acquire loses while the lock is active' );
+integration_assert( false === $store->release_session_lock( $lock_id, 'wrong-token' ), 'release with a wrong token fails' );
+integration_assert( false === $store->release_session_lock( $lock_id, '' ), 'release with an empty token fails' );
+integration_assert( $store->release_session_lock( $lock_id, (string) $token ), 'release with the right token succeeds' );
+integration_assert( false === $store->release_session_lock( $lock_id, (string) $token ), 'a second release of the same token fails' );
+$token2 = $store->acquire_session_lock( $lock_id, 300 );
+integration_assert( is_string( $token2 ), 'reacquire after release succeeds' );
+$wpdb->query( $wpdb->prepare( 'UPDATE %i SET lock_expires_at = %d WHERE session_id = %s', $table, time() - 10, $lock_id ) );
+$token3 = $store->acquire_session_lock( $lock_id, 300 );
+integration_assert( is_string( $token3 ) && $token3 !== $token2, 'an expired lock is taken over' );
+integration_assert( false === $store->release_session_lock( $lock_id, (string) $token2 ), 'the expired holder cannot release the new lock' );
+integration_assert( null === $store->acquire_session_lock( 'missing', 300 ), 'acquire on a missing session returns null' );
+integration_assert( false === $store->release_session_lock( 'missing', (string) $token3 ), 'release on a missing session returns false' );
+
+$race_id = $store->create_session( $workspace, 7 );
+$race    = integration_pair(
+	static function ( int $index ) use ( $race_id ): array {
+		unset( $index );
+		$child_store = new WP_Agent_Table_Conversation_Store( integration_connection() );
+		return array( 'token' => $child_store->acquire_session_lock( $race_id, 300 ) );
+	}
+);
+integration_assert( 1 === count( array_filter( array_column( $race, 'token' ) ) ), 'two connections racing for one lock: exactly one wins' );
+$wpdb->query( $wpdb->prepare( 'UPDATE %i SET lock_expires_at = %d WHERE session_id = %s', $table, time() - 10, $race_id ) );
+$expired_race = integration_pair(
+	static function ( int $index ) use ( $race_id ): array {
+		unset( $index );
+		$child_store = new WP_Agent_Table_Conversation_Store( integration_connection() );
+		return array( 'token' => $child_store->acquire_session_lock( $race_id, 300 ) );
+	}
+);
+integration_assert( 1 === count( array_filter( array_column( $expired_race, 'token' ) ) ), 'two connections racing to reclaim an expired lock: exactly one wins' );
+
+echo "\n[7] Parity with the CPT store's return shapes:\n";
+WP_Agent_Cpt_Conversation_Store::register_post_type();
+$cpt          = new WP_Agent_Cpt_Conversation_Store();
+$parity_space = WP_Agent_Workspace_Scope::from_parts( 'site', 'parity' );
+$parity_owner = array( 'type' => 'audience', 'key' => 'browser:parity' );
+$cpt_id       = $cpt->create_session_for_owner( $parity_space, $parity_owner, 'demo-agent', array( 'a' => 1 ), 'chat' );
+$tbl_id       = $store->create_session_for_owner( $parity_space, $parity_owner, 'demo-agent', array( 'a' => 1 ), 'chat' );
+integration_assert( integration_without_volatile( $cpt->get_session( $cpt_id ) ) === integration_without_volatile( $store->get_session( $tbl_id ) ), 'fresh sessions match the CPT shape' );
+integration_assert( array_keys( $cpt->get_session( $cpt_id ) ) === array_keys( $store->get_session( $tbl_id ) ), 'session keys appear in the same order' );
+$cpt_pending = $cpt->get_recent_pending_session_for_owner( $parity_space, $parity_owner );
+$tbl_pending = $store->get_recent_pending_session_for_owner( $parity_space, $parity_owner );
+integration_assert( integration_without_volatile( $cpt_pending ) === integration_without_volatile( $tbl_pending ), 'pending lookups match' );
+foreach ( array( $cpt, $store ) as $parity_store ) {
+	$parity_id = $parity_store === $cpt ? $cpt_id : $tbl_id;
+	$parity_store->update_session( $parity_id, $messages, array( 'b' => 2 ), 'openai', 'gpt', 'resp_x' );
+	// Plain text: the CPT store's titles pass through save-time KSES, the table stores titles verbatim.
+	$parity_store->update_title( $parity_id, 'Parity title' );
+}
+integration_assert( integration_without_volatile( $cpt->get_session( $cpt_id ) ) === integration_without_volatile( $store->get_session( $tbl_id ) ), 'updated sessions match the CPT shape' );
+$cpt_list = array_map( 'integration_without_volatile', $cpt->list_sessions_for_owner( $parity_space, $parity_owner ) );
+$tbl_list = array_map( 'integration_without_volatile', $store->list_sessions_for_owner( $parity_space, $parity_owner ) );
+integration_assert( $cpt_list === $tbl_list, 'list results match' );
+$cpt->delete_session( $cpt_id );
+
+echo "\n[8] Migration from CPT rows:\n";
+$migrate_space = WP_Agent_Workspace_Scope::from_parts( 'network', 'migrate' );
+$m_user        = $cpt->create_session( $migrate_space, 7, 'demo-agent', array( 'token_id' => 12, 'k' => 'v' ), 'chat' );
+$cpt->update_session( $m_user, $messages, array( 'k' => 'v2' ), 'anthropic', 'claude', 'resp_m' );
+$cpt->update_title( $m_user, 'Migrated <title> & "quotes"' );
+$m_aud   = $cpt->create_session_for_owner( $migrate_space, array( 'type' => 'audience', 'key' => 'browser:m' ), 'demo-agent', array(), 'channel' );
+$m_bad   = $cpt->create_session( $migrate_space, 8 );
+$m_ready = $cpt->create_session( $migrate_space, 9 );
+
+$post_id_for = static function ( string $session_id ): int {
+	global $wpdb;
+	return (int) $wpdb->get_var( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_agents_api_session_id' AND meta_value = %s", $session_id ) );
+};
+// Backdate one post so timestamp preservation is observable.
+$wpdb->update( $wpdb->posts, array( 'post_date' => '2024-01-02 03:04:05', 'post_date_gmt' => '2024-01-02 03:04:05', 'post_modified' => '2024-02-03 04:05:06', 'post_modified_gmt' => '2024-02-03 04:05:06' ), array( 'ID' => $post_id_for( $m_aud ) ) );
+// Damage one transcript so undecodable rows are copied as-is.
+$wpdb->update( $wpdb->posts, array( 'post_content' => '[{"role":"user"' ), array( 'ID' => $post_id_for( $m_bad ) ) );
+clean_post_cache( $post_id_for( $m_aud ) );
+clean_post_cache( $post_id_for( $m_bad ) );
+
+// Simulate a previous run that copied a session but stopped before deleting its post.
+$ready_post = $post_id_for( $m_ready );
+$ready_exp  = $cpt->export_session_post( $ready_post );
+integration_assert( $store->import_session( $ready_exp['session'], $ready_exp['raw_messages'], $ready_exp['token_id'], $ready_post ), 'pre-copied session imported with its source post id' );
+
+$before = array();
+foreach ( array( $m_user, $m_aud, $m_bad, $m_ready ) as $migrated_id ) {
+	$before[ $migrated_id ] = $cpt->get_session( $migrated_id );
+}
+$post_count = static fn(): int => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = %s", WP_Agent_Cpt_Conversation_Store::POST_TYPE ) );
+integration_assert( 4 === $post_count(), 'four session posts exist before migration' );
+
+$migrator = new WP_Agent_Conversation_Store_Migrator( $cpt, $store );
+$dry      = $migrator->migrate_posts_to_table( true );
+integration_assert( 4 === $dry['found'] && 3 === $dry['copied'] && 1 === $dry['skipped'] && 0 === $dry['deleted'] && 0 === $dry['failed'], 'dry run counts 3 to copy and 1 already copied' );
+integration_assert( 4 === $post_count() && null === $store->get_session( $m_user ), 'dry run writes nothing' );
+
+WP_CLI::$lines = array();
+( new WP_Agent_Sessions_CLI_Command() )->migrate( array(), array( 'from' => 'posts', 'to' => 'table' ) );
+integration_assert( in_array( 'Found: 4', WP_CLI::$lines, true ) && in_array( 'Copied: 3', WP_CLI::$lines, true ) && in_array( 'Skipped (already copied): 1', WP_CLI::$lines, true ) && in_array( 'Deleted posts: 4', WP_CLI::$lines, true ) && in_array( 'Failed: 0', WP_CLI::$lines, true ), 'wp agents sessions migrate prints counts' );
+integration_assert( 0 === $post_count(), 'every migrated post is deleted' );
+foreach ( $before as $migrated_id => $expected ) {
+	$copy = $store->get_session( $migrated_id );
+	ksort( $expected );
+	if ( is_array( $copy ) ) {
+		ksort( $copy );
+	}
+	integration_assert( $expected === $copy, "session {$migrated_id} copied with identical fields" );
+}
+integration_assert( '2024-01-02 03:04:05' === $store->get_session( $m_aud )['created_at'] && '2024-02-03 04:05:06' === $store->get_session( $m_aud )['updated_at'], 'timestamps preserved' );
+integration_assert( 'agents_conversation_transcript_undecodable' === ( $store->get_session( $m_bad )['messages_error'] ?? null ), 'undecodable transcript stays undecodable' );
+integration_assert( 1 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE session_id = %s AND token_id = 12 AND source_post_id IS NOT NULL', $table, $m_user ) ), 'token id and source post id recorded on the row' );
+
+WP_CLI::$lines = array();
+( new WP_Agent_Sessions_CLI_Command() )->migrate( array(), array( 'from' => 'posts', 'to' => 'table' ) );
+integration_assert( in_array( 'Found: 0', WP_CLI::$lines, true ) && in_array( 'Copied: 0', WP_CLI::$lines, true ), 're-running the migration is a no-op' );
+
+try {
+	( new WP_Agent_Sessions_CLI_Command() )->migrate( array(), array( 'from' => 'table', 'to' => 'posts' ) );
+	$rejected = false;
+} catch ( RuntimeException $error ) {
+	$rejected = str_contains( $error->getMessage(), 'Only --from=posts --to=table' );
+}
+integration_assert( $rejected, 'unsupported directions are rejected' );
+
+foreach ( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table_prefix ) . '%' ) ) as $existing_table ) {
+	$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $existing_table ) );
+}
+echo "\nAll table conversation store integration assertions passed.\n";

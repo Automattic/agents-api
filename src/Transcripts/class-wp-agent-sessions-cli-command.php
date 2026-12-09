@@ -1,0 +1,103 @@
+<?php
+/**
+ * WP-CLI commands for the built-in conversation session stores.
+ *
+ * @package AgentsAPI
+ */
+
+namespace AgentsAPI\Core\Database\Chat;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Manage Agents API conversation sessions.
+ */
+final class WP_Agent_Sessions_CLI_Command {
+
+	/**
+	 * Move sessions from one built-in backend to another.
+	 *
+	 * Copies every `agents_api_session` post into the sessions table, verifies
+	 * each copy by reading it back, then deletes the post. Safe to re-run:
+	 * sessions already copied are skipped. Works whichever backend is currently
+	 * selected.
+	 *
+	 * ## OPTIONS
+	 *
+	 * --from=<backend>
+	 * : Source backend.
+	 * ---
+	 * options:
+	 *   - posts
+	 * ---
+	 *
+	 * --to=<backend>
+	 * : Destination backend.
+	 * ---
+	 * options:
+	 *   - table
+	 * ---
+	 *
+	 * [--dry-run]
+	 * : Report what would be copied without writing anything.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp agents sessions migrate --from=posts --to=table --dry-run
+	 *     wp agents sessions migrate --from=posts --to=table
+	 *
+	 * @param array<int,string>          $args       Positional arguments.
+	 * @param array<string,string|bool> $assoc_args Associative arguments.
+	 */
+	public function migrate( array $args, array $assoc_args ): void {
+		unset( $args );
+		$from    = (string) ( $assoc_args['from'] ?? '' );
+		$to      = (string) ( $assoc_args['to'] ?? '' );
+		$dry_run = ! empty( $assoc_args['dry-run'] );
+
+		if ( 'posts' !== $from || 'table' !== $to ) {
+			\WP_CLI::error( 'Only --from=posts --to=table is supported.' );
+		}
+
+		// Read the old rows even when the current backend is not 'posts'.
+		if ( ! post_type_exists( WP_Agent_Cpt_Conversation_Store::POST_TYPE ) ) {
+			WP_Agent_Cpt_Conversation_Store::register_post_type();
+		}
+
+		$target = new WP_Agent_Table_Conversation_Store();
+		if ( ! $dry_run && ! $target->maybe_install_schema() ) {
+			\WP_CLI::error( sprintf( 'Could not create the %s table.', $target->table_name() ) );
+		}
+		if ( $dry_run && ! $target->table_exists() ) {
+			$target = null;
+		}
+
+		$source = new WP_Agent_Cpt_Conversation_Store();
+		if ( null === $target ) {
+			// Nothing has been copied yet, so every session post would be copied.
+			$count = count( $source->session_post_ids() );
+			\WP_CLI::log( sprintf( 'Found: %d', $count ) );
+			\WP_CLI::log( sprintf( 'Would copy: %d', $count ) );
+			\WP_CLI::success( 'Dry run complete; nothing was written.' );
+			return;
+		}
+
+		$result = ( new WP_Agent_Conversation_Store_Migrator( $source, $target ) )->migrate_posts_to_table( $dry_run );
+
+		foreach ( $result['errors'] as $error ) {
+			\WP_CLI::warning( $error );
+		}
+
+		\WP_CLI::log( sprintf( 'Found: %d', $result['found'] ) );
+		\WP_CLI::log( sprintf( '%s: %d', $dry_run ? 'Would copy' : 'Copied', $result['copied'] ) );
+		\WP_CLI::log( sprintf( 'Skipped (already copied): %d', $result['skipped'] ) );
+		\WP_CLI::log( sprintf( 'Deleted posts: %d', $result['deleted'] ) );
+		\WP_CLI::log( sprintf( 'Failed: %d', $result['failed'] ) );
+
+		if ( $result['failed'] > 0 ) {
+			\WP_CLI::error( sprintf( '%d session(s) could not be migrated and were left in place.', $result['failed'] ) );
+		}
+
+		\WP_CLI::success( $dry_run ? 'Dry run complete; nothing was written.' : 'Migration complete.' );
+	}
+}
