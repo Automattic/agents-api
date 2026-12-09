@@ -63,16 +63,17 @@ undecodable-row result and fallback priority as the post-type store. Its schema 
 installed through `dbDelta` only when `'table'` is selected, and is tracked by the
 `agents_api_sessions_schema_version` option. The lock is one conditional `UPDATE`.
 
-To move a site's sessions from posts to the table, select `'table'`, then run:
+Selecting `'table'` also moves sessions saved by the `'posts'` backend, the way plugin
+schema upgrades converge on the first load after a deploy. On `init`, while the table
+store is the active conversation store, each request moves one batch of session posts
+(20). Each session is copied verbatim, read back, compared, and only then is its post
+deleted. The `agents_api_sessions_migration` option holds the last processed post ID
+and becomes `'done'` once nothing is left, so afterwards each request pays one
+autoloaded option read. A post that fails to migrate is left in place and skipped.
 
-```
-wp agents sessions migrate --from=posts --to=table [--dry-run]
-```
-
-The command copies each session verbatim, reads it back, compares it, then deletes
-the post. A re-run skips sessions already copied. It refuses to run unless the table
-store is the active conversation store, so migrated sessions always stay readable.
-There is no fallback reader.
+`wp agents sessions migrate --from=posts --to=table [--dry-run]` runs the same move
+in one pass, including posts the batches skipped, and refuses unless the table store
+is active. There is no fallback reader.
 
 ### Superseded direction
 

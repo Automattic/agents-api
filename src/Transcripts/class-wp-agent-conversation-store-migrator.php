@@ -28,11 +28,14 @@ final class WP_Agent_Conversation_Store_Migrator {
 	/**
 	 * Run the posts-to-table migration.
 	 *
-	 * @param bool $dry_run When true, count what would happen and write nothing.
-	 * @return array{found:int,copied:int,skipped:int,deleted:int,failed:int,errors:array<int,string>}
+	 * @param bool $dry_run  When true, count what would happen and write nothing.
+	 * @param int  $after_id Only migrate posts with a greater ID.
+	 * @param int  $limit    Maximum posts to process; 0 for all.
+	 * @return array{found:int,copied:int,skipped:int,deleted:int,failed:int,last_id:int,errors:array<int,string>}
 	 */
-	public function migrate_posts_to_table( bool $dry_run = false ): array {
+	public function migrate_posts_to_table( bool $dry_run = false, int $after_id = 0, int $limit = 0 ): array {
 		$result = array(
+			'last_id' => $after_id,
 			'found'   => 0,
 			'copied'  => 0,
 			'skipped' => 0,
@@ -41,8 +44,9 @@ final class WP_Agent_Conversation_Store_Migrator {
 			'errors'  => array(),
 		);
 
-		foreach ( $this->source->session_post_ids() as $post_id ) {
+		foreach ( $this->source->session_post_ids( $after_id, $limit ) as $post_id ) {
 			++$result['found'];
+			$result['last_id'] = $post_id;
 
 			$export = $this->source->export_session_post( $post_id );
 			if ( null === $export ) {
@@ -105,7 +109,7 @@ final class WP_Agent_Conversation_Store_Migrator {
 	 * Delete a migrated post, recording the outcome.
 	 *
 	 * @param int                                                                                           $post_id Post ID.
-	 * @param array{found:int,copied:int,skipped:int,deleted:int,failed:int,errors:array<int,string>} $result  Running result.
+	 * @param array{found:int,copied:int,skipped:int,deleted:int,failed:int,last_id:int,errors:array<int,string>} $result  Running result.
 	 */
 	private function delete_post( int $post_id, array &$result ): void {
 		$deleted = wp_delete_post( $post_id, true );

@@ -17,8 +17,10 @@
  * the table schema is installed only for 'table'. When not enabled (the
  * default) or any other value, nothing is registered and a vanilla install is unchanged.
  *
- * The `wp agents sessions migrate` WP-CLI command is always available so a site
- * can move existing posts into the table after switching backends.
+ * Under 'table', session posts saved by the 'posts' backend move into the
+ * table automatically, a batch per request, the way plugin schema upgrades
+ * converge on first load after a deploy. `wp agents sessions migrate` runs the
+ * same move in one pass.
  *
  * @package AgentsAPI
  */
@@ -55,6 +57,36 @@ function agents_api_default_conversation_store_enabled(): bool {
 	return '' !== agents_api_default_conversation_store_backend();
 }
 
+/**
+ * Move one batch of `agents_api_session` posts into the active table store.
+ *
+ * Gated by an autoloaded option: once nothing is left it holds 'done' and each
+ * request pays one option read. Otherwise it holds the last processed post ID,
+ * so posts that fail to migrate are skipped and left in place for
+ * `wp agents sessions migrate` instead of being retried on every request.
+ * Runs only while the table store is the active conversation store.
+ *
+ * @param int $limit Posts per batch.
+ */
+function agents_api_migrate_conversation_session_posts( int $limit = WP_Agent_Table_Conversation_Store::MIGRATION_BATCH_SIZE ): void {
+	if ( function_exists( 'wp_installing' ) && wp_installing() ) {
+		return;
+	}
+	$state = get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION, '0' );
+	if ( 'done' === $state ) {
+		return;
+	}
+	$target = apply_filters( 'wp_agent_conversation_store', null, array() );
+	if ( ! $target instanceof WP_Agent_Table_Conversation_Store ) {
+		return;
+	}
+
+	$result = ( new WP_Agent_Conversation_Store_Migrator( new WP_Agent_Cpt_Conversation_Store(), $target ) )
+		->migrate_posts_to_table( false, is_numeric( $state ) ? (int) $state : 0, $limit );
+
+	update_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION, $result['found'] < $limit ? 'done' : (string) $result['last_id'], true );
+}
+
 if ( function_exists( 'add_action' ) ) {
 	add_action(
 		'init',
@@ -67,6 +99,15 @@ if ( function_exists( 'add_action' ) ) {
 			}
 		},
 		5
+	);
+	add_action(
+		'init',
+		static function (): void {
+			if ( 'table' === agents_api_default_conversation_store_backend() ) {
+				agents_api_migrate_conversation_session_posts();
+			}
+		},
+		20
 	);
 }
 

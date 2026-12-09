@@ -81,9 +81,14 @@ function dbDelta( $queries = '', $execute = true ): array {
 	return array();
 }
 
-/** Minimal wpdb: only what schema installation touches. */
+/** Minimal wpdb: only what schema installation and an empty migration touch. */
 class wpdb {
 	public string $prefix = 'wp_';
+	public string $posts  = 'wp_posts';
+	public function get_col( string $query ): array {
+		unset( $query );
+		return array();
+	}
 	public function get_charset_collate(): string {
 		return 'DEFAULT CHARACTER SET utf8mb4';
 	}
@@ -91,7 +96,7 @@ class wpdb {
 		return addcslashes( $text, '_%\\' );
 	}
 	public function prepare( string $query, ...$args ): string {
-		return vsprintf( str_replace( '%s', "'%s'", $query ), $args );
+		return vsprintf( str_replace( array( '%s', '%i' ), array( "'%s'", '`%s`' ), $query ), $args );
 	}
 	public function get_var( string $query ) {
 		foreach ( array_keys( $GLOBALS['__tables'] ) as $table ) {
@@ -110,6 +115,7 @@ require_once __DIR__ . '/../src/Transcripts/class-wp-agent-principal-conversatio
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-lock.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-cpt-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-table-conversation-store.php';
+require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-store-migrator.php';
 require_once __DIR__ . '/../src/Transcripts/register-default-conversation-store.php';
 
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
@@ -174,6 +180,7 @@ smoke_assert( false, (bool) preg_match( '/\b(COMMENT|ENGINE)\b/i', (string) ( $G
 smoke_assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION, get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'schema version option stored', $failures, $passes );
 smoke_resolve( 'table' );
 smoke_assert( 1, count( $GLOBALS['__dbdelta'] ), 'schema is not reinstalled once the version matches', $failures, $passes );
+smoke_assert( 'done', get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ), 'with no session posts left, the automatic migration marks itself done', $failures, $passes );
 
 echo "\n[4] A host store at the default priority still wins:\n";
 $host = new class() implements WP_Agent_Conversation_Store {

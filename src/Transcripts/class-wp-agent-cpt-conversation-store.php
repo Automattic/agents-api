@@ -460,34 +460,39 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 	/* ------------------------------ Migration ------------------------------ */
 
 	/**
-	 * IDs of every session post, oldest first.
+	 * IDs of session posts after a given ID, oldest first.
 	 *
+	 * Reads `wp_posts` directly so it works while the post type is not
+	 * registered (the table backend never registers it).
+	 *
+	 * @param int $after_id Only return IDs greater than this.
+	 * @param int $limit    Maximum IDs to return; 0 for all.
 	 * @return array<int,int>
 	 */
-	public function session_post_ids(): array {
-		$query = new \WP_Query(
-			array(
-				'post_type'              => self::POST_TYPE,
-				'post_status'            => 'any',
-				'posts_per_page'         => -1,
-				'orderby'                => 'ID',
-				'order'                  => 'ASC',
-				'fields'                 => 'ids',
-				'no_found_rows'          => true,
-				'update_post_term_cache' => false,
-				'update_post_meta_cache' => false,
-				'suppress_filters'       => true,
+	public function session_post_ids( int $after_id = 0, int $limit = 0 ): array {
+		global $wpdb;
+		if ( ! $wpdb instanceof \wpdb ) {
+			return array();
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-off migration read.
+		$ids = $wpdb->get_col(
+			$wpdb->prepare(
+				'SELECT ID FROM %i WHERE post_type = %s AND ID > %d ORDER BY ID ASC LIMIT %d',
+				$wpdb->posts,
+				self::POST_TYPE,
+				$after_id,
+				$limit > 0 ? $limit : PHP_INT_MAX
 			)
 		);
 
-		$ids = array();
-		foreach ( $query->posts as $post ) {
-			$id = $post instanceof \WP_Post ? $post->ID : self::int_value( $post );
+		$post_ids = array();
+		foreach ( $ids as $id ) {
+			$id = self::int_value( $id );
 			if ( $id > 0 ) {
-				$ids[] = $id;
+				$post_ids[] = $id;
 			}
 		}
-		return $ids;
+		return $post_ids;
 	}
 
 	/**

@@ -381,6 +381,10 @@ $dry      = $migrator->migrate_posts_to_table( true );
 integration_assert( 4 === $dry['found'] && 3 === $dry['copied'] && 1 === $dry['skipped'] && 0 === $dry['deleted'] && 0 === $dry['failed'], 'dry run counts 3 to copy and 1 already copied' );
 integration_assert( 4 === $post_count() && null === $store->get_session( $m_user ), 'dry run writes nothing' );
 
+wp_installing( false ); // The harness boots with WP_INSTALLING; the automatic migration skips installs.
+\AgentsAPI\Core\Database\Chat\agents_api_migrate_conversation_session_posts();
+integration_assert( 4 === $post_count() && false === get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ), 'the automatic migration waits while the table store is not active' );
+
 try {
 	( new WP_Agent_Sessions_CLI_Command() )->migrate( array(), array( 'from' => 'posts', 'to' => 'table' ) );
 	$refused = false;
@@ -409,6 +413,29 @@ integration_assert( 1 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*)
 WP_CLI::$lines = array();
 ( new WP_Agent_Sessions_CLI_Command() )->migrate( array(), array( 'from' => 'posts', 'to' => 'table' ) );
 integration_assert( in_array( 'Found: 0', WP_CLI::$lines, true ) && in_array( 'Copied: 0', WP_CLI::$lines, true ), 're-running the migration is a no-op' );
+
+integration_assert( 'done' === get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ), 'a clean CLI run marks the migration done' );
+
+echo "\n[9] Automatic batched migration once the table store is active:\n";
+delete_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION );
+$auto = array(
+	$cpt->create_session( $migrate_space, 21 ),
+	$cpt->create_session( $migrate_space, 22 ),
+	$cpt->create_session( $migrate_space, 23 ),
+);
+$cpt->update_session( $auto[0], $messages );
+$auto_before = $cpt->get_session( $auto[0] );
+\AgentsAPI\Core\Database\Chat\agents_api_migrate_conversation_session_posts( 2 );
+integration_assert( 1 === $post_count() && is_numeric( get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ) ), 'the first batch moves two posts and records its cursor' );
+\AgentsAPI\Core\Database\Chat\agents_api_migrate_conversation_session_posts( 2 );
+integration_assert( 0 === $post_count() && 'done' === get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ), 'a short batch moves the rest and marks the migration done' );
+$auto_copy = $store->get_session( $auto[0] );
+ksort( $auto_before );
+ksort( $auto_copy );
+integration_assert( $auto_before === $auto_copy && null !== $store->get_session( $auto[2] ), 'automatically migrated sessions are identical' );
+$cpt->create_session( $migrate_space, 24 );
+\AgentsAPI\Core\Database\Chat\agents_api_migrate_conversation_session_posts( 2 );
+integration_assert( 1 === $post_count(), 'once done, the automatic migration does no work' );
 
 try {
 	( new WP_Agent_Sessions_CLI_Command() )->migrate( array(), array( 'from' => 'table', 'to' => 'posts' ) );

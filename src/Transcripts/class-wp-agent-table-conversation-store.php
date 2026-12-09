@@ -38,6 +38,11 @@ final class WP_Agent_Table_Conversation_Store implements WP_Agent_Principal_Conv
 
 	public const SCHEMA_VERSION_OPTION = 'agents_api_sessions_schema_version';
 
+	/** Posts-to-table migration state: the last migrated post ID, or 'done'. */
+	public const MIGRATION_OPTION = 'agents_api_sessions_migration';
+
+	public const MIGRATION_BATCH_SIZE = 20;
+
 	public const OWNER_TYPE_USER = 'user';
 
 	/** @var array<string,true> Tables whose schema was verified during this request. */
