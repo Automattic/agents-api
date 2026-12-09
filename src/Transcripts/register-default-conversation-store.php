@@ -136,3 +136,34 @@ if ( function_exists( 'add_filter' ) ) {
 if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( '\WP_CLI' ) ) {
 	\WP_CLI::add_command( 'agents sessions', WP_Agent_Sessions_CLI_Command::class );
 }
+
+/**
+ * Keep session transcripts out of Jetpack Sync.
+ *
+ * Sessions are per-owner data, not site content: `post_content` is the full
+ * transcript (prompts, tool calls and tool output) and `post_title` is usually
+ * the opening prompt. The post type is non-public, but Jetpack Sync copies
+ * every post type it doesn't skip to WordPress.com, so on a Jetpack-connected
+ * site each transcript would be replicated off-site and surface in places such
+ * as Jetpack Stats' post labels.
+ *
+ * Returning true makes Sync send only a checksum stub (ID, modified dates and
+ * the `jetpack_sync_blocked` status) instead of the post. A no-op on sites
+ * without Jetpack, because nothing applies the filter there.
+ *
+ * @param bool  $prevent Whether another callback already blocked the post.
+ * @param mixed $post    Post being synced.
+ * @return bool
+ */
+function agents_api_prevent_session_jetpack_sync( $prevent, $post ): bool {
+	if ( $prevent ) {
+		return true;
+	}
+	return is_object( $post )
+		&& isset( $post->post_type )
+		&& WP_Agent_Cpt_Conversation_Store::POST_TYPE === $post->post_type;
+}
+
+if ( function_exists( 'add_filter' ) ) {
+	add_filter( 'jetpack_sync_prevent_sending_post_data', __NAMESPACE__ . '\\agents_api_prevent_session_jetpack_sync', 10, 2 );
+}
