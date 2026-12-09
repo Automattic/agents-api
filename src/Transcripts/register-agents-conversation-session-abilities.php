@@ -301,7 +301,7 @@ function agents_conversation_sessions_context( array $input ) {
 	$store_context = array( 'principal' => $principal ) + $input;
 	$store         = WP_Agent_Conversation_Sessions::get_store( $store_context );
 	if ( ! $store instanceof WP_Agent_Conversation_Store ) {
-		return new \WP_Error( 'agents_conversation_session_no_store', "No conversation store is registered. Enable the built-in WordPress-native store with add_filter( 'agents_api_enable_default_conversation_store', '__return_true' ), or register your own with the wp_agent_conversation_store filter." );
+		return new \WP_Error( 'agents_conversation_session_no_store', "No conversation store is registered. Enable the built-in WordPress-native store with add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' ), or register your own with the wp_agent_conversation_store filter." );
 	}
 
 	if ( ! $store instanceof WP_Agent_Principal_Conversation_Store && WP_Agent_Execution_Principal::OWNER_TYPE_USER !== $owner['type'] ) {

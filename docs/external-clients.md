@@ -171,7 +171,7 @@ streaming handlers are consumer territory (the same boundary as `agents/chat`).
 
 ```php
 // 1. Durable sessions: opt into the default WordPress-native conversation store.
-add_filter( 'agents_api_enable_default_conversation_store', '__return_true' );
+add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' );
 
 // 2. A runtime: register a chat handler (sync) and/or a stream handler (tokens).
 //    Pass an agent slug as the 3rd arg to scope the handler to one agent so

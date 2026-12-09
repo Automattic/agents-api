@@ -18,3 +18,4 @@ parameters:
 		- stubs/class-wp-ai-client-prompt-builder.php
 		- stubs/wp-ai-client-dtos.php
 		- stubs/wp-ai-client-provider-registry.php
+		- stubs/wp-cli.php

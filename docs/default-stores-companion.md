@@ -15,7 +15,7 @@ dormant behind an opt-in filter** rather than as a separate package.
 Rationale:
 
 - **One package to consume.** A consumer enables the store with a single filter —
-  `add_filter( 'agents_api_enable_default_conversation_store', '__return_true' )` —
+  `add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' )` —
   instead of installing and version-tracking a second tiny plugin.
 - **No CPT shipped to every site.** The store registers nothing unless opted in. A
   vanilla install still has no `agents_api_session` post type and still returns the
@@ -45,6 +45,35 @@ never treat it as an empty history and overwrite it.
 
 Retention/cleanup is intentionally not shipped: it stays a consumer responsibility so
 the substrate does not become a product runtime.
+
+### Table backend (#614)
+
+The filter selects one of two built-in backends by name. Any other value, including
+`true`, registers no store.
+
+| Value | Store | Storage |
+|---|---|---|
+| `'posts'` | `WP_Agent_Cpt_Conversation_Store` | `agents_api_session` posts + post meta |
+| `'table'` | `WP_Agent_Table_Conversation_Store` | one per-site `{$wpdb->prefix}agents_api_sessions` table |
+
+The table backend keeps agent transcripts out of `wp_posts`. Content restores, sync
+and stats tooling that read posts then leave sessions alone, and transcripts are plain
+JSON columns with no KSES pass. It honors the same contracts, return shapes,
+undecodable-row result and fallback priority as the post-type store. Its schema is
+installed through `dbDelta` only when `'table'` is selected, and is tracked by the
+`agents_api_sessions_schema_version` option. The lock is one conditional `UPDATE`.
+
+Selecting `'table'` also moves sessions saved by the `'posts'` backend, the way plugin
+schema upgrades converge on the first load after a deploy. On `init`, while the table
+store is the active conversation store, each request moves one batch of session posts
+(20). Each session is copied verbatim, read back, compared, and only then is its post
+deleted. The `agents_api_sessions_migration` option holds the last processed post ID
+and becomes `'done'` once nothing is left, so afterwards each request pays one
+autoloaded option read. A post that fails to migrate is left in place and skipped.
+
+`wp agents sessions migrate --from=posts --to=table [--dry-run]` runs the same move
+in one pass, including posts the batches skipped, and refuses unless the table store
+is active. There is no fallback reader.
 
 ### Superseded direction
 

@@ -457,6 +457,71 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 		return true;
 	}
 
+	/* ------------------------------ Migration ------------------------------ */
+
+	/**
+	 * IDs of session posts after a given ID, oldest first.
+	 *
+	 * Reads `wp_posts` directly so it works while the post type is not
+	 * registered (the table backend never registers it).
+	 *
+	 * @param int $after_id Only return IDs greater than this.
+	 * @param int $limit    Maximum IDs to return; 0 for all.
+	 * @return array<int,int>
+	 */
+	public function session_post_ids( int $after_id = 0, int $limit = 0 ): array {
+		global $wpdb;
+		if ( ! $wpdb instanceof \wpdb ) {
+			return array();
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-off migration read.
+		$ids = $wpdb->get_col(
+			$wpdb->prepare(
+				'SELECT ID FROM %i WHERE post_type = %s AND ID > %d ORDER BY ID ASC LIMIT %d',
+				$wpdb->posts,
+				self::POST_TYPE,
+				$after_id,
+				$limit > 0 ? $limit : PHP_INT_MAX
+			)
+		);
+
+		$post_ids = array();
+		foreach ( $ids as $id ) {
+			$id = self::int_value( $id );
+			if ( $id > 0 ) {
+				$post_ids[] = $id;
+			}
+		}
+		return $post_ids;
+	}
+
+	/**
+	 * Export one session post for migration to another backend.
+	 *
+	 * Returns the contract-shaped session plus the raw stored transcript (so an
+	 * undecodable transcript is copied as-is) and the pending-dedup token id.
+	 *
+	 * @param int $post_id Session post ID.
+	 * @return array{session:array<string,mixed>,raw_messages:string,token_id:int|null}|null Null when the post is not a session post or has no session id.
+	 */
+	public function export_session_post( int $post_id ): ?array {
+		$post = get_post( $post_id );
+		if ( ! $post instanceof \WP_Post || self::POST_TYPE !== $post->post_type ) {
+			return null;
+		}
+		if ( '' === $this->meta_string( $post->ID, self::META_SESSION_ID ) ) {
+			return null;
+		}
+
+		$token_id = get_post_meta( $post->ID, self::META_TOKEN_ID, true );
+
+		return array(
+			'session'      => $this->session_array( $post ),
+			'raw_messages' => (string) $post->post_content,
+			'token_id'     => is_numeric( $token_id ) ? (int) $token_id : null,
+		);
+	}
+
 	/* ----------------------------- Internals ------------------------------ */
 
 	/**

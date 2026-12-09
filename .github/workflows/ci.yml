@@ -122,3 +122,12 @@ jobs:
           AGENTS_API_DB_USER: agents_api
           AGENTS_API_DB_PASSWORD: agents_api
         run: php tests/run-control-option-store-integration.php
+
+      - name: Run table conversation store integration tests
+        env:
+          AGENTS_API_WP_ROOT: /tmp/wordpress
+          AGENTS_API_DB_HOST: 127.0.0.1:3306
+          AGENTS_API_DB_NAME: agents_api_test
+          AGENTS_API_DB_USER: agents_api
+          AGENTS_API_DB_PASSWORD: agents_api
+        run: php tests/table-conversation-store-integration.php
