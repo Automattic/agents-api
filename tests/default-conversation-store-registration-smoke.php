@@ -153,10 +153,11 @@ smoke_assert( false, $resolved['post_type'], 'false registers no post type', $fa
 remove_all_filters( 'agents_api_enable_default_conversation_store' );
 smoke_assert( null, apply_filters( 'wp_agent_conversation_store', null ), 'an unfiltered install registers no store', $failures, $passes );
 smoke_assert( null, smoke_resolve( 'bogus' )['store'], 'an unknown backend registers no store', $failures, $passes );
-smoke_assert( null, smoke_resolve( 1 )['store'], 'a truthy non-true value registers no store', $failures, $passes );
+smoke_assert( null, smoke_resolve( true )['store'], 'true registers no store', $failures, $passes );
+smoke_assert( null, smoke_resolve( 1 )['store'], 'other truthy values register no store', $failures, $passes );
 
-echo "\n[2] true and 'posts' select the CPT store:\n";
-foreach ( array( 'true' => true, "'posts'" => 'posts' ) as $label => $selection ) {
+echo "\n[2] 'posts' selects the CPT store:\n";
+foreach ( array( "'posts'" => 'posts' ) as $label => $selection ) {
 	$resolved = smoke_resolve( $selection );
 	smoke_assert( WP_Agent_Cpt_Conversation_Store::class, is_object( $resolved['store'] ) ? get_class( $resolved['store'] ) : null, "{$label} resolves the CPT store", $failures, $passes );
 	smoke_assert( true, $resolved['post_type'], "{$label} registers the post type", $failures, $passes );
@@ -199,7 +200,7 @@ $host = new class() implements WP_Agent_Conversation_Store {
 	}
 };
 add_filter( 'wp_agent_conversation_store', static fn( $store ) => $host );
-foreach ( array( 'true' => true, "'posts'" => 'posts', "'table'" => 'table' ) as $label => $selection ) {
+foreach ( array( "'posts'" => 'posts', "'table'" => 'table' ) as $label => $selection ) {
 	smoke_assert( $host, smoke_resolve( $selection )['store'], "host store wins over {$label}", $failures, $passes );
 }
 $GLOBALS['__hooks']['wp_agent_conversation_store'] = array( 5 => $GLOBALS['__hooks']['wp_agent_conversation_store'][5] );

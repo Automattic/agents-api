@@ -7,8 +7,6 @@
  *
  *     // wp_posts + wp_postmeta (the `agents_api_session` post type).
  *     add_filter( 'agents_api_enable_default_conversation_store', fn() => 'posts' );
- *     // `true` is the same as 'posts'.
- *     add_filter( 'agents_api_enable_default_conversation_store', '__return_true' );
  *
  *     // One per-site `{$wpdb->prefix}agents_api_sessions` table.
  *     add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' );
@@ -17,7 +15,7 @@
  * `wp_agent_conversation_store` (priority 5), so a host store registered at the
  * default priority always wins. The post type is registered only for 'posts';
  * the table schema is installed only for 'table'. When not enabled (the
- * default), nothing is registered and a vanilla install is unchanged.
+ * default) or any other value, nothing is registered and a vanilla install is unchanged.
  *
  * The `wp agents sessions migrate` WP-CLI command is always available so a site
  * can move existing posts into the table after switching backends.
@@ -38,8 +36,8 @@ function agents_api_default_conversation_store_backend(): string {
 	if ( ! function_exists( 'apply_filters' ) ) {
 		return '';
 	}
-	$selected = apply_filters( 'agents_api_enable_default_conversation_store', false );
-	if ( true === $selected || 'posts' === $selected ) {
+	$selected = apply_filters( 'agents_api_enable_default_conversation_store', '' );
+	if ( 'posts' === $selected ) {
 		return 'posts';
 	}
 	if ( 'table' === $selected ) {

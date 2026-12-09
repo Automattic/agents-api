@@ -101,6 +101,9 @@ class WP_CLI {
 	}
 }
 
+// The real backend selection: the CLI migrates only into the active store.
+require_once __DIR__ . '/../src/Transcripts/register-default-conversation-store.php';
+
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Lock;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store_Migrator;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Cpt_Conversation_Store;
@@ -378,6 +381,15 @@ $dry      = $migrator->migrate_posts_to_table( true );
 integration_assert( 4 === $dry['found'] && 3 === $dry['copied'] && 1 === $dry['skipped'] && 0 === $dry['deleted'] && 0 === $dry['failed'], 'dry run counts 3 to copy and 1 already copied' );
 integration_assert( 4 === $post_count() && null === $store->get_session( $m_user ), 'dry run writes nothing' );
 
+try {
+	( new WP_Agent_Sessions_CLI_Command() )->migrate( array(), array( 'from' => 'posts', 'to' => 'table' ) );
+	$refused = false;
+} catch ( RuntimeException $error ) {
+	$refused = str_contains( $error->getMessage(), 'not this site\'s active conversation store' );
+}
+integration_assert( $refused && 4 === $post_count(), 'the CLI refuses to migrate while the table store is not active' );
+
+add_filter( 'agents_api_enable_default_conversation_store', static fn() => 'table' );
 WP_CLI::$lines = array();
 ( new WP_Agent_Sessions_CLI_Command() )->migrate( array(), array( 'from' => 'posts', 'to' => 'table' ) );
 integration_assert( in_array( 'Found: 4', WP_CLI::$lines, true ) && in_array( 'Copied: 3', WP_CLI::$lines, true ) && in_array( 'Skipped (already copied): 1', WP_CLI::$lines, true ) && in_array( 'Deleted posts: 4', WP_CLI::$lines, true ) && in_array( 'Failed: 0', WP_CLI::$lines, true ), 'wp agents sessions migrate prints counts' );

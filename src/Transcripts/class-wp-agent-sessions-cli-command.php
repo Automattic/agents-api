@@ -19,8 +19,8 @@ final class WP_Agent_Sessions_CLI_Command {
 	 *
 	 * Copies every `agents_api_session` post into the sessions table, verifies
 	 * each copy by reading it back, then deletes the post. Safe to re-run:
-	 * sessions already copied are skipped. Works whichever backend is currently
-	 * selected.
+	 * sessions already copied are skipped. Runs only when the table store is
+	 * the site's active conversation store, so the copied sessions stay readable.
 	 *
 	 * ## OPTIONS
 	 *
@@ -59,7 +59,12 @@ final class WP_Agent_Sessions_CLI_Command {
 			\WP_CLI::error( 'Only --from=posts --to=table is supported.' );
 		}
 
-		// Read the old rows even when the current backend is not 'posts'.
+		$active = apply_filters( 'wp_agent_conversation_store', null, array() );
+		if ( ! $active instanceof WP_Agent_Table_Conversation_Store ) {
+			\WP_CLI::error( "The table store is not this site's active conversation store; select it with the agents_api_enable_default_conversation_store filter ('table') before migrating." );
+		}
+
+		// Read the old rows: the post type is not registered under the table backend.
 		if ( ! post_type_exists( WP_Agent_Cpt_Conversation_Store::POST_TYPE ) ) {
 			WP_Agent_Cpt_Conversation_Store::register_post_type();
 		}

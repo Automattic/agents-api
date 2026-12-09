@@ -15,7 +15,7 @@ dormant behind an opt-in filter** rather than as a separate package.
 Rationale:
 
 - **One package to consume.** A consumer enables the store with a single filter —
-  `add_filter( 'agents_api_enable_default_conversation_store', '__return_true' )` —
+  `add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' )` —
   instead of installing and version-tracking a second tiny plugin.
 - **No CPT shipped to every site.** The store registers nothing unless opted in. A
   vanilla install still has no `agents_api_session` post type and still returns the
@@ -45,6 +45,34 @@ never treat it as an empty history and overwrite it.
 
 Retention/cleanup is intentionally not shipped: it stays a consumer responsibility so
 the substrate does not become a product runtime.
+
+### Table backend (#614)
+
+The filter selects one of two built-in backends by name. Any other value, including
+`true`, registers no store.
+
+| Value | Store | Storage |
+|---|---|---|
+| `'posts'` | `WP_Agent_Cpt_Conversation_Store` | `agents_api_session` posts + post meta |
+| `'table'` | `WP_Agent_Table_Conversation_Store` | one per-site `{$wpdb->prefix}agents_api_sessions` table |
+
+The table backend keeps agent transcripts out of `wp_posts`. Content restores, sync
+and stats tooling that read posts then leave sessions alone, and transcripts are plain
+JSON columns with no KSES pass. It honors the same contracts, return shapes,
+undecodable-row result and fallback priority as the post-type store. Its schema is
+installed through `dbDelta` only when `'table'` is selected, and is tracked by the
+`agents_api_sessions_schema_version` option. The lock is one conditional `UPDATE`.
+
+To move a site's sessions from posts to the table, select `'table'`, then run:
+
+```
+wp agents sessions migrate --from=posts --to=table [--dry-run]
+```
+
+The command copies each session verbatim, reads it back, compares it, then deletes
+the post. A re-run skips sessions already copied. It refuses to run unless the table
+store is the active conversation store, so migrated sessions always stay readable.
+There is no fallback reader.
 
 ### Superseded direction
 
