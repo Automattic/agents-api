@@ -414,8 +414,8 @@ KEY owner_scope_created (owner_scope,created_gmt)
 		if ( '' === $session_id ) {
 			return false;
 		}
-		$workspace = WP_Agent_Workspace_Scope::from_parts( self::string_value( $session['workspace_type'] ?? '' ), self::string_value( $session['workspace_id'] ?? '' ) );
-		$owner     = $this->normalize_owner(
+		$workspace     = WP_Agent_Workspace_Scope::from_parts( self::string_value( $session['workspace_type'] ?? '' ), self::string_value( $session['workspace_id'] ?? '' ) );
+		$owner         = $this->normalize_owner(
 			array(
 				'type' => $session['owner_type'] ?? '',
 				'key'  => $session['owner_key'] ?? '',

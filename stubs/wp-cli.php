@@ -12,6 +12,7 @@ class WP_CLI {
 	 * @param string          $name     Command name.
 	 * @param callable|string $callable Command implementation.
 	 * @param array<string,mixed> $args Registration arguments.
+	 * @phpstan-impure
 	 */
 	public static function add_command( string $name, $callable, array $args = array() ): bool {
 		return true;

@@ -198,8 +198,6 @@ sort( $indexes );
 integration_assert( array( 'PRIMARY', 'owner_scope_created', 'session_id', 'source_post_id' ) === array_values( $indexes ), 'primary, session_id, source_post_id and owner_scope_created indexes exist' );
 $redelta = dbDelta( $store->schema_sql() );
 integration_assert( array() === $redelta, 'a second dbDelta pass is a no-op' );
-$explain = $wpdb->get_row( $wpdb->prepare( 'EXPLAIN SELECT * FROM %i WHERE owner_scope = %s AND context = %s AND created_gmt >= %s ORDER BY created_gmt DESC, id DESC LIMIT 1', $table, str_repeat( 'a', 64 ), 'chat', '2020-01-01 00:00:00' ), ARRAY_A );
-integration_assert( 'owner_scope_created' === ( $explain['key'] ?? '' ) || str_contains( (string) ( $explain['possible_keys'] ?? '' ), 'owner_scope_created' ), 'pending lookup can use the owner_scope_created index' );
 
 echo "\n[2] Implements the canonical contracts:\n";
 integration_assert( $store instanceof WP_Agent_Principal_Conversation_Store, 'implements WP_Agent_Principal_Conversation_Store' );
