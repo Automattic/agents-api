@@ -39,7 +39,7 @@ defined( 'ABSPATH' ) || exit;
  * an atomic `add_post_meta($unique=true)` fast path plus a compare-and-swap
  * `$wpdb->update()` slow path for expired-lock reclamation.
  */
-final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conversation_Store, WP_Agent_Conversation_Lock {
+final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversation_Store, WP_Agent_Conversation_Lock {
 
 	public const POST_TYPE = 'agents_api_session';
 
@@ -192,8 +192,30 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Principal_Conver
 	/* ---------------- Principal conversation store contract --------------- */
 
 	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context );
+	}
+
+	/** @inheritdoc */
+	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array() ): string {
+		// Post metadata has no unique index. Serialize creation for the same id
+		// (including case variants, which WordPress may compare as equal).
+		$lock = 'agents_api_named_session_' . hash( 'sha256', strtolower( $session_id ) );
+		if ( ! \AgentsAPI\AI\Routines\WP_Agent_Routine_Option_Lock::acquire( $lock, 60 ) ) {
+			return '';
+		}
+		try {
+			return null === $this->find_post_by_session_id( $session_id ) ? $this->insert_session( $session_id, $workspace, $owner, $agent_slug, $metadata, 'chat' ) : '';
+		} finally {
+			\AgentsAPI\AI\Routines\WP_Agent_Routine_Option_Lock::release( $lock );
+		}
+	}
+
+	/**
+	 * @param array{type:string,key:string} $owner Conversation owner.
+	 * @param array<mixed> $metadata Session metadata.
+	 */
+	private function insert_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug, array $metadata, string $context ): string {
 		$owner      = $this->normalize_owner( $owner );
-		$session_id = self::uuid4();
 		$empty_json = self::encode_messages( array() ) ?? '[]';
 
 		$post_id = wp_insert_post(

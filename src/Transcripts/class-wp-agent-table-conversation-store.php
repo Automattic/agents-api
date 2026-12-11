@@ -30,7 +30,7 @@ defined( 'ABSPATH' ) || exit;
  * those queries use stays short regardless of identifier lengths. The lock is
  * a single conditional UPDATE on the session row.
  */
-final class WP_Agent_Table_Conversation_Store implements WP_Agent_Principal_Conversation_Store, WP_Agent_Conversation_Lock {
+final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversation_Store, WP_Agent_Conversation_Lock {
 
 	public const TABLE_SUFFIX = 'agents_api_sessions';
 
@@ -244,8 +244,20 @@ KEY owner_scope_created (owner_scope,created_gmt)
 	/* ---------------- Principal conversation store contract --------------- */
 
 	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context );
+	}
+
+	/** @inheritdoc */
+	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array() ): string {
+		return $this->insert_session( $session_id, $workspace, $owner, $agent_slug, $metadata, 'chat' );
+	}
+
+	/**
+	 * @param array{type:string,key:string} $owner Conversation owner.
+	 * @param array<mixed> $metadata Session metadata.
+	 */
+	private function insert_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug, array $metadata, string $context ): string {
 		$owner         = $this->normalize_owner( $owner );
-		$session_id    = self::uuid4();
 		$metadata_json = wp_json_encode( $metadata );
 		if ( ! is_string( $metadata_json ) ) {
 			return '';

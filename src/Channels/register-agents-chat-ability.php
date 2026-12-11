@@ -241,6 +241,9 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	$session_id = agents_chat_optional_string( $input['session_id'] ?? null );
 	$agent      = agents_chat_optional_string( $input['agent'] ?? null ) ?? '';
 	$metadata   = array( 'agent' => $agent );
+	if ( ! empty( $input['_a2a_turn'] ) ) {
+		$metadata['a2a_turn'] = true;
+	}
 	if ( $run_context['principal'] instanceof WP_Agent_Execution_Principal ) {
 		$metadata['principal'] = $run_context['principal']->to_safe_metadata();
 	}
@@ -297,6 +300,9 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	$result['run_id'] = $run_id;
 
 	$resolved_session_id = agents_chat_optional_string( $result['session_id'] ?? null ) ?? $session_id;
+	if ( ! empty( $input['_a2a_turn'] ) && null !== $session_id ) {
+		$result['session_id'] = $session_id;
+	}
 	if ( null !== $resolved_session_id ) {
 		if ( null === $session_id ) {
 			$started = WP_Agent_Chat_Run_Control::start_run( $run_id, $resolved_session_id, $metadata + array( '_claim_token' => $run_claim_token ), $run_context['workspace'], $run_context['owner'], $run_context['conversation_store'] );
@@ -309,7 +315,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	}
 
 	$status = WP_Agent_Run_Outcome::run_control_status( $result );
-	if ( in_array( $status, array( WP_Agent_Chat_Run_Control::STATUS_RUNNING, WP_Agent_Chat_Run_Control::STATUS_QUEUED ), true ) ) {
+	if ( in_array( $status, array( WP_Agent_Chat_Run_Control::STATUS_RUNNING, WP_Agent_Chat_Run_Control::STATUS_QUEUED ), true ) && ( empty( $input['_a2a_turn'] ) || WP_Agent_Run_Outcome::STATUS_PENDING === WP_Agent_Run_Outcome::normalize( $result['run_outcome'] ?? null, $result )['status'] ) ) {
 		// Accepted, pending: the handler handed the turn to an external runtime
 		// that still holds the run claim. Leave the stored run open so the
 		// runtime can append transcript/events and finalize status through the
@@ -317,7 +323,14 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		return $result;
 	}
 
-	$finished = WP_Agent_Chat_Run_Control::finish_run( $run_id, $status, $run_context['workspace'] );
+	$finish_metadata = array();
+	if ( ! empty( $input['_a2a_turn'] ) ) {
+		$finish_metadata['a2a_output_reply'] = is_string( $result['reply'] ?? null ) ? $result['reply'] : '';
+		if ( WP_Agent_Chat_Run_Control::STATUS_RUNNING === $status ) {
+			$status = WP_Agent_Chat_Run_Control::STATUS_RUNTIME_TOOL_PENDING;
+		}
+	}
+	$finished = WP_Agent_Chat_Run_Control::finish_run( $run_id, $status, $run_context['workspace'], $finish_metadata );
 	if ( is_wp_error( $finished ) ) {
 		do_action( 'agents_chat_dispatch_failed', $finished->get_error_code(), $input );
 		return $finished;
@@ -550,6 +563,7 @@ function agents_chat_input_schema(): array {
 					'strict' => array( 'type' => 'boolean' ),
 				),
 			),
+			'_a2a_turn'             => array( 'type' => 'boolean' ),
 			'principal'             => agents_chat_principal_schema(),
 			'session_owner'         => agents_chat_session_owner_schema(),
 			'attachments'           => array(
@@ -978,10 +992,17 @@ function register_default_chat_handler(): void {
 	) as $hook => $method ) {
 		add_filter(
 			$hook,
-			static function ( $existing ) use ( $method ) {
+			static function ( $existing, array $input ) use ( $method ) {
+				if ( 'execute_stream' === $method && null === $existing ) {
+					$sync = apply_filters( 'wp_agent_chat_handler', null, $input );
+					if ( array( WP_Agent_Default_Chat_Handler::class, 'execute' ) !== $sync ) {
+						return null;
+					}
+				}
 				return $existing ?? array( WP_Agent_Default_Chat_Handler::class, $method );
 			},
-			DEFAULT_CHAT_HANDLER_PRIORITY
+			DEFAULT_CHAT_HANDLER_PRIORITY,
+			2
 		);
 	}
 }

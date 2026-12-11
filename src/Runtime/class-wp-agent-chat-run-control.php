@@ -101,7 +101,7 @@ class WP_Agent_Chat_Run_Control {
 				$request_context = WP_Agent_Run_Control::string_keyed_array( $input );
 				unset( $request_context['principal'] );
 				$request_context['request_context'] = WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST;
-				$principal                         = WP_Agent_Execution_Principal::resolve( $request_context );
+				$principal                          = WP_Agent_Execution_Principal::resolve( $request_context );
 			}
 		} catch ( \Throwable $error ) {
 			return new \WP_Error( 'agents_chat_run_invalid_principal', $error->getMessage() );
@@ -279,17 +279,23 @@ class WP_Agent_Chat_Run_Control {
 								$existing['updated_at'] = self::now();
 								unset( $existing['_session_pending'] );
 								$state['runs'][ $run_id ] = $existing;
-								return array( 'state' => $state, 'result' => self::normalize_run( $existing ) );
+								return array(
+									'state'  => $state,
+									'result' => self::normalize_run( $existing ),
+								);
 							}
-							if ( $session_id !== self::string_value( $existing['session_id'] ?? '' ) ) {
+							if ( self::string_value( $existing['session_id'] ?? '' ) !== $session_id ) {
 								return array(
 									'state'  => $state,
 									'result' => new \WP_Error( 'agents_chat_run_owner_forbidden', 'The run_id is already bound to another session or owner.' ),
 								);
 							}
-							return array( 'state' => $state, 'result' => self::normalize_run( $existing ) );
+							return array(
+								'state'  => $state,
+								'result' => self::normalize_run( $existing ),
+							);
 						}
-						if ( $session_id !== self::string_value( $existing['session_id'] ?? '' ) ) {
+						if ( self::string_value( $existing['session_id'] ?? '' ) !== $session_id ) {
 							return array(
 								'state'  => $state,
 								'result' => new \WP_Error( 'agents_chat_run_owner_forbidden', 'The run_id is already bound to another session or owner.' ),
@@ -301,8 +307,8 @@ class WP_Agent_Chat_Run_Control {
 						);
 					}
 
-					$now = self::now();
-					$run = array(
+					$now                      = self::now();
+					$run                      = array(
 						'run_id'       => $run_id,
 						'session_id'   => $session_id,
 						'status'       => self::STATUS_RUNNING,
@@ -313,7 +319,7 @@ class WP_Agent_Chat_Run_Control {
 						'_claim_token' => $claim_token,
 					);
 					$state['runs'][ $run_id ] = $run;
-					$state = self::record_event( $state, $run_id, 'run_started', array( 'status' => self::STATUS_RUNNING ) );
+					$state                    = self::record_event( $state, $run_id, 'run_started', array( 'status' => self::STATUS_RUNNING ) );
 					return array(
 						'state'  => $state,
 						'result' => self::normalize_run( $run ),
@@ -354,10 +360,13 @@ class WP_Agent_Chat_Run_Control {
 			$result = self::mutate_state(
 				static function ( array $state ) use ( $run_id, $claim_token, $fingerprint, $metadata ): array {
 					if ( isset( $state['runs'][ $run_id ] ) ) {
-						return array( 'state' => $state, 'result' => new \WP_Error( 'agents_chat_run_already_started', 'The run_id has already been claimed for execution.' ) );
+						return array(
+							'state'  => $state,
+							'result' => new \WP_Error( 'agents_chat_run_already_started', 'The run_id has already been claimed for execution.' ),
+						);
 					}
-					$now = self::now();
-					$run = array(
+					$now                      = self::now();
+					$run                      = array(
 						'run_id'           => $run_id,
 						'session_id'       => 'pending:' . $run_id,
 						'status'           => self::STATUS_RUNNING,
@@ -369,8 +378,11 @@ class WP_Agent_Chat_Run_Control {
 						'_session_pending' => true,
 					);
 					$state['runs'][ $run_id ] = $run;
-					$state = self::record_event( $state, $run_id, 'run_started', array( 'status' => self::STATUS_RUNNING ) );
-					return array( 'state' => $state, 'result' => self::normalize_run( $run ) );
+					$state                    = self::record_event( $state, $run_id, 'run_started', array( 'status' => self::STATUS_RUNNING ) );
+					return array(
+						'state'  => $state,
+						'result' => self::normalize_run( $run ),
+					);
 				},
 				$workspace,
 				'' === $fingerprint
@@ -389,36 +401,49 @@ class WP_Agent_Chat_Run_Control {
 	 *
 	 * @param string $run_id Run ID.
 	 * @param string $status Terminal status.
+	 * @param array<string,mixed> $metadata Server-side result metadata.
 	 * @return array<string,mixed>|null|\WP_Error Normalized run, null when absent, or a storage error.
 	 */
-	public static function finish_run( string $run_id, string $status = self::STATUS_COMPLETED, ?WP_Agent_Workspace_Scope $workspace = null ) {
+	public static function finish_run( string $run_id, string $status = self::STATUS_COMPLETED, ?WP_Agent_Workspace_Scope $workspace = null, array $metadata = array() ) {
 		$allow_legacy = null === $workspace && ( ! class_exists( '\wpdb' ) || self::run_is_unowned( $run_id, $workspace ) );
 		try {
 			$result = self::mutate_state(
-			static function ( array $state ) use ( $run_id, $status ): array {
+			static function ( array $state ) use ( $run_id, $status, $metadata ): array {
 				$run = $state['runs'][ $run_id ] ?? null;
 				if ( ! is_array( $run ) ) {
-					return array( 'state' => $state, 'result' => null );
+					return array(
+						'state'  => $state,
+						'result' => null,
+					);
 				}
 				$run = self::normalize_cancellation_state( $run );
+				if ( array() !== $metadata ) {
+					$run['metadata'] = $metadata + ( is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array() );
+				}
 				$state['runs'][ $run_id ] = $run;
 				if ( self::is_terminal_status( $run['status'] ?? null ) ) {
-					return array( 'state' => $state, 'result' => self::normalize_run( $run ) );
+					return array(
+						'state'  => $state,
+						'result' => self::normalize_run( $run ),
+					);
 				}
 
 				// A committed cancellation request wins over a success claim, but a
 				// caller that already terminalized the run as cancelled or interrupted
 				// keeps its own, more specific cancellation representation.
-				$requested = self::normalize_status( $status );
-				$honors_cancellation = in_array( $requested, array( self::STATUS_CANCELLED, self::STATUS_INTERRUPTED ), true );
-				$run['status']     = self::is_cancellation_requested( $run ) && ! $honors_cancellation
+				$requested                = self::normalize_status( $status );
+				$honors_cancellation      = in_array( $requested, array( self::STATUS_CANCELLED, self::STATUS_INTERRUPTED ), true );
+				$run['status']            = self::is_cancellation_requested( $run ) && ! $honors_cancellation
 					? self::STATUS_CANCELLED
 					: $requested;
-				$run['updated_at'] = self::now();
-				$run               = self::normalize_cancellation_state( $run );
+				$run['updated_at']        = self::now();
+				$run                      = self::normalize_cancellation_state( $run );
 				$state['runs'][ $run_id ] = $run;
-				$state = self::record_event( $state, $run_id, 'run_finished', array( 'status' => $run['status'] ) );
-				return array( 'state' => $state, 'result' => self::normalize_run( $run ) );
+				$state                    = self::record_event( $state, $run_id, 'run_finished', array( 'status' => $run['status'] ) );
+				return array(
+					'state'  => $state,
+					'result' => self::normalize_run( $run ),
+				);
 			},
 				$workspace,
 				$allow_legacy
@@ -462,20 +487,29 @@ class WP_Agent_Chat_Run_Control {
 			static function ( array $state ) use ( $run_id, $owner ): array {
 				$run = $state['runs'][ $run_id ] ?? null;
 				if ( ! is_array( $run ) || ! self::owner_matches( $run['_owner'] ?? '', $owner ) ) {
-					return array( 'state' => $state, 'result' => null );
+					return array(
+						'state'  => $state,
+						'result' => null,
+					);
 				}
 				$run = self::normalize_cancellation_state( $run );
 				if ( self::is_terminal_status( $run['status'] ?? null ) ) {
 					$state['runs'][ $run_id ] = $run;
-					return array( 'state' => $state, 'result' => self::normalize_run( $run ) );
+					return array(
+						'state'  => $state,
+						'result' => self::normalize_run( $run ),
+					);
 				}
 
-				$run['status']     = self::STATUS_CANCELLING;
-				$run['cancelled']  = true;
-				$run['updated_at'] = self::now();
+				$run['status']            = self::STATUS_CANCELLING;
+				$run['cancelled']         = true;
+				$run['updated_at']        = self::now();
 				$state['runs'][ $run_id ] = $run;
-				$state = self::record_event( $state, $run_id, 'cancel_requested', array( 'status' => $run['status'] ) );
-				return array( 'state' => $state, 'result' => self::normalize_run( $run ) );
+				$state                    = self::record_event( $state, $run_id, 'cancel_requested', array( 'status' => $run['status'] ) );
+				return array(
+					'state'  => $state,
+					'result' => self::normalize_run( $run ),
+				);
 			},
 				$workspace,
 				null === $workspace && '' === self::owner_fingerprint( $owner )
@@ -543,7 +577,10 @@ class WP_Agent_Chat_Run_Control {
 			static function ( array $state ) use ( $input, $session_id, $canonical_owner, $payload, $item_bytes ): array {
 				$target = self::queue_target_from_state( $input, $state, $canonical_owner );
 				if ( $target instanceof \WP_Error ) {
-					return array( 'state' => $state, 'result' => $target );
+					return array(
+						'state'  => $state,
+						'result' => $target,
+					);
 				}
 				if ( self::is_terminal_status( $state['runs'][ $target['run_id'] ]['status'] ?? null ) ) {
 					return array(
@@ -711,6 +748,12 @@ class WP_Agent_Chat_Run_Control {
 			return $appended;
 		}
 
+		if ( is_array( $target['run']['metadata'] ?? null ) && ! empty( $target['run']['metadata']['a2a_turn'] ) ) {
+			foreach ( $appended as &$message ) {
+				$message['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array() );
+			}
+			unset( $message );
+		}
 		$transcript = array_merge( $target['messages'], $appended );
 		if ( ! self::persist_session_transcript( $target, $transcript ) ) {
 			return new \WP_Error( 'agents_chat_run_transcript_write_failed', 'The conversation store rejected the transcript write.' );
@@ -758,6 +801,12 @@ class WP_Agent_Chat_Run_Control {
 				continue;
 			}
 
+			if ( is_array( $target['run']['metadata'] ?? null ) && ! empty( $target['run']['metadata']['a2a_turn'] ) ) {
+				if ( ! is_array( $stored['metadata'] ?? null ) || ( $stored['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id ) {
+					break;
+				}
+				$replacement['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $replacement['metadata'] ?? null ) ? $replacement['metadata'] : array() );
+			}
 			$replacement['id'] = $message_id;
 			if ( ! isset( $replacement['created_at'] ) && is_string( $stored['created_at'] ?? null ) && '' !== $stored['created_at'] ) {
 				$replacement['created_at'] = $stored['created_at'];
@@ -1175,7 +1224,7 @@ class WP_Agent_Chat_Run_Control {
 
 	/** @param array<string,mixed>|null $owner */
 	private static function owner_matches( mixed $stored, ?array $owner ): bool {
-		$stored = is_string( $stored ) ? $stored : '';
+		$stored      = is_string( $stored ) ? $stored : '';
 		$fingerprint = self::owner_fingerprint( $owner );
 		return '' === $stored ? '' === $fingerprint : '' !== $fingerprint && hash_equals( $stored, $fingerprint );
 	}
@@ -1212,7 +1261,7 @@ class WP_Agent_Chat_Run_Control {
 
 		if ( '' !== $run_id ) {
 			$candidate = $state['runs'][ $run_id ] ?? null;
-			if ( ! is_array( $candidate ) || $session_id !== trim( self::string_value( $candidate['session_id'] ?? null ) ) || ! self::fingerprint_matches( $candidate['_owner'] ?? null, $canonical_owner ) ) {
+			if ( ! is_array( $candidate ) || trim( self::string_value( $candidate['session_id'] ?? null ) ) !== $session_id || ! self::fingerprint_matches( $candidate['_owner'] ?? null, $canonical_owner ) ) {
 				return new \WP_Error( 'agents_chat_run_not_found', 'No chat run was found for the requested session owner.' );
 			}
 		} else {
@@ -1220,13 +1269,13 @@ class WP_Agent_Chat_Run_Control {
 			// the session has no active run so callers get an explicit error.
 			$latest_key = '';
 			foreach ( $state['runs'] as $candidate_run_id => $candidate ) {
-				if ( $session_id === trim( self::string_value( $candidate['session_id'] ?? null ) ) && self::fingerprint_matches( $candidate['_owner'] ?? null, $canonical_owner ) ) {
+				if ( trim( self::string_value( $candidate['session_id'] ?? null ) ) === $session_id && self::fingerprint_matches( $candidate['_owner'] ?? null, $canonical_owner ) ) {
 					$candidate_key = ( self::is_terminal_status( $candidate['status'] ?? null ) ? '0' : '1' ) . ':' . self::string_value( $candidate['updated_at'] ?? '' ) . ':' . self::string_value( $candidate['started_at'] ?? '' ) . ':' . $candidate_run_id;
 					if ( '' !== $run_id && $candidate_key <= $latest_key ) {
 						continue;
 					}
 					$latest_key = $candidate_key;
-					$run_id = $candidate_run_id;
+					$run_id     = $candidate_run_id;
 				}
 			}
 		}
@@ -1247,8 +1296,8 @@ class WP_Agent_Chat_Run_Control {
 	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
 	 */
 	private static function record_event( array $state, string $run_id, string $type, array $metadata ): array {
-		$events = array_values( $state['events'][ $run_id ] ?? array() );
-		$events[] = array(
+		$events                     = array_values( $state['events'][ $run_id ] ?? array() );
+		$events[]                   = array(
 			'id'         => (string) count( $events ),
 			'type'       => $type,
 			'created_at' => self::now(),
@@ -1404,8 +1453,8 @@ class WP_Agent_Chat_Run_Control {
 	 * @return string|\WP_Error Canonical owner fingerprint.
 	 */
 	private static function session_owner_fingerprint( string $session_id, ?WP_Agent_Workspace_Scope $workspace, ?array $owner, ?WP_Agent_Conversation_Store $conversation_store ) {
-		$session_id  = trim( $session_id );
-		$fingerprint = self::owner_fingerprint( $owner );
+		$session_id           = trim( $session_id );
+		$fingerprint          = self::owner_fingerprint( $owner );
 		$conversation_store ??= WP_Agent_Conversation_Sessions::get_store();
 		if ( '' === $session_id ) {
 			return new \WP_Error( 'agents_chat_run_not_found', 'No chat session was requested.' );
@@ -1443,10 +1492,10 @@ class WP_Agent_Chat_Run_Control {
 		// by a site-local run. New principal-owned sessions need a canonical store.
 		$historical_owners = array();
 		foreach ( self::state( $workspace )['runs'] as $run ) {
-			if ( $session_id !== self::string_value( $run['session_id'] ?? '' ) ) {
+			if ( self::string_value( $run['session_id'] ?? '' ) !== $session_id ) {
 				continue;
 			}
-			$stored = is_string( $run['_owner'] ?? null ) ? $run['_owner'] : '';
+			$stored                       = is_string( $run['_owner'] ?? null ) ? $run['_owner'] : '';
 			$historical_owners[ $stored ] = true;
 		}
 

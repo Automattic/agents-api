@@ -112,6 +112,7 @@ $GLOBALS['wpdb'] = new wpdb();
 require_once __DIR__ . '/../src/Workspace/class-wp-agent-workspace-scope.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-principal-conversation-store.php';
+require_once __DIR__ . '/../src/Transcripts/class-wp-agent-named-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-lock.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-cpt-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-table-conversation-store.php';

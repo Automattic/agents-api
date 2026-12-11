@@ -109,6 +109,9 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 		 */
 		protected array $subagents = array();
 
+		/** Whether this agent is offered to human chat clients. */
+		protected bool $human_facing = false;
+
 		/**
 		 * Constructor.
 		 *
@@ -141,7 +144,8 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 		 * @throws InvalidArgumentException When an argument has an invalid type.
 		 */
 		protected function prepare_properties( array $args ): array {
-			$properties = array();
+			$properties                 = array();
+			$properties['human_facing'] = true === ( $args['human_facing'] ?? false );
 
 			$properties['label'] = isset( $args['label'] ) && is_scalar( $args['label'] ) ? (string) $args['label'] : $this->slug;
 			if ( '' === $properties['label'] ) {
@@ -307,6 +311,11 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 			return $this->description;
 		}
 
+		/** Return whether the agent should be discoverable by human chat clients. */
+		public function is_human_facing(): bool {
+			return (bool) apply_filters( 'wp_agent_is_human_facing', $this->human_facing, $this );
+		}
+
 		/**
 		 * Retrieves memory seed file map.
 		 *
@@ -400,6 +409,7 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 				'slug'                             => $this->slug,
 				'label'                            => $this->label,
 				'description'                      => $this->description,
+				'human_facing'                     => $this->human_facing,
 				'memory_seeds'                     => $this->memory_seeds,
 				'owner_resolver'                   => $this->owner_resolver,
 				'default_config'                   => $this->default_config,
