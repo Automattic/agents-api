@@ -367,6 +367,21 @@ settings screens, and product policy.
 See [External Clients, Channels, And Bridges](docs/external-clients.md) for the
 architecture boundary and follow-up slices.
 
+A2A clients reach human-facing agents at `/agents-api/v1/agent/<slug>` (JSON-RPC
+turns and Agent Cards) with a WordPress application password. To give a client a
+credential that works only there, use:
+
+```php
+$result = wp_create_agent_application_password( $user_id, 'My A2A client' );
+// array( $plain_password, $item ) like core, or WP_Error when unavailable.
+```
+
+The password is tagged with the `AGENTS_API_APPLICATION_PASSWORD_APP_ID` app id
+and replaces that user's earlier agent-scoped password with the same name. It
+authenticates only REST requests to `/agents-api/v1/agent/…`; every other REST
+route and XML-RPC reject it with a 401. It is listed and revocable in the user's
+profile like any application password.
+
 ## Tool Visibility And Action Policy
 
 Agents API owns generic policy contracts for deciding which tools are visible to an agent and how a called tool is allowed to execute. Consumers still own concrete tool sources, concrete execution adapters, approval storage, UI, workflows, and any product-specific mandatory tools.

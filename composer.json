@@ -137,6 +137,7 @@
       "php tests/frontend-chat-session-list-rest-smoke.php",
       "php tests/agents-chat-jsonrpc-route-smoke.php",
       "php tests/agents-a2a-card-smoke.php",
+      "php tests/agent-application-passwords-smoke.php",
       "php tests/response-and-input-primitives-smoke.php",
       "php tests/agents-dispatch-message-ability-smoke.php",
       "php tests/webhook-safety-smoke.php",

@@ -23,6 +23,7 @@ spl_autoload_register(
 );
 
 require_once $agents_api_root . 'src/Auth/register-agent-access-abilities.php';
+require_once $agents_api_root . 'src/Auth/agent-application-passwords.php';
 require_once $agents_api_root . 'src/Runtime/functions-input-normalization.php';
 require_once $agents_api_root . 'src/Runtime/functions-sse-response.php';
 require_once $agents_api_root . 'src/Registry/register-agents.php';
