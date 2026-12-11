@@ -118,7 +118,7 @@ function integration_store(): WP_Agent_Option_Run_Control_Store {
 function integration_conversation_store( WP_Agent_Workspace_Scope $workspace ): WP_Agent_Conversation_Store {
 	return new class( $workspace ) implements WP_Agent_Conversation_Store {
 		public function __construct( private WP_Agent_Workspace_Scope $workspace ) {}
-		public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+		public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 			unset( $workspace, $user_id, $agent_slug, $metadata, $context );
 			return '';
 		}
@@ -126,7 +126,16 @@ function integration_conversation_store( WP_Agent_Workspace_Scope $workspace ): 
 			unset( $workspace, $user_id, $args );
 			return array();
 		}
-		public function get_session( string $session_id ): ?array {
+		public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
+			$session = $this->get_session( $session_id );
+			return null === $session ? null : array( 'messages' => array_slice( $session['messages'] ?? array(), $cursor, $limit ), 'next_cursor' => null );
+		}
+
+		public function append_messages( string $session_id, array $messages ): bool {
+			return false;
+		}
+
+		public function get_session( string $session_id, bool $include_messages = true ): ?array {
 			$owners = array( 'race-a' => '101', 'race-b' => '202', 'queue-session' => '101' );
 			if ( ! isset( $owners[ $session_id ] ) ) {
 				return null;

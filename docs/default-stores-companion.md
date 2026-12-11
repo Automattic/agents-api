@@ -54,7 +54,7 @@ The filter selects one of two built-in backends by name. Any other value, includ
 | Value | Store | Storage |
 |---|---|---|
 | `'posts'` | `WP_Agent_Cpt_Conversation_Store` | `agents_api_session` posts + post meta |
-| `'table'` | `WP_Agent_Table_Conversation_Store` | one per-site `{$wpdb->prefix}agents_api_sessions` table |
+| `'table'` | `WP_Agent_Table_Conversation_Store` | per-site `{$wpdb->prefix}agents_api_sessions` and `{$wpdb->prefix}agents_api_session_messages` tables |
 
 The table backend keeps agent transcripts out of `wp_posts`. Content restores, sync
 and stats tooling that read posts then leave sessions alone, and transcripts are plain
@@ -63,11 +63,36 @@ undecodable-row result and fallback priority as the post-type store. Its schema 
 installed through `dbDelta` only when `'table'` is selected, and is tracked by the
 `agents_api_sessions_schema_version` option. The lock is one conditional `UPDATE`.
 
+On upgrade from longtext transcripts, new sessions use message rows immediately.
+`get_session()` and `read_messages()` serve legacy transcripts without writing. Legacy
+pages use the same cursors and stable item IDs as the migrated rows. Updating or
+appending to a legacy session converts only the session being written, in the same
+transaction as the caller's write. Schema installation doesn't drain the backlog.
+
+By default (`'agents-api'`), WP-Cron migrates legacy transcripts in leased batches.
+A host with its own background runner can take over before `init`:
+
+```php
+add_filter( 'agents_api_conversation_store_migration_owner', static fn() => 'my-host' );
+```
+
+Any value other than `'agents-api'` disables Agents API scheduling and makes any
+already queued drain a no-op. The host is then responsible for running the migration
+and retiring the legacy column. On each site using the table backend, use
+`WP_Agent_Table_Conversation_Store::legacy_transcript_status()` to inspect
+`{remaining, legacy_column}` without writing. Call `migrate_legacy_transcripts( $limit )`
+from the background runner, not from a page request. It returns
+`{migrated, remaining, complete}` or `WP_Error`, processes at most `$limit` sessions
+(capped at 100), and drops the legacy column only after the backlog is empty.
+Calls are safe to repeat; `complete` means the column is gone. For a manual drain,
+repeat `wp agents sessions migrate-messages [--batch-size=<number>]` until it reports
+completion. The CLI uses the same API regardless of ownership.
+
 Selecting `'table'` also moves sessions saved by the `'posts'` backend, the way plugin
 schema upgrades converge on the first load after a deploy. On `init`, while the table
 store is the active conversation store, each request moves one batch of session posts
-(20). Each session is copied verbatim, read back, compared, and only then is its post
-deleted. The `agents_api_sessions_migration` option holds the last processed post ID
+(20). Each session is copied, read back, compared (allowing the table to assign IDs
+to unkeyed items), and only then is its post deleted. The `agents_api_sessions_migration` option holds the last processed post ID
 and becomes `'done'` once nothing is left, so afterwards each request pays one
 autoloaded option read. A post that fails to migrate is left in place and skipped.
 

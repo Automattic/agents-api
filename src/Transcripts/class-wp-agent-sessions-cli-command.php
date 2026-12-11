@@ -15,6 +15,33 @@ defined( 'ABSPATH' ) || exit;
 final class WP_Agent_Sessions_CLI_Command {
 
 	/**
+	 * Move one batch of legacy table transcripts into message rows.
+	 *
+	 * Optional manual drain of the same queue as WP-Cron. Repeat until the
+	 * command reports completion; chat can continue during migration.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--batch-size=<number>]
+	 * : Maximum sessions to copy in this invocation (1–100). Defaults to 20.
+	 *
+	 * @param array<int,string>         $args       Positional arguments.
+	 * @param array<string,string|bool> $assoc_args Command options.
+	 */
+	public function migrate_messages( array $args, array $assoc_args ): void {
+		unset( $args );
+		if ( 'table' !== agents_api_default_conversation_store_backend() ) {
+			\WP_CLI::error( 'Select the table conversation store before migrating its messages.' );
+		}
+		$result = ( new WP_Agent_Table_Conversation_Store() )->migrate_legacy_transcripts( max( 1, (int) ( $assoc_args['batch-size'] ?? WP_Agent_Table_Conversation_Store::MIGRATION_BATCH_SIZE ) ) );
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		\WP_CLI::log( sprintf( 'Migrated sessions: %d; remaining: %d', $result['migrated'], $result['remaining'] ) );
+		\WP_CLI::success( $result['complete'] ? 'Message migration complete.' : 'Batch complete; repeat this command to continue.' );
+	}
+
+	/**
 	 * Move sessions from one built-in backend to another.
 	 *
 	 * Copies every `agents_api_session` post into the sessions table, verifies

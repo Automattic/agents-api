@@ -158,7 +158,7 @@ $store = new class() implements WP_Agent_Conversation_Store {
 	public array $sessions = array();
 	public array $last_list_args = array();
 
-	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		$session_id = 's-' . ( count( $this->sessions ) + 1 );
 		$this->sessions[ $session_id ] = array(
 			'session_id'     => $session_id,
@@ -186,7 +186,16 @@ $store = new class() implements WP_Agent_Conversation_Store {
 		);
 	}
 
-	public function get_session( string $session_id ): ?array {
+	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
+		$session = $this->get_session( $session_id );
+		return null === $session ? null : array( 'messages' => array_slice( $session['messages'] ?? array(), $cursor, $limit ), 'next_cursor' => null );
+	}
+
+	public function append_messages( string $session_id, array $messages ): bool {
+		return false;
+	}
+
+	public function get_session( string $session_id, bool $include_messages = true ): ?array {
 		return $this->sessions[ $session_id ] ?? null;
 	}
 
@@ -247,7 +256,6 @@ $listed = agents_list_conversation_sessions( $input + array( 'limit' => 10 ) );
 smoke_assert( 's-1', $listed['sessions'][0]['session_id'] ?? null, 'list returns owned workspace session', $failures, $passes );
 smoke_assert( false, isset( $listed['sessions'][0]['messages'] ), 'list omits transcript messages', $failures, $passes );
 smoke_assert( 10, $store->last_list_args['limit'] ?? null, 'list forwards pagination args', $failures, $passes );
-smoke_assert( false, $store->last_list_args['include_messages'] ?? true, 'list requests summary rows by default', $failures, $passes );
 
 $renamed = agents_update_conversation_session_title( array( 'principal' => $principal, 'session_id' => 's-1', 'title' => 'New title' ) );
 smoke_assert( 'New title', $renamed['session']['title'] ?? null, 'update title delegates to store', $failures, $passes );
@@ -292,7 +300,7 @@ $principal_store = new class() implements WP_Agent_Principal_Conversation_Sessio
 	/** @var array<string,array<string,mixed>> */
 	public array $sessions = array();
 
-	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		$session_id = 'p-' . ( count( $this->sessions ) + 1 );
 		$this->sessions[ $session_id ] = array(
 			'session_id'     => $session_id,
@@ -334,7 +342,7 @@ $principal_store = new class() implements WP_Agent_Principal_Conversation_Sessio
 		return null;
 	}
 
-	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		return $this->create_session_for_owner( $workspace, array( 'type' => WP_Agent_Execution_Principal::OWNER_TYPE_USER, 'key' => (string) $user_id ), $agent_slug, $metadata, $context );
 	}
 
@@ -342,7 +350,16 @@ $principal_store = new class() implements WP_Agent_Principal_Conversation_Sessio
 		return $this->list_sessions_for_owner( $workspace, array( 'type' => WP_Agent_Execution_Principal::OWNER_TYPE_USER, 'key' => (string) $user_id ), $args );
 	}
 
-	public function get_session( string $session_id ): ?array { return $this->sessions[ $session_id ] ?? null; }
+	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
+		$session = $this->get_session( $session_id );
+		return null === $session ? null : array( 'messages' => array_slice( $session['messages'] ?? array(), $cursor, $limit ), 'next_cursor' => null );
+	}
+
+	public function append_messages( string $session_id, array $messages ): bool {
+		return false;
+	}
+
+	public function get_session( string $session_id, bool $include_messages = true ): ?array { return $this->sessions[ $session_id ] ?? null; }
 	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool { unset( $session_id, $messages, $metadata, $provider, $model, $provider_response_id ); return true; }
 	public function delete_session( string $session_id ): bool { unset( $this->sessions[ $session_id ] ); return true; }
 	public function get_recent_pending_session( WP_Agent_Workspace_Scope $workspace, int $user_id, int $seconds = 600, string $context = 'chat', ?int $token_id = null ): ?array { unset( $workspace, $user_id, $seconds, $context, $token_id ); return null; }

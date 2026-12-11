@@ -95,7 +95,10 @@ if ( function_exists( 'add_action' ) ) {
 			if ( 'posts' === $backend ) {
 				WP_Agent_Cpt_Conversation_Store::register_post_type();
 			} elseif ( 'table' === $backend ) {
-				( new WP_Agent_Table_Conversation_Store() )->maybe_install_schema();
+				$table_store = new WP_Agent_Table_Conversation_Store();
+				if ( $table_store->maybe_install_schema() ) {
+					$table_store->schedule_legacy_transcript_migration();
+				}
 			}
 		},
 		5
@@ -108,6 +111,17 @@ if ( function_exists( 'add_action' ) ) {
 			}
 		},
 		20
+	);
+	add_action(
+		'agents_api_migrate_session_messages',
+		static function (): void {
+			if ( 'table' !== agents_api_default_conversation_store_backend() || ! WP_Agent_Table_Conversation_Store::owns_legacy_transcript_migration() ) {
+				return;
+			}
+			$store = new WP_Agent_Table_Conversation_Store();
+			$store->migrate_legacy_transcripts( WP_Agent_Table_Conversation_Store::MIGRATION_BATCH_SIZE );
+			$store->schedule_legacy_transcript_migration();
+		}
 	);
 }
 
@@ -124,8 +138,7 @@ if ( function_exists( 'add_filter' ) ) {
 			}
 			if ( 'table' === $backend ) {
 				$table_store = new WP_Agent_Table_Conversation_Store();
-				$table_store->maybe_install_schema();
-				return $table_store;
+				return $table_store->maybe_install_schema() ? $table_store : $store;
 			}
 			return $store;
 		},

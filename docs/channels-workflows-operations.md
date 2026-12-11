@@ -507,13 +507,36 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 
 The backing store is resolved through `WP_Agent_Conversation_Sessions::get_store()`, which accepts a direct `conversation_store` context value or the `wp_agent_conversation_store` filter. This keeps the contract storage-neutral: runtimes can use posts, custom tables, remote stores, files, or in-memory fakes as long as they implement the interface.
 
-Canonical session rows should expose stable generic fields when available: `session_id`, `workspace_type`, `workspace_id`, `owner_type`, `owner_key`, `user_id`, `agent_slug`, `title`, `messages`, `metadata`, `provider`, `model`, `provider_response_id`, `context`, `created_at`, `updated_at`, `last_read_at`, and `expires_at`. `list_sessions()` should omit `messages` when `include_messages` is false. `update_session()` replaces the complete transcript and metadata, and the provider fields link the transcript to provider-side continuation state without making the session store own run-status storage.
+Canonical session rows should expose stable generic fields when available: `session_id`, `workspace_type`, `workspace_id`, `owner_type`, `owner_key`, `user_id`, `agent_slug`, `title`, `messages`, `metadata`, `provider`, `model`, `provider_response_id`, `context`, `created_at`, `updated_at`, `last_read_at`, and `expires_at`. `list_sessions()` always omits `messages`. Create and list accept an opaque `scope` and an optional `parent_session_id`; both filters apply within the resolved owner and workspace. Use `read_messages()` to fetch bounded pages using `next_cursor` and `append_messages()` to append new items. Stores preserve supplied item IDs; the table store assigns IDs to unkeyed message envelopes. `get_session()` still reads the complete transcript by default. `update_session()` accepts the complete transcript and metadata for conversation-loop callers; the table store appends only the tail when a growing transcript matches the stored boundary. The provider fields link the transcript to provider-side continuation state without making the session store own run-status storage.
 
 These abilities resolve the caller from server-side state only: the `agents_api_execution_principal` resolver chain and the current WordPress user. A `principal` key in ability input is ignored unless it is an in-process `WP_Agent_Execution_Principal` instance passed by PHP to the execute callbacks; serialized (array) principals never establish identity. Run-control abilities (`WP_Agent_Chat_Run_Control::context_from_input()`) follow the same rule, and tool calls never forward a model-supplied `principal` argument.
 
 Principal-aware stores should implement `WP_Agent_Principal_Conversation_Store` for non-user owners such as browser sessions, external channels, tokens, or system principals. Stores that hash or hide owner keys should also implement `WP_Agent_Principal_Conversation_Session_Reader` so `get`, `update-title`, and `delete` can verify ownership without exposing raw owner keys in generic rows.
 
 Product-specific state belongs in `metadata` under namespaced keys. For example, a consumer plugin can keep read/progress/reporting fields under `metadata['example_vendor']` while exposing the canonical Agents API fields to channel clients. Consumer-specific abilities, REST routes, and CLI commands can then become compatibility/product aliases over its adapter instead of a parallel generic contract.
+
+### Legacy table transcript migration
+
+The table store serves legacy longtext transcripts read-only during rollout, including
+paged reads with stable IDs. A transcript write converts only its own session, atomically
+with the caller's update or append. The version-gated schema upgrade does not drain
+legacy transcripts.
+
+By default Agents API schedules a leased WP-Cron drain. Hosts that run their own
+migrations should return their identifier from `agents_api_conversation_store_migration_owner`
+before `init`. Any value other than `'agents-api'` disables scheduling and execution of
+the Agents API drain, including previously queued events.
+
+For each site using the table backend, inspect `legacy_transcript_status()` for `remaining`
+and `legacy_column`. In the host's background runner, call `migrate_legacy_transcripts( $limit )`
+and check for `WP_Error` before using `migrated`, `remaining`, and `complete`. Each call
+moves at most `$limit` sessions (up to 100); retry until `complete` is true. A backlog of
+zero is not yet complete if `legacy_column` is still true: the runner must retire the
+column. Operators can also repeat `wp agents sessions migrate-messages` to run the same
+API manually. This is separate from the existing posts-to-table migration described in
+[Default Stores Companion](default-stores-companion.md#table-backend-614).
+
+### Approval primitives
 
 Approval primitives live in `src/Approvals/`:
 

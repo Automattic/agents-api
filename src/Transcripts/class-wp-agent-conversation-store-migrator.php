@@ -128,6 +128,20 @@ final class WP_Agent_Conversation_Store_Migrator {
 	 * @param array<string,mixed> $actual   Copied session.
 	 */
 	private static function same_session( array $expected, array $actual ): bool {
+		if ( is_array( $expected['messages'] ?? null ) && is_array( $actual['messages'] ?? null ) ) {
+			foreach ( $expected['messages'] as $index => $message ) {
+				$copied = $actual['messages'][ $index ] ?? null;
+				if ( is_array( $message ) && is_array( $copied ) && ( ! is_string( $message['id'] ?? null ) || '' === $message['id'] ) ) {
+					// The table adds identity to a previously unkeyed item.
+					if ( array_key_exists( 'id', $message ) ) {
+						$copied['id'] = $message['id'];
+					} else {
+						unset( $copied['id'] );
+					}
+					$actual['messages'][ $index ] = $copied;
+				}
+			}
+		}
 		ksort( $expected );
 		ksort( $actual );
 		return $expected === $actual;

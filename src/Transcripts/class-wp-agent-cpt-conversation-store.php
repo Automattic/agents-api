@@ -60,6 +60,10 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 	private const META_EXPIRES_AT           = '_agents_api_expires_at';
 	private const META_LOCK                 = '_agents_api_lock';
 	private const META_TOKEN_ID             = '_agents_api_token_id';
+	private const META_SCOPE                = '_agents_api_scope';
+	private const META_PARENT_SESSION_ID    = '_agents_api_parent_session_id';
+	private const META_MESSAGE_COUNT        = '_agents_api_message_count';
+	private const META_LAST_ACTIVITY        = '_agents_api_last_activity';
 
 	/**
 	 * Register the session post type.
@@ -104,8 +108,8 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 
 	/* --------------------- Conversation store contract -------------------- */
 
-	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
-		return $this->create_session_for_owner( $workspace, self::user_owner( $user_id ), $agent_slug, $metadata, $context );
+	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
+		return $this->create_session_for_owner( $workspace, self::user_owner( $user_id ), $agent_slug, $metadata, $context, $scope, $parent_session_id );
 	}
 
 	/** @return array<int,array<string,mixed>> */
@@ -119,17 +123,72 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 	}
 
 	/** @return array<string,mixed>|null */
-	public function get_session( string $session_id ): ?array {
+	public function get_session( string $session_id, bool $include_messages = true ): ?array {
 		$post = $this->find_post_by_session_id( $session_id );
-		return null === $post ? null : $this->session_array( $post );
+		return null === $post ? null : $this->session_array( $post, $include_messages );
+	}
+
+	/** @inheritdoc */
+	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
+		$post = $this->find_post_by_session_id( $session_id );
+		if ( null === $post ) {
+			return null;
+		}
+		$messages = $this->decode_messages( $post->post_content );
+		if ( is_wp_error( $messages ) ) {
+			return $messages;
+		}
+		$cursor = max( 0, $cursor );
+		$page   = array_slice( $messages, $cursor, max( 1, min( 100, $limit ) ) );
+		$next   = $cursor + count( $page );
+		return array(
+			'messages'    => $page,
+			'next_cursor' => $next < count( $messages ) ? $next : null,
+		);
+	}
+
+	/** @inheritdoc */
+	public function append_messages( string $session_id, array $messages ): bool {
+		if ( count( $messages ) > 100 ) {
+			return false;
+		}
+		$lock = $this->acquire_session_lock( $session_id );
+		if ( null === $lock ) {
+			return false;
+		}
+		try {
+			$post = $this->find_post_by_session_id( $session_id );
+			if ( null === $post ) {
+				return false;
+			}
+			$existing = $this->decode_messages( $post->post_content );
+			return ! is_wp_error( $existing ) && ( array() === $messages || $this->write_messages( $post, array_merge( $existing, $messages ) ) );
+		} finally {
+			$this->release_session_lock( $session_id, $lock );
+		}
 	}
 
 	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool {
 		$post = $this->find_post_by_session_id( $session_id );
-		if ( null === $post ) {
+		if ( null === $post || ! $this->write_messages( $post, array_values( $messages ) ) ) {
 			return false;
 		}
-		$messages_json = self::encode_messages( array_values( $messages ) );
+		update_post_meta( $post->ID, self::META_METADATA, wp_json_encode( $metadata ) );
+		if ( '' !== $provider ) {
+			update_post_meta( $post->ID, self::META_PROVIDER, $provider );
+		}
+		if ( '' !== $model ) {
+			update_post_meta( $post->ID, self::META_MODEL, $model );
+		}
+		if ( null !== $provider_response_id ) {
+			update_post_meta( $post->ID, self::META_PROVIDER_RESPONSE_ID, $provider_response_id );
+		}
+		return true;
+	}
+
+	/** @param list<mixed> $messages Full transcript. */
+	private function write_messages( \WP_Post $post, array $messages ): bool {
+		$messages_json = self::encode_messages( $messages );
 		if ( null === $messages_json ) {
 			return false;
 		}
@@ -149,17 +208,8 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 			return false;
 		}
 
-		update_post_meta( $post->ID, self::META_METADATA, wp_json_encode( $metadata ) );
-		if ( '' !== $provider ) {
-			update_post_meta( $post->ID, self::META_PROVIDER, $provider );
-		}
-		if ( '' !== $model ) {
-			update_post_meta( $post->ID, self::META_MODEL, $model );
-		}
-		if ( null !== $provider_response_id ) {
-			update_post_meta( $post->ID, self::META_PROVIDER_RESPONSE_ID, $provider_response_id );
-		}
-
+		update_post_meta( $post->ID, self::META_MESSAGE_COUNT, count( $messages ) );
+		update_post_meta( $post->ID, self::META_LAST_ACTIVITY, gmdate( 'Y-m-d H:i:s' ) );
 		return true;
 	}
 
@@ -191,12 +241,12 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 
 	/* ---------------- Principal conversation store contract --------------- */
 
-	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
-		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context );
+	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
+		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context, $scope, $parent_session_id );
 	}
 
 	/** @inheritdoc */
-	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array() ): string {
+	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $scope = '', ?string $parent_session_id = null ): string {
 		// Post metadata has no unique index. Serialize creation for the same id
 		// (including case variants, which WordPress may compare as equal).
 		$lock = 'agents_api_named_session_' . hash( 'sha256', strtolower( $session_id ) );
@@ -204,7 +254,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 			return '';
 		}
 		try {
-			return null === $this->find_post_by_session_id( $session_id ) ? $this->insert_session( $session_id, $workspace, $owner, $agent_slug, $metadata, 'chat' ) : '';
+			return null === $this->find_post_by_session_id( $session_id ) ? $this->insert_session( $session_id, $workspace, $owner, $agent_slug, $metadata, 'chat', $scope, $parent_session_id ) : '';
 		} finally {
 			\AgentsAPI\AI\Routines\WP_Agent_Routine_Option_Lock::release( $lock );
 		}
@@ -214,7 +264,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 	 * @param array{type:string,key:string} $owner Conversation owner.
 	 * @param array<mixed> $metadata Session metadata.
 	 */
-	private function insert_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug, array $metadata, string $context ): string {
+	private function insert_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug, array $metadata, string $context, string $scope = '', ?string $parent_session_id = null ): string {
 		$owner      = $this->normalize_owner( $owner );
 		$empty_json = self::encode_messages( array() ) ?? '[]';
 
@@ -244,6 +294,9 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 		update_post_meta( $post_id, self::META_AGENT_SLUG, $agent_slug );
 		update_post_meta( $post_id, self::META_METADATA, wp_json_encode( $metadata ) );
 		update_post_meta( $post_id, self::META_CONTEXT, $context );
+		update_post_meta( $post_id, self::META_SCOPE, wp_slash( $scope ) );
+		update_post_meta( $post_id, self::META_PARENT_SESSION_ID, wp_slash( $parent_session_id ?? '' ) );
+		update_post_meta( $post_id, self::META_MESSAGE_COUNT, 0 );
 
 		if ( isset( $metadata['token_id'] ) ) {
 			update_post_meta( $post_id, self::META_TOKEN_ID, self::int_value( $metadata['token_id'] ) );
@@ -254,10 +307,9 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 
 	/** @return array<int,array<string,mixed>> */
 	public function list_sessions_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, array $args = array() ): array {
-		$owner            = $this->normalize_owner( $owner );
-		$limit            = isset( $args['limit'] ) ? max( 1, self::int_value( $args['limit'] ) ) : 50;
-		$offset           = isset( $args['offset'] ) ? max( 0, self::int_value( $args['offset'] ) ) : 0;
-		$include_messages = ! empty( $args['include_messages'] );
+		$owner  = $this->normalize_owner( $owner );
+		$limit  = isset( $args['limit'] ) ? max( 1, self::int_value( $args['limit'] ) ) : 50;
+		$offset = isset( $args['offset'] ) ? max( 0, self::int_value( $args['offset'] ) ) : 0;
 
 		$meta_query = $this->owner_meta_query( $workspace, $owner );
 
@@ -275,13 +327,28 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 			);
 		}
 
+		foreach ( array(
+			'scope'             => self::META_SCOPE,
+			'parent_session_id' => self::META_PARENT_SESSION_ID,
+		) as $filter => $key ) {
+			if ( isset( $args[ $filter ] ) ) {
+				$meta_query[] = array(
+					'key'   => $key,
+					'value' => self::string_value( $args[ $filter ] ),
+				);
+			}
+		}
+
 		$query = new \WP_Query(
 			array(
 				'post_type'              => self::POST_TYPE,
 				'post_status'            => 'any',
 				'posts_per_page'         => $limit,
 				'offset'                 => $offset,
-				'orderby'                => 'date',
+				'orderby'                => array(
+				'modified' => 'DESC',
+				'ID'       => 'DESC',
+					),
 				'order'                  => 'DESC',
 				'meta_query'             => $meta_query, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
 				'no_found_rows'          => true,
@@ -295,11 +362,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 			if ( ! $post instanceof \WP_Post ) {
 				continue;
 			}
-			$session = $this->session_array( $post );
-			if ( ! $include_messages ) {
-				unset( $session['messages'] );
-			}
-			$sessions[] = $session;
+			$sessions[] = $this->session_array( $post, false );
 		}
 
 		return $sessions;
@@ -624,7 +687,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 	 *
 	 * @return array<string,mixed>
 	 */
-	private function session_array( \WP_Post $post ): array {
+	private function session_array( \WP_Post $post, bool $include_messages = true ): array {
 		$metadata_raw = get_post_meta( $post->ID, self::META_METADATA, true );
 		$metadata     = is_string( $metadata_raw ) && '' !== $metadata_raw ? json_decode( $metadata_raw, true ) : array();
 		if ( ! is_array( $metadata ) ) {
@@ -642,8 +705,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 			$context = 'chat';
 		}
 
-		$messages = $this->decode_messages( (string) $post->post_content );
-
+		$count   = $this->meta_string( $post->ID, self::META_MESSAGE_COUNT );
 		$session = array(
 			'session_id'           => $this->meta_string( $post->ID, self::META_SESSION_ID ),
 			'workspace_type'       => $this->meta_string( $post->ID, self::META_WORKSPACE_TYPE ),
@@ -653,7 +715,10 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 			'user_id'              => self::OWNER_TYPE_USER === $owner_type ? (int) $owner_key : 0,
 			'agent_slug'           => $this->meta_string( $post->ID, self::META_AGENT_SLUG ),
 			'title'                => (string) $post->post_title,
-			'messages'             => is_wp_error( $messages ) ? null : $messages,
+			'scope'                => $this->meta_string( $post->ID, self::META_SCOPE ),
+			'parent_session_id'    => $this->nullable_meta_string( $post->ID, self::META_PARENT_SESSION_ID ),
+			'message_count'        => '' === $count ? null : (int) $count,
+			'last_activity_at'     => $this->nullable_meta_string( $post->ID, self::META_LAST_ACTIVITY ),
 			'metadata'             => $metadata,
 			'provider'             => $this->meta_string( $post->ID, self::META_PROVIDER ),
 			'model'                => $this->meta_string( $post->ID, self::META_MODEL ),
@@ -666,8 +731,16 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 			'expires_at'           => $this->nullable_meta_string( $post->ID, self::META_EXPIRES_AT ),
 		);
 
-		if ( is_wp_error( $messages ) ) {
-			$session['messages_error'] = $messages->get_error_code();
+		if ( $include_messages ) {
+			$messages = $this->decode_messages( $post->post_content );
+			if ( is_wp_error( $messages ) ) {
+				$session['messages']       = null;
+				$session['message_count']  = null;
+				$session['messages_error'] = $messages->get_error_code();
+			} else {
+				$session['messages']      = $messages;
+				$session['message_count'] = count( $messages );
+			}
 		}
 
 		return $session;
@@ -697,7 +770,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 	 * @return string|null JSON, or null when the messages cannot be encoded.
 	 */
 	private static function encode_messages( array $messages ): ?string {
-		$json = wp_json_encode( $messages, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT );
+		$json = wp_json_encode( $messages, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_PRESERVE_ZERO_FRACTION );
 		if ( ! is_string( $json ) ) {
 			return null;
 		}
@@ -711,7 +784,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 	/**
 	 * Decode a stored transcript.
 	 *
-	 * @return array<int,mixed>|\WP_Error Messages, or an error when the stored
+	 * @return list<mixed>|\WP_Error Messages, or an error when the stored
 	 *                                    content is not a JSON array.
 	 */
 	private function decode_messages( string $raw ): array|\WP_Error {

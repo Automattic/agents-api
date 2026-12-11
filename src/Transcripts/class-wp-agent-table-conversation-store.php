@@ -3,7 +3,7 @@
  * Opt-in table-backed conversation transcript store + lock primitive.
  *
  * A second WordPress-native default implementation of the conversation-session
- * contracts, backed by one per-site table (`{$wpdb->prefix}agents_api_sessions`)
+ * contracts, backed by per-site session and message tables
  * instead of `wp_posts` + `wp_postmeta`. Behavior mirrors
  * `WP_Agent_Cpt_Conversation_Store`: same return shapes, owner handling,
  * pending-session and title semantics, and undecodable-transcript result.
@@ -17,6 +17,7 @@
 
 namespace AgentsAPI\Core\Database\Chat;
 
+use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
@@ -34,7 +35,17 @@ final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversa
 
 	public const TABLE_SUFFIX = 'agents_api_sessions';
 
-	public const SCHEMA_VERSION = '1';
+	public const MESSAGES_TABLE_SUFFIX = 'agents_api_session_messages';
+
+	public const SCHEMA_VERSION = '3';
+
+	public const ROW_MIGRATION_HOOK = 'agents_api_migrate_session_messages';
+
+	private const ROW_MIGRATION_OPTION = 'agents_api_session_messages_migration';
+
+	private const ROW_MIGRATION_LEASE = 'agents_api_session_messages_migration_lease';
+
+	private const SESSION_COLUMNS = 'id, session_id, source_post_id, owner_scope, workspace_type, workspace_id, owner_type, owner_key, agent_slug, context, title, scope, parent_session_id, message_count, last_activity_gmt, metadata, provider, model, provider_response_id, token_id, lock_token, lock_expires_at, last_read_at, expires_at, created_gmt, updated_gmt';
 
 	public const SCHEMA_VERSION_OPTION = 'agents_api_sessions_schema_version';
 
@@ -89,7 +100,10 @@ owner_key text NOT NULL,
 agent_slug varchar(191) NOT NULL DEFAULT '',
 context varchar(191) NOT NULL DEFAULT 'chat',
 title text NOT NULL,
-messages longtext NOT NULL,
+scope varchar(191) NOT NULL DEFAULT '',
+parent_session_id varchar(191) DEFAULT NULL,
+message_count bigint(20) unsigned DEFAULT 0,
+last_activity_gmt datetime DEFAULT NULL,
 metadata longtext NOT NULL,
 provider varchar(191) NOT NULL DEFAULT '',
 model varchar(191) NOT NULL DEFAULT '',
@@ -104,12 +118,41 @@ updated_gmt datetime NOT NULL,
 PRIMARY KEY  (id),
 UNIQUE KEY session_id (session_id),
 UNIQUE KEY source_post_id (source_post_id),
-KEY owner_scope_created (owner_scope,created_gmt)
+KEY owner_scope_created (owner_scope,created_gmt),
+KEY owner_scope_updated (owner_scope,updated_gmt,id),
+KEY agent_scope_updated (agent_slug,scope,updated_gmt,id),
+KEY owner_agent_scope_updated (owner_scope,agent_slug,scope,updated_gmt,id),
+KEY parent_session_id (parent_session_id)
+) {$collate};";
+	}
+
+	public function messages_table_name(): string {
+		return $this->db()->prefix . self::MESSAGES_TABLE_SUFFIX;
+	}
+
+	public function messages_schema_sql(): string {
+		$table   = $this->messages_table_name();
+		$collate = $this->db()->get_charset_collate();
+
+		return "CREATE TABLE {$table} (
+row_id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+session_id bigint(20) unsigned NOT NULL,
+sequence bigint(20) unsigned NOT NULL,
+item_id text NOT NULL,
+role text NOT NULL,
+type text NOT NULL,
+content longtext NOT NULL,
+payload longtext NOT NULL,
+metadata longtext NOT NULL,
+envelope longtext NOT NULL,
+created_gmt datetime NOT NULL,
+PRIMARY KEY  (row_id),
+UNIQUE KEY session_sequence (session_id,sequence)
 ) {$collate};";
 	}
 
 	/**
-	 * Install or upgrade the table when the stored schema version differs.
+	 * Install or upgrade the tables when the stored schema version differs.
 	 *
 	 * Memoized per request, so callers can invoke it on every resolution.
 	 */
@@ -130,6 +173,41 @@ KEY owner_scope_created (owner_scope,created_gmt)
 	 * Run dbDelta for the table and record the schema version.
 	 */
 	public function install_schema(): bool {
+		$legacy = $this->table_exists() ? $this->legacy_column() : null;
+		if ( ! $this->install_tables() ) {
+			return false;
+		}
+		if ( null !== $legacy && '' !== ( $legacy['Default'] ?? null ) ) {
+			// Parenthesized defaults support TEXT on MySQL as well as SQLite.
+			if ( false === $this->execute( $this->db()->prepare( "ALTER TABLE %i ALTER COLUMN messages SET DEFAULT ('')", $this->table_name() ) ) && null !== $this->legacy_column() ) {
+				return false;
+			}
+		}
+		if ( null !== $legacy ) {
+			// Keep selecting the legacy value until the runner drops the column.
+			update_option( self::ROW_MIGRATION_OPTION, 0, false );
+		}
+		return $this->record_schema_version();
+	}
+
+	/** @return array<string,mixed>|null */
+	private function legacy_column(): ?array {
+		return $this->fetch_row( $this->db()->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $this->table_name(), 'messages' ) );
+	}
+
+	/** Whether Agents API owns the automatic transcript drain. */
+	public static function owns_legacy_transcript_migration(): bool {
+		return 'agents-api' === apply_filters( 'agents_api_conversation_store_migration_owner', 'agents-api' );
+	}
+
+	/** Queue the next background batch without draining any backlog here. */
+	public function schedule_legacy_transcript_migration(): void {
+		if ( self::owns_legacy_transcript_migration() && false !== get_option( self::ROW_MIGRATION_OPTION ) && function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( self::ROW_MIGRATION_HOOK ) ) {
+			wp_schedule_single_event( time() + MINUTE_IN_SECONDS, self::ROW_MIGRATION_HOOK );
+		}
+	}
+
+	private function install_tables(): bool {
 		if ( ! function_exists( 'dbDelta' ) && defined( 'ABSPATH' ) && is_file( ABSPATH . 'wp-admin/includes/upgrade.php' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		}
@@ -138,11 +216,12 @@ KEY owner_scope_created (owner_scope,created_gmt)
 		}
 
 		dbDelta( $this->schema_sql() );
+		dbDelta( $this->messages_schema_sql() );
 
-		if ( ! $this->table_exists() ) {
-			return false;
-		}
+		return $this->table_exists() && $this->table_exists( $this->messages_table_name() );
+	}
 
+	private function record_schema_version(): bool {
 		if ( function_exists( 'update_option' ) ) {
 			update_option( self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION, true );
 		}
@@ -153,10 +232,11 @@ KEY owner_scope_created (owner_scope,created_gmt)
 	/**
 	 * Whether the sessions table exists.
 	 */
-	public function table_exists(): bool {
-		$db = $this->db();
+	public function table_exists( ?string $table = null ): bool {
+		$db    = $this->db();
+		$table = $table ?? $this->table_name();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		return $this->table_name() === $db->get_var( $db->prepare( 'SHOW TABLES LIKE %s', $db->esc_like( $this->table_name() ) ) );
+		return $table === $db->get_var( $db->prepare( 'SHOW TABLES LIKE %s', $db->esc_like( $table ) ) );
 	}
 
 	/**
@@ -174,8 +254,8 @@ KEY owner_scope_created (owner_scope,created_gmt)
 
 	/* --------------------- Conversation store contract -------------------- */
 
-	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
-		return $this->create_session_for_owner( $workspace, self::user_owner( $user_id ), $agent_slug, $metadata, $context );
+	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
+		return $this->create_session_for_owner( $workspace, self::user_owner( $user_id ), $agent_slug, $metadata, $context, $scope, $parent_session_id );
 	}
 
 	/** @return array<int,array<string,mixed>> */
@@ -192,23 +272,56 @@ KEY owner_scope_created (owner_scope,created_gmt)
 	 * @phpstan-impure
 	 * @return array<string,mixed>|null
 	 */
-	public function get_session( string $session_id ): ?array {
-		$row = $this->find_row( $session_id );
-		return null === $row ? null : $this->session_array( $row );
+	public function get_session( string $session_id, bool $include_messages = true ): ?array {
+		$row = $this->find_row( $session_id, $include_messages );
+		return null === $row ? null : $this->session_array( $row, $include_messages );
+	}
+
+	/** @inheritdoc */
+	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
+		$row = $this->find_row( $session_id, true );
+		return null === $row ? null : $this->message_page( $row, max( 0, $cursor ), max( 1, min( 100, $limit ) ) );
+	}
+
+	/** @inheritdoc */
+	public function append_messages( string $session_id, array $messages ): bool {
+		if ( count( $messages ) > 100 ) {
+			return false;
+		}
+		if ( array() === $messages ) {
+			return null !== $this->find_row( $session_id );
+		}
+
+		return $this->transaction(
+			function () use ( $session_id, $messages ): bool {
+				if ( false !== get_option( self::ROW_MIGRATION_OPTION ) ) {
+					$row = $this->lock_transcript_row( $session_id );
+					if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time() || ! $this->convert_legacy_row( $row ) ) {
+						return false;
+					}
+				}
+				$db  = $this->db();
+				$now = self::now();
+				// Allocate the sequence range while locking the summary row until commit.
+				if ( 1 !== $this->execute( $db->prepare( 'UPDATE %i SET message_count = message_count + %d, updated_gmt = %s, last_activity_gmt = %s WHERE session_id = %s AND message_count IS NOT NULL AND lock_expires_at <= %d', $this->table_name(), count( $messages ), $now, $now, $session_id, time() ) ) ) {
+					return false;
+				}
+				$row = $this->find_row( $session_id );
+				return null !== $row && $this->insert_message_tail( self::int_value( $row['id'] ), self::int_value( $row['message_count'] ) - count( $messages ), $messages, $now );
+			}
+		);
 	}
 
 	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool {
-		if ( null === $this->find_row( $session_id ) ) {
-			return false;
-		}
-		$messages_json = wp_json_encode( array_values( $messages ) );
 		$metadata_json = wp_json_encode( $metadata );
-		if ( ! is_string( $messages_json ) || ! is_string( $metadata_json ) ) {
+		if ( ! is_string( $metadata_json ) ) {
 			return false;
 		}
 
-		$sql    = 'UPDATE %i SET messages = %s, metadata = %s, updated_gmt = %s';
-		$values = array( $this->table_name(), $messages_json, $metadata_json, self::now() );
+		$messages = array_values( $messages );
+		$now      = self::now();
+		$sql      = 'UPDATE %i SET metadata = %s, updated_gmt = %s, last_activity_gmt = %s';
+		$values   = array( $this->table_name(), $metadata_json, $now, $now );
 		if ( '' !== $provider ) {
 			$sql     .= ', provider = %s';
 			$values[] = $provider;
@@ -224,14 +337,55 @@ KEY owner_scope_created (owner_scope,created_gmt)
 		$sql     .= ' WHERE session_id = %s';
 		$values[] = $session_id;
 
-		return false !== $this->execute( $this->db()->prepare( $sql, ...$values ) );
+		return $this->transaction(
+			function () use ( $session_id, $sql, $values, $messages, $now ): bool {
+				if ( false === $this->execute( $this->db()->prepare( $sql, ...$values ) ) ) {
+					return false;
+				}
+				// The summary update holds the session row lock. Replace a
+				// legacy transcript directly, without loading the old blob.
+				$row = $this->find_row( $session_id );
+				if ( null === $row ) {
+					return false;
+				}
+				$id = self::int_value( $row['id'] );
+				if ( false !== get_option( self::ROW_MIGRATION_OPTION ) ) {
+					$legacy = null !== $this->legacy_column();
+					if ( $this->query_failed() ) {
+						return false;
+					}
+					if ( $legacy ) {
+						$cleared = $this->execute( $this->db()->prepare( "UPDATE %i SET messages = '', message_count = %d WHERE id = %d AND LENGTH(messages) > 0", $this->table_name(), count( $messages ), $id ) );
+						if ( false === $cleared ) {
+							return false;
+						}
+						if ( 1 === $cleared ) {
+							return $this->replace_messages( $id, $this->with_legacy_item_ids( self::string_value( $row['session_id'] ), $messages ), $now );
+						}
+					}
+				}
+				$count = max( 0, self::int_value( $row['message_count'] ) );
+				if ( null !== $row['message_count'] && count( $messages ) > $count && ( 0 === $count || $this->matches_transcript_boundary( $id, $count, $messages[ $count - 1 ] ?? null ) ) ) {
+					$written = $this->insert_message_tail( $id, $count, array_slice( $messages, $count ), $now );
+				} else {
+					$written = $this->replace_messages( $id, $messages, $now );
+				}
+				return $written && false !== $this->execute( $this->db()->prepare( 'UPDATE %i SET message_count = %d WHERE id = %d', $this->table_name(), count( $messages ), $id ) );
+			}
+		);
 	}
 
 	public function delete_session( string $session_id ): bool {
-		if ( null === $this->find_row( $session_id ) ) {
-			return true;
-		}
-		return false !== $this->execute( $this->db()->prepare( 'DELETE FROM %i WHERE session_id = %s', $this->table_name(), $session_id ) );
+		return $this->transaction(
+			function () use ( $session_id ): bool {
+				$db  = $this->db();
+				$row = $this->find_row( $session_id );
+				return null === $row || (
+					false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE id = %d', $this->table_name(), self::int_value( $row['id'] ) ) )
+					&& false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->messages_table_name(), self::int_value( $row['id'] ) ) )
+				);
+			}
+		);
 	}
 
 	public function update_title( string $session_id, string $title ): bool {
@@ -243,20 +397,20 @@ KEY owner_scope_created (owner_scope,created_gmt)
 
 	/* ---------------- Principal conversation store contract --------------- */
 
-	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
-		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context );
+	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
+		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context, $scope, $parent_session_id );
 	}
 
 	/** @inheritdoc */
-	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array() ): string {
-		return $this->insert_session( $session_id, $workspace, $owner, $agent_slug, $metadata, 'chat' );
+	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $scope = '', ?string $parent_session_id = null ): string {
+		return $this->insert_session( $session_id, $workspace, $owner, $agent_slug, $metadata, 'chat', $scope, $parent_session_id );
 	}
 
 	/**
 	 * @param array{type:string,key:string} $owner Conversation owner.
 	 * @param array<mixed> $metadata Session metadata.
 	 */
-	private function insert_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug, array $metadata, string $context ): string {
+	private function insert_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug, array $metadata, string $context, string $scope = '', ?string $parent_session_id = null ): string {
 		$owner         = $this->normalize_owner( $owner );
 		$metadata_json = wp_json_encode( $metadata );
 		if ( ! is_string( $metadata_json ) ) {
@@ -276,7 +430,8 @@ KEY owner_scope_created (owner_scope,created_gmt)
 				'agent_slug'           => $agent_slug,
 				'context'              => $context,
 				'title'                => '',
-				'messages'             => '[]',
+				'scope'                => $scope,
+				'parent_session_id'    => $parent_session_id,
 				'metadata'             => $metadata_json,
 				'provider'             => '',
 				'model'                => '',
@@ -294,12 +449,11 @@ KEY owner_scope_created (owner_scope,created_gmt)
 
 	/** @return array<int,array<string,mixed>> */
 	public function list_sessions_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, array $args = array() ): array {
-		$owner            = $this->normalize_owner( $owner );
-		$limit            = isset( $args['limit'] ) ? max( 1, self::int_value( $args['limit'] ) ) : 50;
-		$offset           = isset( $args['offset'] ) ? max( 0, self::int_value( $args['offset'] ) ) : 0;
-		$include_messages = ! empty( $args['include_messages'] );
+		$owner  = $this->normalize_owner( $owner );
+		$limit  = isset( $args['limit'] ) ? max( 1, self::int_value( $args['limit'] ) ) : 50;
+		$offset = isset( $args['offset'] ) ? max( 0, self::int_value( $args['offset'] ) ) : 0;
 
-		$sql    = 'SELECT * FROM %i WHERE owner_scope = %s';
+		$sql    = 'SELECT ' . self::SESSION_COLUMNS . ' FROM %i WHERE owner_scope = %s';
 		$values = array( $this->table_name(), self::owner_scope( $workspace, $owner ) );
 
 		if ( isset( $args['agent_slug'] ) && '' !== $args['agent_slug'] ) {
@@ -312,17 +466,22 @@ KEY owner_scope_created (owner_scope,created_gmt)
 			$values[] = self::string_value( $args['context'] );
 		}
 
-		$sql     .= ' ORDER BY created_gmt DESC, id DESC LIMIT %d OFFSET %d';
+		if ( isset( $args['scope'] ) ) {
+			$sql     .= ' AND scope = %s';
+			$values[] = self::string_value( $args['scope'] );
+		}
+		if ( isset( $args['parent_session_id'] ) ) {
+			$sql     .= ' AND parent_session_id = %s';
+			$values[] = self::string_value( $args['parent_session_id'] );
+		}
+
+		$sql     .= ' ORDER BY updated_gmt DESC, id DESC LIMIT %d OFFSET %d';
 		$values[] = $limit;
 		$values[] = $offset;
 
 		$sessions = array();
 		foreach ( $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) ) as $row ) {
-			$session = $this->session_array( $row );
-			if ( ! $include_messages ) {
-				unset( $session['messages'] );
-			}
-			$sessions[] = $session;
+			$sessions[] = $this->session_array( $row, false );
 		}
 
 		return $sessions;
@@ -333,8 +492,9 @@ KEY owner_scope_created (owner_scope,created_gmt)
 		$owner  = $this->normalize_owner( $owner );
 		$cutoff = gmdate( 'Y-m-d H:i:s', time() - max( 1, $seconds ) );
 
-		$sql    = 'SELECT * FROM %i WHERE owner_scope = %s AND context = %s AND created_gmt >= %s';
-		$values = array( $this->table_name(), self::owner_scope( $workspace, $owner ), $context, $cutoff );
+		$columns = false === get_option( self::ROW_MIGRATION_OPTION ) ? self::SESSION_COLUMNS : '*';
+		$sql     = 'SELECT ' . $columns . ' FROM %i WHERE owner_scope = %s AND context = %s AND created_gmt >= %s';
+		$values  = array( $this->table_name(), self::owner_scope( $workspace, $owner ), $context, $cutoff );
 		if ( null !== $token_id ) {
 			$sql     .= ' AND token_id = %d';
 			$values[] = $token_id;
@@ -346,11 +506,13 @@ KEY owner_scope_created (owner_scope,created_gmt)
 			return null;
 		}
 
-		$messages = $this->decode_messages( self::string_value( $row['messages'] ?? '' ) );
+		if ( '' !== self::string_value( $row['messages'] ?? '' ) ) {
+			$session = $this->session_array( $row );
+			return 0 === $session['message_count'] || $this->lock_active( $row ) ? $session : null;
+		}
 
-		// "Pending" = empty transcript or actively-locked session. An
-		// undecodable transcript is never treated as empty.
-		if ( array() === $messages || $this->lock_active( $row ) ) {
+		// A null count represents an unreadable transcript, not an empty one.
+		if ( ( null !== $row['message_count'] && 0 === self::int_value( $row['message_count'] ) ) || $this->lock_active( $row ) ) {
 			return $this->session_array( $row );
 		}
 
@@ -450,30 +612,212 @@ KEY owner_scope_created (owner_scope,created_gmt)
 		$created              = self::string_value( $session['created_at'] ?? '' );
 		$updated              = self::string_value( $session['updated_at'] ?? '' );
 
-		return $this->insert_row(
-			array(
-				'session_id'           => $session_id,
-				'source_post_id'       => $source_post_id > 0 ? $source_post_id : null,
-				'owner_scope'          => self::owner_scope( $workspace, $owner ),
-				'workspace_type'       => $workspace->workspace_type,
-				'workspace_id'         => $workspace->workspace_id,
-				'owner_type'           => $owner['type'],
-				'owner_key'            => $owner['key'],
-				'agent_slug'           => self::string_value( $session['agent_slug'] ?? '' ),
-				'context'              => self::string_value( $session['context'] ?? 'chat' ),
-				'title'                => self::string_value( $session['title'] ?? '' ),
-				'messages'             => $raw_messages,
-				'metadata'             => $metadata_json,
-				'provider'             => self::string_value( $session['provider'] ?? '' ),
-				'model'                => self::string_value( $session['model'] ?? '' ),
-				'provider_response_id' => is_scalar( $provider_response_id ) ? (string) $provider_response_id : null,
-				'token_id'             => $token_id,
-				'last_read_at'         => is_scalar( $last_read_at ) ? (string) $last_read_at : null,
-				'expires_at'           => is_scalar( $expires_at ) ? (string) $expires_at : null,
-				'created_gmt'          => '' !== $created ? $created : $now,
-				'updated_gmt'          => '' !== $updated ? $updated : $now,
-			)
+		$row = array(
+			'session_id'           => $session_id,
+			'source_post_id'       => $source_post_id > 0 ? $source_post_id : null,
+			'owner_scope'          => self::owner_scope( $workspace, $owner ),
+			'workspace_type'       => $workspace->workspace_type,
+			'workspace_id'         => $workspace->workspace_id,
+			'owner_type'           => $owner['type'],
+			'owner_key'            => $owner['key'],
+			'agent_slug'           => self::string_value( $session['agent_slug'] ?? '' ),
+			'context'              => self::string_value( $session['context'] ?? 'chat' ),
+			'title'                => self::string_value( $session['title'] ?? '' ),
+			'scope'                => self::string_value( $session['scope'] ?? '' ),
+			'parent_session_id'    => self::nullable_string( $session['parent_session_id'] ?? null ),
+			'metadata'             => $metadata_json,
+			'provider'             => self::string_value( $session['provider'] ?? '' ),
+			'model'                => self::string_value( $session['model'] ?? '' ),
+			'provider_response_id' => is_scalar( $provider_response_id ) ? (string) $provider_response_id : null,
+			'token_id'             => $token_id,
+			'last_read_at'         => is_scalar( $last_read_at ) ? (string) $last_read_at : null,
+			'expires_at'           => is_scalar( $expires_at ) ? (string) $expires_at : null,
+			'created_gmt'          => '' !== $created ? $created : $now,
+			'updated_gmt'          => '' !== $updated ? $updated : $now,
 		);
+
+		return $this->transaction(
+			function () use ( $row, $session_id, $raw_messages, $session ): bool {
+				if ( ! $this->insert_row( $row ) ) {
+					return false;
+				}
+				$stored = $this->find_row( $session_id );
+				return null !== $stored && $this->import_messages( $stored, $raw_messages, self::nullable_string( $session['last_activity_at'] ?? null ) );
+			}
+		);
+	}
+
+	/**
+	 * Inspect this site's legacy backlog without installing the schema or writing data.
+	 *
+	 * @return array{remaining:int,legacy_column:bool}
+	 * @throws \RuntimeException If the database cannot report the backlog.
+	 */
+	public function legacy_transcript_status(): array {
+		$status = $this->inspect_legacy_transcripts();
+		if ( is_wp_error( $status ) ) {
+			throw new \RuntimeException( 'Could not inspect the legacy transcript backlog.' );
+		}
+		return $status;
+	}
+
+	/** @return array{remaining:int,legacy_column:bool}|\WP_Error */
+	private function inspect_legacy_transcripts(): array|\WP_Error {
+		$exists = $this->table_exists();
+		$legacy = $exists && null !== $this->legacy_column();
+		if ( $this->query_failed() ) {
+			return new \WP_Error( 'agents_session_migration_failed', 'Could not inspect the session schema.' );
+		}
+		$remaining = 0;
+		if ( $legacy ) {
+			$row = $this->fetch_row( $this->db()->prepare( 'SELECT COUNT(*) AS remaining FROM %i WHERE LENGTH(messages) > 0', $this->table_name() ) );
+			if ( null === $row ) {
+				return new \WP_Error( 'agents_session_migration_failed', 'Could not verify the legacy backlog.' );
+			}
+			$remaining = self::int_value( $row['remaining'] );
+		}
+		return array(
+			'remaining'     => $remaining,
+			'legacy_column' => $legacy,
+		);
+	}
+
+	/**
+	 * Run one migration batch under a shared lease. Call from a background runner or CLI.
+	 *
+	 * @param int $limit Maximum sessions to migrate in this invocation (capped at 100).
+	 * @return array{migrated:int,remaining:int,complete:bool}|\WP_Error Progress or the first failure.
+	 */
+	public function migrate_legacy_transcripts( int $limit ): array|\WP_Error {
+		if ( ! $this->maybe_install_schema() ) {
+			return new \WP_Error( 'agents_session_schema', 'Could not upgrade the session schema.' );
+		}
+
+		$db    = $this->db();
+		$lease = ( time() + 900 ) . ':' . self::uuid4();
+		// Compare-and-set directly against the options table, not the object cache.
+		$sql = 'INSERT INTO %i (option_name, option_value, autoload) VALUES (%s, %s, %s) ON DUPLICATE KEY UPDATE option_value = CASE WHEN CAST(SUBSTR(option_value, 1, 10) AS UNSIGNED) <= %d THEN %s ELSE option_value END';
+		if ( false === $this->execute( $db->prepare( $sql, $db->options, self::ROW_MIGRATION_LEASE, $lease, 'no', time(), $lease ) ) ) {
+			return new \WP_Error( 'agents_session_migration_failed', 'Could not acquire the message migration lease.' );
+		}
+		$held = $this->fetch_row( $db->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $db->options, self::ROW_MIGRATION_LEASE ) );
+		if ( $this->query_failed() ) {
+			return new \WP_Error( 'agents_session_migration_failed', 'Could not verify the message migration lease.' );
+		}
+		if ( ( $held['option_value'] ?? null ) !== $lease ) {
+			$status = $this->inspect_legacy_transcripts();
+			return is_wp_error( $status ) ? $status : array(
+				'migrated'  => 0,
+				'remaining' => $status['remaining'],
+				'complete'  => ! $status['legacy_column'],
+			);
+		}
+		try {
+			return $this->drain_legacy_transcripts( max( 0, min( 100, $limit ) ) );
+		} finally {
+			$this->execute( $db->prepare( 'DELETE FROM %i WHERE option_name = %s AND option_value = %s', $db->options, self::ROW_MIGRATION_LEASE, $lease ) );
+		}
+	}
+
+	/** @return array{migrated:int,remaining:int,complete:bool}|\WP_Error */
+	private function drain_legacy_transcripts( int $limit ): array|\WP_Error {
+		$db     = $this->db();
+		$legacy = null !== $this->legacy_column();
+		if ( $this->query_failed() ) {
+			return new \WP_Error( 'agents_session_migration_failed', 'Could not inspect the session schema.' );
+		}
+		$migrated  = 0;
+		$remaining = 0;
+		if ( $legacy ) {
+			// The nonempty source values are the durable backlog. Every committed
+			// conversion removes one, including conversions by normal writes.
+			$rows = $this->fetch_rows( $db->prepare( 'SELECT id, session_id FROM %i WHERE LENGTH(messages) > 0 ORDER BY id LIMIT %d', $this->table_name(), $limit ) );
+			if ( $this->query_failed() ) {
+				return new \WP_Error( 'agents_session_migration_failed', 'Could not enumerate legacy sessions.' );
+			}
+			$deadline = time() + 20;
+			foreach ( $rows as $candidate ) {
+				$converted = false;
+				$success   = $this->transaction(
+					function () use ( $candidate, &$converted ): bool {
+						$row = $this->lock_transcript_row( self::string_value( $candidate['session_id'] ) );
+						if ( null === $row || $candidate['id'] !== $row['id'] || '' === self::string_value( $row['messages'] ?? '' ) ) {
+							return ! $this->query_failed();
+						}
+						$converted = $this->convert_legacy_row( $row );
+						return $converted;
+					}
+				);
+				if ( ! $success ) {
+					return new \WP_Error( 'agents_session_migration_failed', sprintf( 'Could not migrate session row %d. The legacy column was retained.', self::int_value( $candidate['id'] ) ) );
+				}
+				$migrated += $converted ? 1 : 0;
+				if ( time() >= $deadline ) {
+					break;
+				}
+			}
+			$status = $this->inspect_legacy_transcripts();
+			if ( is_wp_error( $status ) ) {
+				return $status;
+			}
+			$remaining = $status['remaining'];
+			if ( 0 === $remaining && $status['legacy_column'] && false === $this->execute( $db->prepare( 'ALTER TABLE %i DROP COLUMN messages', $this->table_name() ) ) ) {
+				return new \WP_Error( 'agents_session_migration_failed', 'Could not drop the migrated legacy column.' );
+			}
+		}
+		if ( 0 === $remaining ) {
+			delete_option( self::ROW_MIGRATION_OPTION );
+		}
+		return array(
+			'migrated'  => $migrated,
+			'remaining' => $remaining,
+			'complete'  => 0 === $remaining,
+		);
+	}
+
+	/** @param array<string,mixed> $row Session row locked by the caller's transaction. */
+	private function convert_legacy_row( array $row ): bool {
+		$raw = self::string_value( $row['messages'] ?? '' );
+		return '' === $raw || (
+			$this->import_messages( $row, $raw, self::string_value( $row['updated_gmt'] ) )
+			&& 1 === $this->execute( $this->db()->prepare( "UPDATE %i SET messages = '' WHERE id = %d", $this->table_name(), self::int_value( $row['id'] ) ) )
+		);
+	}
+
+	/**
+	 * @param string      $session_id Session identifier.
+	 * @param list<mixed> $messages Legacy items in transcript order.
+	 * @param int         $offset   Position of the first item in the transcript.
+	 * @return list<mixed>
+	 */
+	private function with_legacy_item_ids( string $session_id, array $messages, int $offset = 0 ): array {
+		foreach ( $messages as $index => &$message ) {
+			if ( is_array( $message ) && ! ( is_string( $message['id'] ?? null ) && '' !== $message['id'] ) ) {
+				$message['id'] = hash( 'sha256', $session_id . ':' . ( $offset + $index ) );
+			}
+		}
+		return $messages;
+	}
+
+	/** @param array<string,mixed> $row Session row being imported. */
+	private function import_messages( array $row, string $raw, ?string $activity ): bool {
+		$messages = $this->decode_messages( $raw );
+		$id       = self::int_value( $row['id'] );
+		$db       = $this->db();
+		$created  = self::string_value( $row['created_gmt'] );
+		if ( is_wp_error( $messages ) ) {
+			// Preserve malformed bytes in a reserved row, never expose them as an item.
+			if ( ! $this->replace_messages( $id, array(), $created ) || 1 !== $this->execute( $db->prepare( "INSERT INTO %i (session_id, sequence, item_id, role, type, content, payload, metadata, envelope, created_gmt) VALUES (%d, 0, '', '', '', '', '', '', %s, %s)", $this->messages_table_name(), $id, $raw, $created ) ) ) {
+				return false;
+			}
+			$count = -1;
+		} else {
+			if ( ! $this->replace_messages( $id, $this->with_legacy_item_ids( self::string_value( $row['session_id'] ), $messages ), $created ) ) {
+				return false;
+			}
+			$count = count( $messages );
+		}
+		return false !== $this->execute( $db->prepare( "UPDATE %i SET message_count = NULLIF(%d, -1), last_activity_gmt = NULLIF(%s, '') WHERE id = %d", $this->table_name(), $count, 0 === $count ? '' : ( $activity ?? '' ), $id ) );
 	}
 
 	/* ----------------------------- Internals ------------------------------ */
@@ -495,11 +839,11 @@ KEY owner_scope_created (owner_scope,created_gmt)
 	 * Nullable text columns are written through NULLIF so an empty value is
 	 * stored as SQL NULL; the nullable integers use a presence flag.
 	 *
-	 * @param array{session_id:string,source_post_id:int|null,owner_scope:string,workspace_type:string,workspace_id:string,owner_type:string,owner_key:string,agent_slug:string,context:string,title:string,messages:string,metadata:string,provider:string,model:string,provider_response_id:string|null,token_id:int|null,last_read_at:string|null,expires_at:string|null,created_gmt:string,updated_gmt:string} $row Row values.
+	 * @param array{session_id:string,source_post_id:int|null,owner_scope:string,workspace_type:string,workspace_id:string,owner_type:string,owner_key:string,agent_slug:string,context:string,title:string,scope:string,parent_session_id:string|null,metadata:string,provider:string,model:string,provider_response_id:string|null,token_id:int|null,last_read_at:string|null,expires_at:string|null,created_gmt:string,updated_gmt:string} $row Row values.
 	 */
 	private function insert_row( array $row ): bool {
-		$sql = 'INSERT INTO %i (session_id, source_post_id, owner_scope, workspace_type, workspace_id, owner_type, owner_key, agent_slug, context, title, messages, metadata, provider, model, provider_response_id, token_id, last_read_at, expires_at, created_gmt, updated_gmt)'
-			. " VALUES (%s, NULLIF(%d, 0), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULLIF(%s, ''), CASE WHEN %d = 1 THEN %d ELSE NULL END, NULLIF(%s, ''), NULLIF(%s, ''), %s, %s)";
+		$sql = 'INSERT INTO %i (session_id, source_post_id, owner_scope, workspace_type, workspace_id, owner_type, owner_key, agent_slug, context, title, scope, parent_session_id, metadata, provider, model, provider_response_id, token_id, last_read_at, expires_at, created_gmt, updated_gmt)'
+			. " VALUES (%s, NULLIF(%d, 0), %s, %s, %s, %s, %s, %s, %s, %s, %s, NULLIF(%s, ''), %s, %s, %s, NULLIF(%s, ''), CASE WHEN %d = 1 THEN %d ELSE NULL END, NULLIF(%s, ''), NULLIF(%s, ''), %s, %s)";
 
 		$result = $this->execute(
 			$this->db()->prepare(
@@ -515,7 +859,8 @@ KEY owner_scope_created (owner_scope,created_gmt)
 				$row['agent_slug'],
 				$row['context'],
 				$row['title'],
-				$row['messages'],
+				$row['scope'],
+				$row['parent_session_id'] ?? '',
 				$row['metadata'],
 				$row['provider'],
 				$row['model'],
@@ -531,6 +876,147 @@ KEY owner_scope_created (owner_scope,created_gmt)
 		return 1 === $result;
 	}
 
+	/** @param callable():bool $write Atomic group of table writes. */
+	private function transaction( callable $write ): bool {
+		if ( false === $this->execute( 'START TRANSACTION' ) ) {
+			return false;
+		}
+		$committed = false;
+		try {
+			$committed = $write() && false !== $this->execute( 'COMMIT' );
+			return $committed;
+		} finally {
+			if ( ! $committed ) {
+				$this->execute( 'ROLLBACK' );
+			}
+		}
+	}
+
+	/** @param list<mixed> $messages Full transcript. */
+	private function replace_messages( int $id, array $messages, string $now ): bool {
+		if ( false === $this->execute( $this->db()->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->messages_table_name(), $id ) ) ) {
+			return false;
+		}
+		return $this->insert_message_tail( $id, 0, $messages, $now, 20 );
+	}
+
+	/**
+	 * @param array<mixed> $messages   New items in transcript order.
+	 * @param positive-int $batch_size Maximum items per INSERT.
+	 */
+	private function insert_message_tail( int $id, int $offset, array $messages, string $now, int $batch_size = 100 ): bool {
+		foreach ( array_chunk( $messages, $batch_size ) as $batch ) {
+			if ( ! $this->insert_messages( $id, $offset, $batch, $now ) ) {
+				return false;
+			}
+			$offset += count( $batch );
+		}
+		return true;
+	}
+
+	/** Check the old boundary for the growing whole-transcript path with one indexed lookup. */
+	private function matches_transcript_boundary( int $id, int $count, mixed $incoming ): bool {
+		$db  = $this->db();
+		$row = $this->fetch_row( $db->prepare( 'SELECT item_id, envelope FROM %i WHERE session_id = %d AND sequence = %d', $this->messages_table_name(), $id, $count ) );
+		if ( null === $row ) {
+			return false;
+		}
+		$incoming_id = is_array( $incoming ) ? $incoming['id'] ?? null : null;
+		$has_id      = is_string( $incoming_id ) && '' !== $incoming_id;
+		if ( $has_id && $incoming_id !== $row['item_id'] ) {
+			return false;
+		}
+		$stored = json_decode( self::string_value( $row['envelope'] ), true );
+		if ( JSON_ERROR_NONE !== json_last_error() ) {
+			return false;
+		}
+		if ( ! is_array( $incoming ) || ! is_array( $stored ) ) {
+			return $incoming === $stored;
+		}
+		if ( ! $has_id ) {
+			unset( $incoming['id'], $stored['id'] );
+		}
+		if ( $incoming === $stored ) {
+			return true;
+		}
+		try {
+			// The loop normalizes old plain messages before persisting the turn.
+			return WP_Agent_Message::normalize( $stored ) === $incoming;
+		} catch ( \InvalidArgumentException $error ) {
+			return false;
+		}
+	}
+
+	/** @param array<mixed> $messages Items to insert in transcript order. */
+	private function insert_messages( int $id, int $offset, array $messages, string $now ): bool {
+		$values = array( $this->messages_table_name() );
+		$tuples = array();
+		foreach ( $messages as $message ) {
+			$item    = is_array( $message ) ? $message : array();
+			$item_id = is_string( $item['id'] ?? null ) && '' !== $item['id'] ? $item['id'] : self::uuid4();
+			if ( is_array( $message ) ) {
+				$message['id'] = $item_id;
+			}
+			// Keep the original envelope (including unknown fields and field presence)
+			// while materializing the canonical parts for row-oriented consumers.
+			$envelope = wp_json_encode( $message, JSON_PRESERVE_ZERO_FRACTION );
+			$content  = wp_json_encode( $item['content'] ?? null, JSON_PRESERVE_ZERO_FRACTION );
+			$payload  = wp_json_encode( $item['payload'] ?? null, JSON_PRESERVE_ZERO_FRACTION );
+			$metadata = wp_json_encode( $item['metadata'] ?? null, JSON_PRESERVE_ZERO_FRACTION );
+			if ( ! is_string( $envelope ) || ! is_string( $content ) || ! is_string( $payload ) || ! is_string( $metadata ) ) {
+				return false;
+			}
+			$created  = is_string( $item['created_at'] ?? null ) ? strtotime( $item['created_at'], 0 ) : false;
+			$tuples[] = '(%d, %d, %s, %s, %s, %s, %s, %s, %s, %s)';
+			array_push( $values, $id, ++$offset, $item_id, self::string_value( $item['role'] ?? '' ), self::string_value( $item['type'] ?? '' ), $content, $payload, $metadata, $envelope, false === $created ? $now : gmdate( 'Y-m-d H:i:s', $created ) );
+		}
+		$sql = 'INSERT INTO %i (session_id, sequence, item_id, role, type, content, payload, metadata, envelope, created_gmt) VALUES ' . implode( ', ', $tuples );
+		return count( $messages ) === $this->execute( $this->db()->prepare( $sql, ...$values ) );
+	}
+
+	/**
+	 * @param array<string,mixed> $row Session summary.
+	 * @return array{messages:list<mixed>,next_cursor:int|null}|\WP_Error
+	 */
+	private function message_page( array $row, int $cursor, int $limit ): array|\WP_Error {
+		$error  = new \WP_Error( 'agents_conversation_transcript_undecodable', 'The stored conversation transcript could not be decoded.' );
+		$legacy = self::string_value( $row['messages'] ?? '' );
+		if ( '' !== $legacy ) {
+			$messages = $this->decode_messages( $legacy );
+			if ( is_wp_error( $messages ) ) {
+				return $messages;
+			}
+			return array(
+				'messages'    => $this->with_legacy_item_ids( self::string_value( $row['session_id'] ), array_slice( $messages, $cursor, $limit ), $cursor ),
+				'next_cursor' => $limit < count( $messages ) - $cursor ? $cursor + $limit : null,
+			);
+		}
+		if ( null === $row['message_count'] ) {
+			return $error;
+		}
+		$db       = $this->db();
+		$count    = self::int_value( $row['message_count'] );
+		$messages = array();
+		$next     = null;
+		if ( $cursor < $count ) {
+			$rows = $this->fetch_rows( $db->prepare( 'SELECT sequence, envelope FROM %i WHERE session_id = %d AND sequence > %d AND sequence <= %d ORDER BY sequence LIMIT %d', $this->messages_table_name(), self::int_value( $row['id'] ), $cursor, $count, $limit ) );
+			if ( count( $rows ) !== min( $limit, $count - $cursor ) ) {
+				return $error;
+			}
+			foreach ( $rows as $message ) {
+				$messages[] = json_decode( self::string_value( $message['envelope'] ), true );
+				if ( JSON_ERROR_NONE !== json_last_error() ) {
+					return $error;
+				}
+			}
+			$next = $cursor + count( $messages );
+		}
+		return array(
+			'messages'    => $messages,
+			'next_cursor' => null !== $next && $next < $count ? $next : null,
+		);
+	}
+
 	/**
 	 * Run a prepared write.
 	 *
@@ -543,6 +1029,15 @@ KEY owner_scope_created (owner_scope,created_gmt)
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- Callers pass $wpdb->prepare() output.
 		return $this->db()->query( $sql );
+	}
+
+	/**
+	 * Whether the last query on this connection reported an error.
+	 *
+	 * @phpstan-impure
+	 */
+	private function query_failed(): bool {
+		return '' !== $this->db()->last_error;
 	}
 
 	/**
@@ -581,8 +1076,20 @@ KEY owner_scope_created (owner_scope,created_gmt)
 	}
 
 	/** @return array<string,mixed>|null */
-	private function find_row( string $session_id ): ?array {
+	private function find_row( string $session_id, bool $load_transcript = false ): ?array {
 		if ( '' === trim( $session_id ) ) {
+			return null;
+		}
+		$legacy = $load_transcript && false !== get_option( self::ROW_MIGRATION_OPTION );
+		$sql    = 'SELECT ' . ( $legacy ? '*' : self::SESSION_COLUMNS ) . ' FROM %i WHERE session_id = %s';
+		return $this->fetch_row( $this->db()->prepare( $sql, $this->table_name(), $session_id ) );
+	}
+
+	/** @return array<string,mixed>|null Session row locked until the current transaction ends. */
+	private function lock_transcript_row( string $session_id ): ?array {
+		// A no-op UPDATE takes the lock on both MySQL and SQLite before we
+		// read the legacy value. It still works if the worker dropped the column.
+		if ( false === $this->execute( $this->db()->prepare( 'UPDATE %i SET message_count = message_count WHERE session_id = %s', $this->table_name(), $session_id ) ) ) {
 			return null;
 		}
 		return $this->fetch_row( $this->db()->prepare( 'SELECT * FROM %i WHERE session_id = %s', $this->table_name(), $session_id ) );
@@ -594,7 +1101,7 @@ KEY owner_scope_created (owner_scope,created_gmt)
 	 * @param array<string,mixed> $row Raw table row.
 	 * @return array<string,mixed>
 	 */
-	private function session_array( array $row ): array {
+	private function session_array( array $row, bool $include_messages = true ): array {
 		$metadata_raw = self::string_value( $row['metadata'] ?? '' );
 		$metadata     = '' !== $metadata_raw ? json_decode( $metadata_raw, true ) : array();
 		if ( ! is_array( $metadata ) ) {
@@ -612,8 +1119,6 @@ KEY owner_scope_created (owner_scope,created_gmt)
 			$context = 'chat';
 		}
 
-		$messages = $this->decode_messages( self::string_value( $row['messages'] ?? '' ) );
-
 		$session = array(
 			'session_id'           => self::string_value( $row['session_id'] ?? '' ),
 			'workspace_type'       => self::string_value( $row['workspace_type'] ?? '' ),
@@ -623,7 +1128,10 @@ KEY owner_scope_created (owner_scope,created_gmt)
 			'user_id'              => self::OWNER_TYPE_USER === $owner_type ? (int) $owner_key : 0,
 			'agent_slug'           => self::string_value( $row['agent_slug'] ?? '' ),
 			'title'                => self::string_value( $row['title'] ?? '' ),
-			'messages'             => is_wp_error( $messages ) ? null : $messages,
+			'scope'                => self::string_value( $row['scope'] ?? '' ),
+			'parent_session_id'    => self::nullable_string( $row['parent_session_id'] ?? null ),
+			'message_count'        => null === $row['message_count'] ? null : self::int_value( $row['message_count'] ),
+			'last_activity_at'     => self::nullable_string( $row['last_activity_gmt'] ?? null ),
 			'metadata'             => $metadata,
 			'provider'             => self::string_value( $row['provider'] ?? '' ),
 			'model'                => self::string_value( $row['model'] ?? '' ),
@@ -636,17 +1144,44 @@ KEY owner_scope_created (owner_scope,created_gmt)
 			'expires_at'           => self::nullable_string( $row['expires_at'] ?? null ),
 		);
 
-		if ( is_wp_error( $messages ) ) {
-			$session['messages_error'] = $messages->get_error_code();
+		if ( ! $include_messages ) {
+			return $session;
 		}
 
+		$legacy = self::string_value( $row['messages'] ?? '' );
+		if ( '' !== $legacy ) {
+			$messages                    = $this->decode_messages( $legacy );
+			$session['message_count']    = is_wp_error( $messages ) ? null : count( $messages );
+			$session['last_activity_at'] = 0 === $session['message_count'] ? null : $session['updated_at'];
+			$session['messages']         = is_wp_error( $messages ) ? null : $this->with_legacy_item_ids( self::string_value( $row['session_id'] ), $messages );
+			if ( is_wp_error( $messages ) ) {
+				$session['messages_error'] = $messages->get_error_code();
+			}
+			return $session;
+		}
+
+		$messages = array();
+		$cursor   = 0;
+		do {
+			$page = $this->message_page( $row, $cursor, 100 );
+			if ( is_wp_error( $page ) ) {
+				$session['messages']       = null;
+				$session['messages_error'] = $page->get_error_code();
+				return $session;
+			}
+			foreach ( $page['messages'] as $message ) {
+				$messages[] = $message;
+			}
+			$cursor = $page['next_cursor'];
+		} while ( null !== $cursor );
+		$session['messages'] = $messages;
 		return $session;
 	}
 
 	/**
 	 * Decode a stored transcript.
 	 *
-	 * @return array<int,mixed>|\WP_Error Messages, or an error when the stored
+	 * @return list<mixed>|\WP_Error Messages, or an error when the stored
 	 *                                    content is not a JSON array.
 	 */
 	private function decode_messages( string $raw ): array|\WP_Error {
