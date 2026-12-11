@@ -294,20 +294,46 @@ UNIQUE KEY session_sequence (session_id,sequence)
 
 		return $this->transaction(
 			function () use ( $session_id, $messages ): bool {
-				if ( false !== get_option( self::ROW_MIGRATION_OPTION ) ) {
-					$row = $this->lock_transcript_row( $session_id );
-					if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time() || ! $this->convert_legacy_row( $row ) ) {
-						return false;
-					}
-				}
-				$db  = $this->db();
-				$now = self::now();
-				// Allocate the sequence range while locking the summary row until commit.
-				if ( 1 !== $this->execute( $db->prepare( 'UPDATE %i SET message_count = message_count + %d, updated_gmt = %s, last_activity_gmt = %s WHERE session_id = %s AND message_count IS NOT NULL AND lock_expires_at <= %d', $this->table_name(), count( $messages ), $now, $now, $session_id, time() ) ) ) {
+				$row = $this->lock_transcript_row( $session_id );
+				if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time() ) {
 					return false;
 				}
-				$row = $this->find_row( $session_id );
-				return null !== $row && $this->insert_message_tail( self::int_value( $row['id'] ), self::int_value( $row['message_count'] ) - count( $messages ), $messages, $now );
+
+				$id      = self::int_value( $row['id'] );
+				$count   = $row['message_count'];
+				$raw     = self::string_value( $row['messages'] ?? '' );
+				$migrate = '' !== $raw && false !== get_option( self::ROW_MIGRATION_OPTION );
+				$legacy  = array();
+				if ( $migrate ) {
+					// Inspect legacy items without converting an all-duplicate page.
+					$legacy = $this->decode_messages( $raw );
+					if ( is_wp_error( $legacy ) ) {
+						return false;
+					}
+					$legacy = $this->with_legacy_item_ids( self::string_value( $row['session_id'] ), $legacy );
+					$count  = count( $legacy );
+				}
+				if ( null === $count ) {
+					return false;
+				}
+
+				$messages = $this->unseen_messages( $id, $messages, $legacy );
+				if ( null === $messages ) {
+					return false;
+				}
+				if ( array() === $messages ) {
+					return true;
+				}
+				if ( $migrate && ! $this->convert_legacy_row( $row ) ) {
+					return false;
+				}
+
+				$db  = $this->db();
+				$now = self::now();
+				if ( 1 !== $this->execute( $db->prepare( 'UPDATE %i SET message_count = message_count + %d, updated_gmt = %s, last_activity_gmt = %s WHERE id = %d', $this->table_name(), count( $messages ), $now, $now, $id ) ) ) {
+					return false;
+				}
+				return $this->insert_message_tail( $id, self::int_value( $count ), $messages, $now );
 			}
 		);
 	}
@@ -892,6 +918,58 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		}
 	}
 
+	/**
+	 * Filter a page while the session row is locked. IDs are opaque strings.
+	 *
+	 * @param int                      $id       Session row ID.
+	 * @param list<array<string,mixed>> $messages Incoming page.
+	 * @param list<mixed>              $legacy   Items not yet migrated to message rows.
+	 * @return list<array<string,mixed>>|null Filtered page, or null on lookup failure.
+	 */
+	private function unseen_messages( int $id, array $messages, array $legacy ): ?array {
+		$ids = array();
+		foreach ( $messages as $message ) {
+			$item_id = $message['id'] ?? null;
+			if ( is_string( $item_id ) && '' !== $item_id ) {
+				$ids[] = $item_id;
+			}
+		}
+		if ( array() === $ids ) {
+			return $messages;
+		}
+
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%s' ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the placeholders are generated.
+		$sql = $this->db()->prepare( "SELECT item_id FROM %i WHERE session_id = %d AND item_id IN ({$placeholders})", $this->messages_table_name(), $id, ...$ids );
+		if ( null === $sql || '' === $sql ) {
+			return null;
+		}
+		$rows = $this->fetch_rows( $sql );
+		if ( $this->query_failed() ) {
+			return null;
+		}
+
+		$seen = array();
+		foreach ( array_merge( array_column( $rows, 'item_id' ), array_column( $legacy, 'id' ) ) as $item_id ) {
+			if ( is_string( $item_id ) ) {
+				$seen[ $item_id ] = true;
+			}
+		}
+
+		$page = array();
+		foreach ( $messages as $message ) {
+			$item_id = $message['id'] ?? null;
+			if ( is_string( $item_id ) && '' !== $item_id ) {
+				if ( isset( $seen[ $item_id ] ) ) {
+					continue;
+				}
+				$seen[ $item_id ] = true;
+			}
+			$page[] = $message;
+		}
+		return $page;
+	}
+
 	/** @param list<mixed> $messages Full transcript. */
 	private function replace_messages( int $id, array $messages, string $now ): bool {
 		if ( false === $this->execute( $this->db()->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->messages_table_name(), $id ) ) ) {
@@ -1087,8 +1165,8 @@ UNIQUE KEY session_sequence (session_id,sequence)
 
 	/** @return array<string,mixed>|null Session row locked until the current transaction ends. */
 	private function lock_transcript_row( string $session_id ): ?array {
-		// A no-op UPDATE takes the lock on both MySQL and SQLite before we
-		// read the legacy value. It still works if the worker dropped the column.
+		// A no-op UPDATE takes the lock on both MySQL and SQLite without changing
+		// the summary. SELECT * also works if the worker dropped the legacy column.
 		if ( false === $this->execute( $this->db()->prepare( 'UPDATE %i SET message_count = message_count WHERE session_id = %s', $this->table_name(), $session_id ) ) ) {
 			return null;
 		}

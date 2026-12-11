@@ -111,9 +111,13 @@ interface WP_Agent_Conversation_Store {
 	/**
 	 * Append a page of items without replacing existing items or session metadata.
 	 *
+	 * Messages whose `id` already exists in the session are skipped, so replays are safe.
+	 * Only non-empty string IDs are deduplicated, and the first occurrence in a page wins.
+	 * Messages without such an ID are always appended.
+	 *
 	 * @param string                   $session_id Session identifier.
 	 * @param list<array<string,mixed>> $messages   Items in append order.
-	 * @return bool True if the entire page was written.
+	 * @return bool True if all new items were appended, including when every item was skipped.
 	 */
 	public function append_messages( string $session_id, array $messages ): bool;
 

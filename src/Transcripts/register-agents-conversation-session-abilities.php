@@ -61,7 +61,7 @@ add_action(
 			),
 			AGENTS_APPEND_CONVERSATION_SESSION_ABILITY => array(
 				'label'            => 'Append Conversation Session Messages',
-				'description'      => 'Append a page of messages to a session owned by the current principal.',
+				'description'      => 'Append a page of messages to a session owned by the current principal. Messages whose `id` already exists in the session are skipped, so replays are safe.',
 				'input_schema'     => agents_conversation_session_append_input_schema(),
 				'output_schema'    => agents_conversation_session_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_append_conversation_session',
