@@ -54,7 +54,7 @@ The filter selects one of two built-in backends by name. Any other value, includ
 | Value | Store | Storage |
 |---|---|---|
 | `'posts'` | `WP_Agent_Cpt_Conversation_Store` | `agents_api_session` posts + post meta |
-| `'table'` | `WP_Agent_Table_Conversation_Store` | one per-site `{$wpdb->prefix}agents_api_sessions` table |
+| `'table'` | `WP_Agent_Table_Conversation_Store` | per-site `{$wpdb->prefix}agents_api_sessions` and `{$wpdb->prefix}agents_api_session_messages` tables |
 
 The table backend keeps agent transcripts out of `wp_posts`. Content restores, sync
 and stats tooling that read posts then leave sessions alone, and transcripts are plain
@@ -63,11 +63,18 @@ undecodable-row result and fallback priority as the post-type store. Its schema 
 installed through `dbDelta` only when `'table'` is selected, and is tracked by the
 `agents_api_sessions_schema_version` option. The lock is one conditional `UPDATE`.
 
+On upgrade from longtext transcripts, new sessions use message rows immediately.
+Accessing an existing transcript imports only that session, in a transaction. WP-Cron
+migrates the remaining sessions in leased, checkpointed batches and drops the legacy
+column once no transcripts remain. If WP-Cron is disabled or you want to drain the
+backlog manually, repeat `wp agents sessions migrate-messages [--batch-size=<number>]`
+until it reports completion. Conversation writers can keep running.
+
 Selecting `'table'` also moves sessions saved by the `'posts'` backend, the way plugin
 schema upgrades converge on the first load after a deploy. On `init`, while the table
 store is the active conversation store, each request moves one batch of session posts
-(20). Each session is copied verbatim, read back, compared, and only then is its post
-deleted. The `agents_api_sessions_migration` option holds the last processed post ID
+(20). Each session is copied, read back, compared (allowing the table to assign IDs
+to unkeyed items), and only then is its post deleted. The `agents_api_sessions_migration` option holds the last processed post ID
 and becomes `'done'` once nothing is left, so afterwards each request pays one
 autoloaded option read. A post that fails to migrate is left in place and skipped.
 

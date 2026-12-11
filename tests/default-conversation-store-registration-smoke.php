@@ -175,23 +175,32 @@ echo "\n[3] 'table' selects the table store and installs its schema:\n";
 $resolved = smoke_resolve( 'table' );
 smoke_assert( WP_Agent_Table_Conversation_Store::class, is_object( $resolved['store'] ) ? get_class( $resolved['store'] ) : null, "'table' resolves the table store", $failures, $passes );
 smoke_assert( false, $resolved['post_type'], "'table' does not register the post type", $failures, $passes );
-smoke_assert( 1, count( $GLOBALS['__dbdelta'] ), 'dbDelta runs once for the table backend', $failures, $passes );
+smoke_assert( 2, count( $GLOBALS['__dbdelta'] ), 'dbDelta installs both tables', $failures, $passes );
 smoke_assert( true, str_contains( (string) ( $GLOBALS['__dbdelta'][0] ?? '' ), 'CREATE TABLE wp_agents_api_sessions (' ), 'schema targets {prefix}agents_api_sessions', $failures, $passes );
 smoke_assert( false, (bool) preg_match( '/\b(COMMENT|ENGINE)\b/i', (string) ( $GLOBALS['__dbdelta'][0] ?? '' ) ), 'schema has no COMMENT or ENGINE clauses', $failures, $passes );
 smoke_assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION, get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'schema version option stored', $failures, $passes );
 smoke_resolve( 'table' );
-smoke_assert( 1, count( $GLOBALS['__dbdelta'] ), 'schema is not reinstalled once the version matches', $failures, $passes );
+smoke_assert( 2, count( $GLOBALS['__dbdelta'] ), 'schema is not reinstalled once the version matches', $failures, $passes );
 smoke_assert( 'done', get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ), 'with no session posts left, the automatic migration marks itself done', $failures, $passes );
 
 echo "\n[4] A host store at the default priority still wins:\n";
 $host = new class() implements WP_Agent_Conversation_Store {
-	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		return 'host';
 	}
 	public function list_sessions( WP_Agent_Workspace_Scope $workspace, int $user_id, array $args = array() ): array {
 		return array();
 	}
-	public function get_session( string $session_id ): ?array {
+	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
+		$session = $this->get_session( $session_id );
+		return null === $session ? null : array( 'messages' => array_slice( $session['messages'] ?? array(), $cursor, $limit ), 'next_cursor' => null );
+	}
+
+	public function append_messages( string $session_id, array $messages ): bool {
+		return false;
+	}
+
+	public function get_session( string $session_id, bool $include_messages = true ): ?array {
 		return null;
 	}
 	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool {

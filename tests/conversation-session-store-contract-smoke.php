@@ -43,7 +43,7 @@ $store = new class() implements WP_Agent_Principal_Conversation_Session_Reader {
 	/** @var array<string,array<string,mixed>> */
 	private array $sessions = array();
 
-	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		$session_id = 'fake-' . ( count( $this->sessions ) + 1 );
 		$now        = '2026-06-03T00:00:00Z';
 
@@ -71,7 +71,7 @@ $store = new class() implements WP_Agent_Principal_Conversation_Session_Reader {
 		return $session_id;
 	}
 
-	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		return $this->create_session_for_owner( $workspace, array( 'type' => WP_Agent_Execution_Principal::OWNER_TYPE_USER, 'key' => (string) $user_id ), $agent_slug, $metadata, $context );
 	}
 
@@ -130,7 +130,16 @@ $store = new class() implements WP_Agent_Principal_Conversation_Session_Reader {
 			: null;
 	}
 
-	public function get_session( string $session_id ): ?array {
+	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
+		$session = $this->get_session( $session_id );
+		return null === $session ? null : array( 'messages' => array_slice( $session['messages'] ?? array(), $cursor, $limit ), 'next_cursor' => null );
+	}
+
+	public function append_messages( string $session_id, array $messages ): bool {
+		return false;
+	}
+
+	public function get_session( string $session_id, bool $include_messages = true ): ?array {
 		return $this->sessions[ $session_id ] ?? null;
 	}
 

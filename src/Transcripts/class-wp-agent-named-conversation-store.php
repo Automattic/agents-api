@@ -20,5 +20,5 @@ interface WP_Agent_Named_Conversation_Store extends WP_Agent_Principal_Conversat
 	 * @param array{type:string,key:string} $owner Conversation owner.
 	 * @param array<string,mixed>          $metadata Session metadata.
 	 */
-	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array() ): string;
+	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $scope = '', ?string $parent_session_id = null ): string;
 }

@@ -35,9 +35,11 @@ interface WP_Agent_Principal_Conversation_Store extends WP_Agent_Conversation_St
 	 * @param string                       $agent_slug Registered agent slug, or empty string for agent-less sessions.
 	 * @param array<mixed>                        $metadata   Arbitrary session metadata (JSON-serializable).
 	 * @param string                       $context    Execution mode. An opaque, consumer-defined string. The substrate treats `chat`/`interactive`/`rest` as interactive and every other value as non-interactive; it never enumerates consumer automation modes.
+	 * @param string      $scope Opaque grouping key, up to 191 characters.
+	 * @param string|null $parent_session_id Optional opaque parent session ID.
 	 * @return string Session ID (UUIDv4), or empty string on failure.
 	 */
-	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string;
+	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string;
 
 	/**
 	 * List transcript sessions for one workspace/principal-owner pair.

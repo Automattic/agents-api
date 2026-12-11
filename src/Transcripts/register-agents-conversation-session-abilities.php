@@ -17,6 +17,7 @@ defined( 'ABSPATH' ) || exit;
 
 const AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY        = 'agents/list-conversation-sessions';
 const AGENTS_GET_CONVERSATION_SESSION_ABILITY          = 'agents/get-conversation-session';
+const AGENTS_APPEND_CONVERSATION_SESSION_ABILITY       = 'agents/append-conversation-session';
 const AGENTS_CREATE_CONVERSATION_SESSION_ABILITY       = 'agents/create-conversation-session';
 const AGENTS_UPDATE_CONVERSATION_SESSION_TITLE_ABILITY = 'agents/update-conversation-session-title';
 const AGENTS_DELETE_CONVERSATION_SESSION_ABILITY       = 'agents/delete-conversation-session';
@@ -53,10 +54,18 @@ add_action(
 			AGENTS_GET_CONVERSATION_SESSION_ABILITY    => array(
 				'label'            => 'Get Conversation Session',
 				'description'      => 'Read one conversation session owned by the current principal.',
-				'input_schema'     => agents_conversation_session_id_input_schema(),
+				'input_schema'     => agents_conversation_session_page_input_schema(),
 				'output_schema'    => agents_conversation_session_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_get_conversation_session',
 				'annotations'      => array( 'idempotent' => true ),
+			),
+			AGENTS_APPEND_CONVERSATION_SESSION_ABILITY => array(
+				'label'            => 'Append Conversation Session Messages',
+				'description'      => 'Append a page of messages to a session owned by the current principal.',
+				'input_schema'     => agents_conversation_session_append_input_schema(),
+				'output_schema'    => agents_conversation_session_output_schema(),
+				'execute_callback' => __NAMESPACE__ . '\\agents_append_conversation_session',
+				'annotations'      => array( 'idempotent' => false ),
 			),
 			AGENTS_CREATE_CONVERSATION_SESSION_ABILITY => array(
 				'label'            => 'Create Conversation Session',
@@ -138,9 +147,8 @@ function agents_list_conversation_sessions( array $input ) {
 	}
 
 	$args = array(
-		'limit'            => 50,
-		'offset'           => 0,
-		'include_messages' => false,
+		'limit'  => 50,
+		'offset' => 0,
 	);
 	if ( isset( $input['limit'] ) ) {
 		$args['limit'] = max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ) ) );
@@ -153,6 +161,12 @@ function agents_list_conversation_sessions( array $input ) {
 	}
 	if ( isset( $input['context'] ) ) {
 		$args['context'] = agents_conversation_sessions_string_value( $input['context'] );
+	}
+
+	foreach ( array( 'scope', 'parent_session_id' ) as $filter ) {
+		if ( isset( $input[ $filter ] ) ) {
+			$args[ $filter ] = agents_conversation_sessions_string_value( $input[ $filter ] );
+		}
 	}
 
 	$sessions = agents_conversation_sessions_list_for_owner( $context['store'], $workspace, $context['owner'], $args );
@@ -180,7 +194,50 @@ function agents_get_conversation_session( array $input ) {
 		return $session;
 	}
 
-	return array( 'session' => agents_conversation_session_full( $session ) );
+	$page = $context['store']->read_messages(
+		agents_conversation_sessions_string_value( $session['session_id'] ?? '' ),
+		max( 0, agents_conversation_sessions_int_value( $input['cursor'] ?? 0 ) ),
+		max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 50 ) ) )
+	);
+	if ( is_wp_error( $page ) ) {
+		return $page;
+	}
+	if ( null === $page ) {
+		return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found.', array( 'status' => 404 ) );
+	}
+	return array( 'session' => agents_conversation_session_full( $page + $session ) );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_append_conversation_session( array $input ) {
+	$context = agents_conversation_sessions_context( $input );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	$session = agents_conversation_sessions_owned_session( agents_conversation_sessions_string_value( $input['session_id'] ?? '' ), $context );
+	if ( is_wp_error( $session ) ) {
+		return $session;
+	}
+	$messages = $input['messages'] ?? null;
+	if ( ! is_array( $messages ) || ! array_is_list( $messages ) || count( $messages ) < 1 || count( $messages ) > 100 ) {
+		return new \WP_Error( 'agents_conversation_session_invalid_page', 'Supply a page of 1 to 100 message objects.', array( 'status' => 400 ) );
+	}
+	$page = array();
+	foreach ( $messages as $message ) {
+		$item = agents_conversation_sessions_array_value( $message );
+		if ( array() === $item ) {
+			return new \WP_Error( 'agents_conversation_session_invalid_page', 'Supply a page of 1 to 100 message objects.', array( 'status' => 400 ) );
+		}
+		$page[] = $item;
+	}
+	$session_id = agents_conversation_sessions_string_value( $session['session_id'] ?? '' );
+	if ( ! $context['store']->append_messages( $session_id, $page ) ) {
+		return new \WP_Error( 'agents_conversation_session_append_failed', 'The conversation session store did not append the messages.' );
+	}
+	return array( 'session' => agents_conversation_session_summary( $context['store']->get_session( $session_id, false ) ?? array( 'session_id' => $session_id ) ) );
 }
 
 /**
@@ -201,7 +258,15 @@ function agents_create_conversation_session( array $input ) {
 	$metadata   = agents_conversation_sessions_array_value( $input['metadata'] ?? array() );
 	$agent_slug = isset( $input['agent'] ) ? agents_conversation_sessions_string_value( $input['agent'] ) : $context['principal']->effective_agent_id;
 	$mode       = isset( $input['context'] ) ? agents_conversation_sessions_string_value( $input['context'] ) : WP_Agent_Execution_Principal::REQUEST_CONTEXT_CHAT;
-	$session_id = agents_conversation_sessions_create_for_owner( $context['store'], $workspace, $context['owner'], $agent_slug, $metadata, $mode );
+	$scope      = agents_conversation_sessions_string_value( $input['scope'] ?? '' );
+	$parent_id  = agents_conversation_sessions_string_value( $input['parent_session_id'] ?? '' );
+	if ( '' !== $parent_id ) {
+		$parent = agents_conversation_sessions_owned_session( $parent_id, $context );
+		if ( is_wp_error( $parent ) ) {
+			return $parent;
+		}
+	}
+	$session_id = agents_conversation_sessions_create_for_owner( $context['store'], $workspace, $context['owner'], $agent_slug, $metadata, $mode, $scope, '' === $parent_id ? null : $parent_id );
 	if ( is_wp_error( $session_id ) ) {
 		return $session_id;
 	}
@@ -240,7 +305,7 @@ function agents_update_conversation_session_title( array $input ) {
 
 	$session['title'] = $title;
 
-	return array( 'session' => agents_conversation_session_full( $session ) );
+	return array( 'session' => agents_conversation_session_summary( $context['store']->get_session( agents_conversation_sessions_string_value( $session['session_id'] ?? '' ), false ) ?? $session ) );
 }
 
 /**
@@ -374,16 +439,16 @@ function agents_conversation_session_owner_from_input( array $input, WP_Agent_Ex
  * @param array<string,mixed>           $metadata Session metadata.
  * @return string|\WP_Error
  */
-function agents_conversation_sessions_create_for_owner( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ) {
+function agents_conversation_sessions_create_for_owner( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ) {
 	if ( $store instanceof WP_Agent_Principal_Conversation_Store ) {
-		return $store->create_session_for_owner( $workspace, $owner, $agent_slug, $metadata, $context );
+		return $store->create_session_for_owner( $workspace, $owner, $agent_slug, $metadata, $context, $scope, $parent_session_id );
 	}
 
 	if ( WP_Agent_Execution_Principal::OWNER_TYPE_USER !== $owner['type'] ) {
 		return new \WP_Error( 'agents_conversation_session_principal_store_required', 'The registered conversation session store does not support non-user principal owners.' );
 	}
 
-	return $store->create_session( $workspace, (int) $owner['key'], $agent_slug, $metadata, $context );
+	return $store->create_session( $workspace, (int) $owner['key'], $agent_slug, $metadata, $context, $scope, $parent_session_id );
 }
 
 /**
@@ -495,7 +560,7 @@ function agents_conversation_sessions_owned_session( string $session_id, array $
 		return agents_conversation_sessions_array_value( $session );
 	}
 
-	$session = $context['store']->get_session( $session_id );
+	$session = $context['store']->get_session( $session_id, false );
 	if ( ! is_array( $session ) ) {
 		return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found.', array( 'status' => 404 ) );
 	}
@@ -591,12 +656,20 @@ function agents_conversation_sessions_list_input_schema(): array {
 	return array(
 		'type'       => 'object',
 		'properties' => array(
-			'workspace'     => agents_conversation_sessions_workspace_schema(),
-			'session_owner' => agents_conversation_session_owner_schema(),
-			'limit'         => array( 'type' => 'integer' ),
-			'offset'        => array( 'type' => 'integer' ),
-			'agent'         => array( 'type' => 'string' ),
-			'context'       => array( 'type' => 'string' ),
+			'workspace'         => agents_conversation_sessions_workspace_schema(),
+			'session_owner'     => agents_conversation_session_owner_schema(),
+			'limit'             => array( 'type' => 'integer' ),
+			'offset'            => array( 'type' => 'integer' ),
+			'agent'             => array( 'type' => 'string' ),
+			'context'           => array( 'type' => 'string' ),
+			'scope'             => array(
+				'type'      => 'string',
+				'maxLength' => 191,
+			),
+			'parent_session_id' => array(
+				'type'      => 'string',
+				'maxLength' => 191,
+			),
 		),
 	);
 }
@@ -638,6 +711,41 @@ function agents_conversation_session_id_input_schema(): array {
 			'session_owner' => agents_conversation_session_owner_schema(),
 		),
 	);
+}
+
+/** @return array<string,mixed> */
+function agents_conversation_session_page_input_schema(): array {
+	$schema = agents_conversation_session_id_input_schema();
+	if ( is_array( $schema['properties'] ) ) {
+		$schema['properties']['cursor'] = array(
+			'type'    => 'integer',
+			'minimum' => 0,
+		);
+		$schema['properties']['limit']  = array(
+			'type'    => 'integer',
+			'minimum' => 1,
+			'maximum' => 100,
+		);
+	}
+	return $schema;
+}
+
+/** @return array<string,mixed> */
+function agents_conversation_session_append_input_schema(): array {
+	$schema             = agents_conversation_session_id_input_schema();
+	$schema['required'] = array( 'session_id', 'messages' );
+	if ( is_array( $schema['properties'] ) ) {
+		$schema['properties']['messages'] = array(
+			'type'     => 'array',
+			'minItems' => 1,
+			'maxItems' => 100,
+			'items'    => array(
+				'type'                 => 'object',
+				'additionalProperties' => true,
+			),
+		);
+	}
+	return $schema;
 }
 
 /** @return array<string,mixed> */
@@ -693,6 +801,11 @@ function agents_conversation_session_row_schema(): array {
 			'agent_slug'           => array( 'type' => 'string' ),
 			'title'                => array( 'type' => 'string' ),
 			'messages'             => array( 'type' => 'array' ),
+			'next_cursor'          => array( 'type' => array( 'integer', 'null' ) ),
+			'scope'                => array( 'type' => 'string' ),
+			'parent_session_id'    => array( 'type' => array( 'string', 'null' ) ),
+			'message_count'        => array( 'type' => array( 'integer', 'null' ) ),
+			'last_activity_at'     => array( 'type' => array( 'string', 'null' ) ),
 			'metadata'             => array(
 				'type'                 => 'object',
 				'additionalProperties' => true,

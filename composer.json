@@ -89,6 +89,7 @@
       "php tests/conversation-runner-contracts-smoke.php",
       "php tests/conversation-transcript-lock-smoke.php",
       "php tests/cpt-conversation-store-smoke.php",
+      "php tests/table-conversation-store-smoke.php",
       "php tests/default-conversation-store-registration-smoke.php",
       "php tests/conversation-compaction-smoke.php",
       "php tests/tool-pair-validator-smoke.php",

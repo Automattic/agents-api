@@ -123,7 +123,7 @@ final class Agents_API_Memory_Conversation_Store implements AgentsAPI\Core\Datab
 		);
 	}
 
-	public function create_session( AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+	public function create_session( AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		unset( $workspace, $user_id, $agent_slug, $metadata, $context );
 		$session_id = 'session-' . ( count( $this->sessions ) + 1 );
 		$this->seed( $session_id );
@@ -135,7 +135,16 @@ final class Agents_API_Memory_Conversation_Store implements AgentsAPI\Core\Datab
 		return array_values( $this->sessions );
 	}
 
-	public function get_session( string $session_id ): ?array {
+	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
+		$session = $this->get_session( $session_id );
+		return null === $session ? null : array( 'messages' => array_slice( $session['messages'] ?? array(), $cursor, $limit ), 'next_cursor' => null );
+	}
+
+	public function append_messages( string $session_id, array $messages ): bool {
+		return false;
+	}
+
+	public function get_session( string $session_id, bool $include_messages = true ): ?array {
 		return $this->sessions[ $session_id ] ?? null;
 	}
 

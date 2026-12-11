@@ -179,7 +179,7 @@ function integration_connection(): wpdb {
 
 /** @param array<string,mixed> $session */
 function integration_without_volatile( array $session ): array {
-	unset( $session['session_id'], $session['created_at'], $session['updated_at'] );
+	unset( $session['session_id'], $session['created_at'], $session['updated_at'], $session['last_activity_at'] );
 	ksort( $session );
 	return $session;
 }
@@ -198,7 +198,7 @@ integration_assert( $store->table_exists(), 'table exists after install' );
 integration_assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION === get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'schema version option recorded' );
 $indexes = array_unique( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW INDEX FROM %i', $table ), 2 ) );
 sort( $indexes );
-integration_assert( array( 'PRIMARY', 'owner_scope_created', 'session_id', 'source_post_id' ) === array_values( $indexes ), 'primary, session_id, source_post_id and owner_scope_created indexes exist' );
+integration_assert( array( 'PRIMARY', 'agent_scope_updated', 'owner_agent_scope_updated', 'owner_scope_created', 'owner_scope_updated', 'parent_session_id', 'session_id', 'source_post_id' ) === array_values( $indexes ), 'session summary and lookup indexes exist' );
 $redelta = dbDelta( $store->schema_sql() );
 integration_assert( array() === $redelta, 'a second dbDelta pass is a no-op' );
 
@@ -220,8 +220,8 @@ integration_assert( null === $session['provider_response_id'] && null === $sessi
 integration_assert( 1 === preg_match( '/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $session['created_at'] ), 'created_at is a GMT datetime' );
 
 $messages = array(
-	array( 'role' => 'user', 'content' => 'see <a href="x">link</a> & "quotes" C:\\0dir' ),
-	array( 'role' => 'tool', 'content' => '{"html":"<p class=\\"n\\">ok</p>"}' ),
+	array( 'id' => 'item-1', 'role' => 'user', 'content' => 'see <a href="x">link</a> & "quotes" C:\\0dir' ),
+	array( 'id' => 'item-2', 'role' => 'tool', 'content' => '{"html":"<p class=\\"n\\">ok</p>"}' ),
 );
 integration_assert( $store->update_session( $session_id, $messages, array( 'k' => 'v2' ), 'anthropic', 'claude', 'resp_1' ), 'update_session returns true' );
 $session = $store->get_session( $session_id );
@@ -256,7 +256,6 @@ $store->create_session( WP_Agent_Workspace_Scope::from_parts( 'site', '43' ), 7,
 $user7 = $store->list_sessions( $workspace, 7 );
 integration_assert( array( $u3, $u2, $u1 ) === array_column( $user7, 'session_id' ), 'list returns only the owner\'s workspace sessions, newest first' );
 integration_assert( ! array_key_exists( 'messages', $user7[0] ), 'list omits messages by default' );
-integration_assert( array_key_exists( 'messages', $store->list_sessions( $workspace, 7, array( 'include_messages' => true ) )[0] ), 'include_messages returns messages' );
 integration_assert( array( $u3, $u1 ) === array_column( $store->list_sessions( $workspace, 7, array( 'agent_slug' => 'demo-agent' ) ), 'session_id' ), 'agent_slug filter' );
 integration_assert( array( $u3 ) === array_column( $store->list_sessions( $workspace, 7, array( 'context' => 'channel' ) ), 'session_id' ), 'context filter' );
 integration_assert( array( $u2 ) === array_column( $store->list_sessions( $workspace, 7, array( 'limit' => 1, 'offset' => 1 ) ), 'session_id' ), 'limit and offset' );
@@ -277,7 +276,8 @@ integration_assert( null === $store->get_recent_pending_session( $workspace, 9, 
 $wpdb->query( $wpdb->prepare( 'UPDATE %i SET created_gmt = %s WHERE session_id = %s', $table, gmdate( 'Y-m-d H:i:s', time() - 3600 ), $token_session ) );
 integration_assert( null === $store->get_recent_pending_session( $workspace, 9, 600, 'chat', 5 ), 'sessions older than the window are not pending' );
 $damaged_id = $store->create_session( $workspace, 10 );
-$wpdb->query( $wpdb->prepare( 'UPDATE %i SET messages = %s WHERE session_id = %s', $table, '[{"role":"user"', $damaged_id ) );
+$store->append_messages( $damaged_id, array( array( 'role' => 'user', 'content' => 'old' ) ) );
+$wpdb->query( $wpdb->prepare( 'UPDATE %i SET envelope = %s WHERE session_id = (SELECT id FROM %i WHERE session_id = %s)', $store->messages_table_name(), '[{"role":"user"', $table, $damaged_id ) );
 $damaged = $store->get_session( $damaged_id );
 integration_assert( array_key_exists( 'messages', $damaged ) && null === $damaged['messages'], 'undecodable transcript has null messages' );
 integration_assert( 'agents_conversation_transcript_undecodable' === ( $damaged['messages_error'] ?? null ), 'undecodable transcript carries messages_error' );

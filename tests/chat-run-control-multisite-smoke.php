@@ -156,7 +156,7 @@ $GLOBALS['__agents_api_canonical_sessions'] = array(
 );
 $GLOBALS['__agents_api_session_read_interleave'] = null;
 $conversation_store = new class() implements WP_Agent_Conversation_Store {
-	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string {
+	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		unset( $workspace, $user_id, $agent_slug, $metadata, $context );
 		return '';
 	}
@@ -164,7 +164,16 @@ $conversation_store = new class() implements WP_Agent_Conversation_Store {
 		unset( $workspace, $user_id, $args );
 		return array();
 	}
-	public function get_session( string $session_id ): ?array {
+	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
+		$session = $this->get_session( $session_id );
+		return null === $session ? null : array( 'messages' => array_slice( $session['messages'] ?? array(), $cursor, $limit ), 'next_cursor' => null );
+	}
+
+	public function append_messages( string $session_id, array $messages ): bool {
+		return false;
+	}
+
+	public function get_session( string $session_id, bool $include_messages = true ): ?array {
 		$interleave = $GLOBALS['__agents_api_session_read_interleave'];
 		$GLOBALS['__agents_api_session_read_interleave'] = null;
 		if ( is_callable( $interleave ) ) {

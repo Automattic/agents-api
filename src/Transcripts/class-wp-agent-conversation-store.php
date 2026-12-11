@@ -19,7 +19,10 @@
  *   expose owner keys or implement `WP_Agent_Principal_Conversation_Session_Reader`.
  * - `user_id` (int): WordPress user id for user-owned sessions, otherwise 0.
  * - `agent_slug` (string): registered agent slug, not a product storage id.
- * - `title` (string), `messages` (array), `metadata` (array), `context` (string).
+ * - `title`, `scope`, `context` (strings), `metadata` (array).
+ * - `parent_session_id` (string|null): optional lineage, not an access grant.
+ * - `message_count` (int|null): number of items, or null for an unreadable transcript.
+ * - `last_activity_at` (string|null): most recent transcript write.
  * - `provider`, `model`, `provider_response_id` (string|null): provider
  *   continuity for transcript/run resumption.
  * - `created_at`, `updated_at`, `last_read_at`, `expires_at` (string|null):
@@ -58,18 +61,17 @@ interface WP_Agent_Conversation_Store {
 	 * @param string                   $agent_slug Registered agent slug, or empty string for agent-less sessions.
 	 * @param array<mixed>                    $metadata  Arbitrary session metadata (JSON-serializable).
 	 * @param string                   $context   Execution mode. An opaque, consumer-defined string. The substrate treats `chat`/`interactive`/`rest` as interactive and every other value as non-interactive; it never enumerates consumer automation modes.
+	 * @param string                   $scope     Opaque grouping key, up to 191 characters.
+	 * @param string|null              $parent_session_id Optional opaque parent session ID.
 	 * @return string Session ID (UUIDv4), or empty string on failure.
 	 */
-	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat' ): string;
+	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string;
 
 	/**
 	 * List transcript sessions for one workspace/user pair.
 	 *
-	 * Implementations should return newest sessions first by default and honor the
-	 * `include_messages` arg. List callers pass `include_messages => false` by
-	 * default so concrete stores can avoid loading full transcript payloads.
-	 * Common filter/pagination keys are `limit`, `offset`, `agent_slug`, and
-	 * `context`.
+	 * Return summaries only, most recently updated first. Filters are `agent_slug`,
+	 * `context`, `scope`, and `parent_session_id`; pagination uses `limit` and `offset`.
 	 *
 	 * @param WP_Agent_Workspace_Scope $workspace Workspace owning the sessions.
 	 * @param int                      $user_id   WordPress user ID owning the sessions.
@@ -87,9 +89,33 @@ interface WP_Agent_Conversation_Store {
 	 * updated_at, last_read_at, expires_at.
 	 *
 	 * @param string $session_id Session UUID.
+	 * @param bool   $include_messages Load the complete transcript for the conversation loop; false returns a summary.
 	 * @return array<string,mixed>|null Session data or null if not found.
 	 */
-	public function get_session( string $session_id ): ?array;
+	public function get_session( string $session_id, bool $include_messages = true ): ?array;
+
+	/**
+	 * Read items in transcript order, strictly after the supplied cursor.
+	 *
+	 * Preserve opaque item IDs supplied by the runtime. Row-based stores may
+	 * assign IDs to unkeyed envelopes; the CPT store returns them as written.
+	 * A full replacement can invalidate cursors.
+	 *
+	 * @param string $session_id Session identifier.
+	 * @param int    $cursor     Cursor from the preceding page, or zero to start.
+	 * @param int    $limit      Page size (1–100).
+	 * @return array{messages:list<mixed>,next_cursor:int|null}|\WP_Error|null Null if the session does not exist.
+	 */
+	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null;
+
+	/**
+	 * Append a page of items without replacing existing items or session metadata.
+	 *
+	 * @param string                   $session_id Session identifier.
+	 * @param list<array<string,mixed>> $messages   Items in append order.
+	 * @return bool True if the entire page was written.
+	 */
+	public function append_messages( string $session_id, array $messages ): bool;
 
 	/**
 	 * Replace a session's messages + metadata.

@@ -140,6 +140,13 @@ function agents_frontend_chat_rest_session_list_input( \WP_REST_Request $request
 		$input['context'] = $context;
 	}
 
+	foreach ( array( 'scope', 'parent_session_id' ) as $filter ) {
+		$value = $request->get_param( $filter );
+		if ( is_string( $value ) ) {
+			$input[ $filter ] = $value;
+		}
+	}
+
 	$limit = $request->get_param( 'limit' );
 	if ( null !== $limit ) {
 		$input['limit'] = \AgentsAPI\Core\Database\Chat\agents_conversation_sessions_int_value( $limit );
@@ -206,34 +213,36 @@ function agents_frontend_chat_rest_session_list_args(): array {
 	$properties = is_array( $schema['properties'] ?? null ) ? $schema['properties'] : array();
 
 	return array(
-		'agent'          => array_merge(
+		'agent'             => array_merge(
 			agents_frontend_chat_rest_schema_property( $properties, 'agent', array( 'type' => 'string' ) ),
 			array(
 				'required'          => false,
 				'sanitize_callback' => 'sanitize_title',
 			)
 		),
-		'context'        => array_merge( agents_frontend_chat_rest_schema_property( $properties, 'context', array( 'type' => 'string' ) ), array( 'required' => false ) ),
-		'limit'          => array(
+		'context'           => array_merge( agents_frontend_chat_rest_schema_property( $properties, 'context', array( 'type' => 'string' ) ), array( 'required' => false ) ),
+		'scope'             => agents_frontend_chat_rest_schema_property( $properties, 'scope', array( 'type' => 'string' ) ),
+		'parent_session_id' => agents_frontend_chat_rest_schema_property( $properties, 'parent_session_id', array( 'type' => 'string' ) ),
+		'limit'             => array(
 			'type'        => 'integer',
 			'required'    => false,
 			'description' => 'Maximum number of sessions to return. The ability applies its own default and ceiling.',
 		),
-		'offset'         => array(
+		'offset'            => array(
 			'type'        => 'integer',
 			'required'    => false,
 			'description' => 'Pagination offset into the caller\'s session list.',
 		),
-		'workspace_type' => array(
+		'workspace_type'    => array(
 			'type'        => array( 'string', 'null' ),
 			'required'    => false,
 			'description' => 'Optional canonical conversation workspace type. Defaults to "site" when omitted.',
 		),
-		'workspace_id'   => array(
+		'workspace_id'      => array(
 			'type'        => array( 'string', 'null' ),
 			'required'    => false,
 			'description' => 'Optional canonical conversation workspace identifier. Defaults to the current site when omitted.',
 		),
-		'session_owner'  => array_merge( agents_frontend_chat_rest_schema_property( $properties, 'session_owner', array( 'type' => array( 'object', 'null' ) ) ), array( 'required' => false ) ),
+		'session_owner'     => array_merge( agents_frontend_chat_rest_schema_property( $properties, 'session_owner', array( 'type' => array( 'object', 'null' ) ) ), array( 'required' => false ) ),
 	);
 }
