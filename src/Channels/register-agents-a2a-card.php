@@ -99,7 +99,7 @@ function agents_a2a_card( \WP_Agent $agent ): array {
 	$input_modes  = apply_filters( 'agents_a2a_image_input_modes', array(), $agent );
 	$output_modes = apply_filters( 'agents_a2a_image_output_modes', array(), $agent );
 
-	return array(
+	$card = array(
 		'protocolVersion'    => '0.3.0',
 		'name'               => $agent->get_label(),
 		'description'        => $description,
@@ -132,6 +132,12 @@ function agents_a2a_card( \WP_Agent $agent ): array {
 		),
 		'security'           => array( array( 'applicationPassword' => array() ), array( 'wordpressNonce' => array() ) ),
 	);
+
+	if ( '' !== $agent->get_icon_url() ) {
+		$card['iconUrl'] = $agent->get_icon_url();
+	}
+
+	return $card;
 }
 
 /** @return string[] */

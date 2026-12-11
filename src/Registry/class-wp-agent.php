@@ -39,6 +39,13 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 		protected string $description = '';
 
 		/**
+		 * HTTP(S) URL of the agent's avatar image.
+		 *
+		 * @var string
+		 */
+		protected string $icon_url = '';
+
+		/**
 		 * Memory seed files keyed by scaffold filename.
 		 *
 		 * @var array<string, string>
@@ -153,6 +160,8 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 			}
 
 			$properties['description'] = isset( $args['description'] ) && is_scalar( $args['description'] ) ? (string) $args['description'] : '';
+			$icon_url                  = isset( $args['icon_url'] ) && is_string( $args['icon_url'] ) ? $args['icon_url'] : '';
+			$properties['icon_url']    = in_array( strtolower( (string) parse_url( $icon_url, PHP_URL_SCHEME ) ), array( 'http', 'https' ), true ) ? $icon_url : '';
 
 			if ( isset( $args['memory_seeds'] ) ) {
 				if ( ! is_array( $args['memory_seeds'] ) ) {
@@ -311,6 +320,15 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 			return $this->description;
 		}
 
+		/**
+		 * Retrieves the HTTP(S) URL of the agent's avatar image, or an empty string.
+		 *
+		 * @return string
+		 */
+		public function get_icon_url(): string {
+			return $this->icon_url;
+		}
+
 		/** Return whether the agent should be discoverable by human chat clients. */
 		public function is_human_facing(): bool {
 			return (bool) apply_filters( 'wp_agent_is_human_facing', $this->human_facing, $this );
@@ -409,6 +427,7 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 				'slug'                             => $this->slug,
 				'label'                            => $this->label,
 				'description'                      => $this->description,
+				'icon_url'                         => $this->icon_url,
 				'human_facing'                     => $this->human_facing,
 				'memory_seeds'                     => $this->memory_seeds,
 				'owner_resolver'                   => $this->owner_resolver,

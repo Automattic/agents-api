@@ -33,7 +33,7 @@ function wp_send_json( array $data, int $status ): void { $GLOBALS['a2a_sent'] =
 agents_api_smoke_require_module();
 add_action( 'wp_agents_api_init', static function (): void {
 	wp_register_agent( 'worker', array( 'label' => 'Background worker' ) );
-	wp_register_agent( 'help', array( 'label' => 'Help', 'human_facing' => true ) );
+	wp_register_agent( 'help', array( 'label' => 'Help', 'human_facing' => true, 'icon_url' => 'https://example.test/help.png' ) );
 	wp_register_agent( 'guide', array( 'label' => 'Guide' ) );
 } );
 do_action( 'init' );
@@ -47,7 +47,7 @@ $failures = array();
 $route = $GLOBALS['a2a_routes']['agents-api/v1/agent/(?P<agent_id>[A-Za-z0-9._-]+)/agent-card\.json'];
 $GLOBALS['a2a_plain'] = false;
 $card = $route['callback']( new WP_REST_Request( 'help' ) )->data;
-agents_api_smoke_assert_equals( array( 'GET', '0.3.0', 'JSONRPC', 'https://example.test/wp-json/agents-api/v1/agent/help', array( 'text/plain', 'image/png' ) ), array( $route['methods'], $card['protocolVersion'], $card['preferredTransport'], $card['url'], $card['defaultInputModes'] ), 'opted-in agent has a public card with the JSON-RPC endpoint and modes', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'GET', '0.3.0', 'JSONRPC', 'https://example.test/wp-json/agents-api/v1/agent/help', array( 'text/plain', 'image/png' ), 'https://example.test/help.png' ), array( $route['methods'], $card['protocolVersion'], $card['preferredTransport'], $card['url'], $card['defaultInputModes'], $card['iconUrl'] ?? null ), 'opted-in agent has a public card with the JSON-RPC endpoint, modes and avatar', $failures, $passes );
 $hidden = $route['callback']( new WP_REST_Request( 'worker' ) );
 agents_api_smoke_assert_equals( 404, $hidden->data['status'] ?? null, 'non-human-facing agent has no card', $failures, $passes );
 

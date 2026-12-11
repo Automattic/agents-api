@@ -105,6 +105,10 @@ canonical `agents/chat` authorization gate. Authenticate with WordPress Basic
 application passwords over HTTPS, or with a same-origin login cookie and a
 `wp_rest` nonce in `X-WP-Nonce`.
 
+Register an agent with `icon_url` (an HTTP or HTTPS image URL) to give it an
+avatar. The card publishes it as `iconUrl`, and clients can show it next to the
+agent's name.
+
 Example card:
 
 ```json
