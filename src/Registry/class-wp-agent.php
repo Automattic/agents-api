@@ -161,7 +161,7 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 
 			$properties['description'] = isset( $args['description'] ) && is_scalar( $args['description'] ) ? (string) $args['description'] : '';
 			$icon_url                  = isset( $args['icon_url'] ) && is_string( $args['icon_url'] ) ? $args['icon_url'] : '';
-			$properties['icon_url']    = in_array( strtolower( (string) parse_url( $icon_url, PHP_URL_SCHEME ) ), array( 'http', 'https' ), true ) ? $icon_url : '';
+			$properties['icon_url']    = 1 === preg_match( '#^https?://#i', $icon_url ) ? $icon_url : '';
 
 			if ( isset( $args['memory_seeds'] ) ) {
 				if ( ! is_array( $args['memory_seeds'] ) ) {
