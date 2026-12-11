@@ -184,8 +184,7 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			}
 		}
 		if ( null !== $legacy ) {
-			// Reset any checkpoint from the prior, offline migrator. Already
-			// copied rows are safely replaced from their still-present source.
+			// Keep selecting the legacy value until the runner drops the column.
 			update_option( self::ROW_MIGRATION_OPTION, 0, false );
 		}
 		return $this->record_schema_version();
@@ -196,9 +195,14 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		return $this->fetch_row( $this->db()->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $this->table_name(), 'messages' ) );
 	}
 
+	/** Whether Agents API owns the automatic transcript drain. */
+	public static function owns_legacy_transcript_migration(): bool {
+		return 'agents-api' === apply_filters( 'agents_api_conversation_store_migration_owner', 'agents-api' );
+	}
+
 	/** Queue the next background batch without draining any backlog here. */
 	public function schedule_legacy_transcript_migration(): void {
-		if ( false !== get_option( self::ROW_MIGRATION_OPTION ) && function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( self::ROW_MIGRATION_HOOK ) ) {
+		if ( self::owns_legacy_transcript_migration() && false !== get_option( self::ROW_MIGRATION_OPTION ) && function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( self::ROW_MIGRATION_HOOK ) ) {
 			wp_schedule_single_event( time() + MINUTE_IN_SECONDS, self::ROW_MIGRATION_HOOK );
 		}
 	}
@@ -285,14 +289,17 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			return false;
 		}
 		if ( array() === $messages ) {
-			return null !== $this->find_row( $session_id, true );
-		}
-		if ( ! $this->ensure_session_rows( $session_id ) ) {
-			return false;
+			return null !== $this->find_row( $session_id );
 		}
 
 		return $this->transaction(
 			function () use ( $session_id, $messages ): bool {
+				if ( false !== get_option( self::ROW_MIGRATION_OPTION ) ) {
+					$row = $this->lock_transcript_row( $session_id );
+					if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time() || ! $this->convert_legacy_row( $row ) ) {
+						return false;
+					}
+				}
 				$db  = $this->db();
 				$now = self::now();
 				// Allocate the sequence range while locking the summary row until commit.
@@ -307,7 +314,7 @@ UNIQUE KEY session_sequence (session_id,sequence)
 
 	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool {
 		$metadata_json = wp_json_encode( $metadata );
-		if ( ! is_string( $metadata_json ) || ! $this->ensure_session_rows( $session_id ) ) {
+		if ( ! is_string( $metadata_json ) ) {
 			return false;
 		}
 
@@ -335,13 +342,28 @@ UNIQUE KEY session_sequence (session_id,sequence)
 				if ( false === $this->execute( $this->db()->prepare( $sql, ...$values ) ) ) {
 					return false;
 				}
-				// The summary update holds the session row lock. Inspect the
-				// previous count before allocating any new sequences.
+				// The summary update holds the session row lock. Replace a
+				// legacy transcript directly, without loading the old blob.
 				$row = $this->find_row( $session_id );
 				if ( null === $row ) {
 					return false;
 				}
-				$id    = self::int_value( $row['id'] );
+				$id = self::int_value( $row['id'] );
+				if ( false !== get_option( self::ROW_MIGRATION_OPTION ) ) {
+					$legacy = null !== $this->legacy_column();
+					if ( $this->query_failed() ) {
+						return false;
+					}
+					if ( $legacy ) {
+						$cleared = $this->execute( $this->db()->prepare( "UPDATE %i SET messages = '', message_count = %d WHERE id = %d AND LENGTH(messages) > 0", $this->table_name(), count( $messages ), $id ) );
+						if ( false === $cleared ) {
+							return false;
+						}
+						if ( 1 === $cleared ) {
+							return $this->replace_messages( $id, $this->with_legacy_item_ids( self::string_value( $row['session_id'] ), $messages ), $now );
+						}
+					}
+				}
 				$count = max( 0, self::int_value( $row['message_count'] ) );
 				if ( null !== $row['message_count'] && count( $messages ) > $count && ( 0 === $count || $this->matches_transcript_boundary( $id, $count, $messages[ $count - 1 ] ?? null ) ) ) {
 					$written = $this->insert_message_tail( $id, $count, array_slice( $messages, $count ), $now );
@@ -484,7 +506,11 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			return null;
 		}
 
-		$row = $this->ensure_row_transcript( $row );
+		if ( '' !== self::string_value( $row['messages'] ?? '' ) ) {
+			$session = $this->session_array( $row );
+			return 0 === $session['message_count'] || $this->lock_active( $row ) ? $session : null;
+		}
+
 		// A null count represents an unreadable transcript, not an empty one.
 		if ( ( null !== $row['message_count'] && 0 === self::int_value( $row['message_count'] ) ) || $this->lock_active( $row ) ) {
 			return $this->session_array( $row );
@@ -547,7 +573,7 @@ UNIQUE KEY session_sequence (session_id,sequence)
 	 */
 	public function get_session_by_source_post_id( int $source_post_id ): ?array {
 		$row = $this->fetch_row( $this->db()->prepare( 'SELECT * FROM %i WHERE source_post_id = %d', $this->table_name(), $source_post_id ) );
-		return null === $row ? null : $this->session_array( $this->ensure_row_transcript( $row ) );
+		return null === $row ? null : $this->session_array( $row );
 	}
 
 	/**
@@ -622,20 +648,49 @@ UNIQUE KEY session_sequence (session_id,sequence)
 	}
 
 	/**
-	 * Run one background or CLI migration batch under a shared lease.
+	 * Inspect this site's legacy backlog without installing the schema or writing data.
 	 *
-	 * @param int $limit Maximum sessions to migrate in this invocation.
-	 * @return array{migrated:int,done:bool}|\WP_Error Progress or the first failure.
+	 * @return array{remaining:int,legacy_column:bool}
+	 * @throws \RuntimeException If the database cannot report the backlog.
 	 */
-	public function migrate_legacy_transcripts( int $limit = self::MIGRATION_BATCH_SIZE ): array|\WP_Error {
+	public function legacy_transcript_status(): array {
+		$status = $this->inspect_legacy_transcripts();
+		if ( is_wp_error( $status ) ) {
+			throw new \RuntimeException( 'Could not inspect the legacy transcript backlog.' );
+		}
+		return $status;
+	}
+
+	/** @return array{remaining:int,legacy_column:bool}|\WP_Error */
+	private function inspect_legacy_transcripts(): array|\WP_Error {
+		$exists = $this->table_exists();
+		$legacy = $exists && null !== $this->legacy_column();
+		if ( $this->query_failed() ) {
+			return new \WP_Error( 'agents_session_migration_failed', 'Could not inspect the session schema.' );
+		}
+		$remaining = 0;
+		if ( $legacy ) {
+			$row = $this->fetch_row( $this->db()->prepare( 'SELECT COUNT(*) AS remaining FROM %i WHERE LENGTH(messages) > 0', $this->table_name() ) );
+			if ( null === $row ) {
+				return new \WP_Error( 'agents_session_migration_failed', 'Could not verify the legacy backlog.' );
+			}
+			$remaining = self::int_value( $row['remaining'] );
+		}
+		return array(
+			'remaining'     => $remaining,
+			'legacy_column' => $legacy,
+		);
+	}
+
+	/**
+	 * Run one migration batch under a shared lease. Call from a background runner or CLI.
+	 *
+	 * @param int $limit Maximum sessions to migrate in this invocation (capped at 100).
+	 * @return array{migrated:int,remaining:int,complete:bool}|\WP_Error Progress or the first failure.
+	 */
+	public function migrate_legacy_transcripts( int $limit ): array|\WP_Error {
 		if ( ! $this->maybe_install_schema() ) {
 			return new \WP_Error( 'agents_session_schema', 'Could not upgrade the session schema.' );
-		}
-		if ( false === get_option( self::ROW_MIGRATION_OPTION ) ) {
-			return array(
-				'migrated' => 0,
-				'done'     => true,
-			);
 		}
 
 		$db    = $this->db();
@@ -646,118 +701,102 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			return new \WP_Error( 'agents_session_migration_failed', 'Could not acquire the message migration lease.' );
 		}
 		$held = $this->fetch_row( $db->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $db->options, self::ROW_MIGRATION_LEASE ) );
+		if ( $this->query_failed() ) {
+			return new \WP_Error( 'agents_session_migration_failed', 'Could not verify the message migration lease.' );
+		}
 		if ( ( $held['option_value'] ?? null ) !== $lease ) {
-			return array(
-				'migrated' => 0,
-				'done'     => false,
+			$status = $this->inspect_legacy_transcripts();
+			return is_wp_error( $status ) ? $status : array(
+				'migrated'  => 0,
+				'remaining' => $status['remaining'],
+				'complete'  => ! $status['legacy_column'],
 			);
 		}
 		try {
-			return $this->drain_legacy_transcripts( max( 1, min( 100, $limit ) ) );
+			return $this->drain_legacy_transcripts( max( 0, min( 100, $limit ) ) );
 		} finally {
 			$this->execute( $db->prepare( 'DELETE FROM %i WHERE option_name = %s AND option_value = %s', $db->options, self::ROW_MIGRATION_LEASE, $lease ) );
 		}
 	}
 
-	/** @return array{migrated:int,done:bool}|\WP_Error */
+	/** @return array{migrated:int,remaining:int,complete:bool}|\WP_Error */
 	private function drain_legacy_transcripts( int $limit ): array|\WP_Error {
-		$db = $this->db();
-		if ( null === $this->legacy_column() ) {
-			if ( '' !== $db->last_error ) {
-				return new \WP_Error( 'agents_session_migration_failed', 'Could not inspect the session schema.' );
-			}
-			delete_option( self::ROW_MIGRATION_OPTION );
-			return array(
-				'migrated' => 0,
-				'done'     => true,
-			);
-		}
-		$cursor = self::int_value( get_option( self::ROW_MIGRATION_OPTION, 0 ) );
-		$rows   = $this->fetch_rows( $db->prepare( 'SELECT id, session_id FROM %i WHERE id > %d AND LENGTH(messages) > 0 ORDER BY id LIMIT %d', $this->table_name(), $cursor, $limit ) );
-		if ( '' !== $db->last_error ) {
-			return new \WP_Error( 'agents_session_migration_failed', 'Could not enumerate legacy sessions.' );
-		}
-		$deadline = time() + 20;
-		$migrated = 0;
-		foreach ( $rows as $id_row ) {
-			$id  = self::int_value( $id_row['id'] );
-			$row = $this->find_row( self::string_value( $id_row['session_id'] ), true );
-			if ( isset( $row['legacy_import_failed'] ) || $this->query_failed() ) {
-				return new \WP_Error( 'agents_session_migration_failed', sprintf( 'Could not migrate session row %d. The legacy column was retained.', $id ) );
-			}
-			update_option( self::ROW_MIGRATION_OPTION, $id, false );
-			++$migrated;
-			if ( time() >= $deadline ) {
-				return array(
-					'migrated' => $migrated,
-					'done'     => false,
-				);
-			}
-		}
-		if ( count( $rows ) === $limit ) {
-			return array(
-				'migrated' => $migrated,
-				'done'     => false,
-			);
-		}
-		// Only the background worker removes the column. Recheck the whole
-		// backlog so a stale checkpoint can never discard a legacy transcript.
-		$remaining = $this->fetch_row( $db->prepare( 'SELECT id FROM %i WHERE LENGTH(messages) > 0 LIMIT 1', $this->table_name() ) );
+		$db     = $this->db();
+		$legacy = null !== $this->legacy_column();
 		if ( $this->query_failed() ) {
-			return new \WP_Error( 'agents_session_migration_failed', 'Could not verify the legacy backlog.' );
+			return new \WP_Error( 'agents_session_migration_failed', 'Could not inspect the session schema.' );
 		}
-		if ( null !== $remaining ) {
-			update_option( self::ROW_MIGRATION_OPTION, 0, false );
-			return array(
-				'migrated' => $migrated,
-				'done'     => false,
-			);
+		$migrated  = 0;
+		$remaining = 0;
+		if ( $legacy ) {
+			// The nonempty source values are the durable backlog. Every committed
+			// conversion removes one, including conversions by normal writes.
+			$rows = $this->fetch_rows( $db->prepare( 'SELECT id, session_id FROM %i WHERE LENGTH(messages) > 0 ORDER BY id LIMIT %d', $this->table_name(), $limit ) );
+			if ( $this->query_failed() ) {
+				return new \WP_Error( 'agents_session_migration_failed', 'Could not enumerate legacy sessions.' );
+			}
+			$deadline = time() + 20;
+			foreach ( $rows as $candidate ) {
+				$converted = false;
+				$success   = $this->transaction(
+					function () use ( $candidate, &$converted ): bool {
+						$row = $this->lock_transcript_row( self::string_value( $candidate['session_id'] ) );
+						if ( null === $row || $candidate['id'] !== $row['id'] || '' === self::string_value( $row['messages'] ?? '' ) ) {
+							return ! $this->query_failed();
+						}
+						$converted = $this->convert_legacy_row( $row );
+						return $converted;
+					}
+				);
+				if ( ! $success ) {
+					return new \WP_Error( 'agents_session_migration_failed', sprintf( 'Could not migrate session row %d. The legacy column was retained.', self::int_value( $candidate['id'] ) ) );
+				}
+				$migrated += $converted ? 1 : 0;
+				if ( time() >= $deadline ) {
+					break;
+				}
+			}
+			$status = $this->inspect_legacy_transcripts();
+			if ( is_wp_error( $status ) ) {
+				return $status;
+			}
+			$remaining = $status['remaining'];
+			if ( 0 === $remaining && $status['legacy_column'] && false === $this->execute( $db->prepare( 'ALTER TABLE %i DROP COLUMN messages', $this->table_name() ) ) ) {
+				return new \WP_Error( 'agents_session_migration_failed', 'Could not drop the migrated legacy column.' );
+			}
 		}
-		if ( false === $this->execute( $db->prepare( 'ALTER TABLE %i DROP COLUMN messages', $this->table_name() ) ) ) {
-			return new \WP_Error( 'agents_session_migration_failed', 'Could not drop the migrated legacy column.' );
+		if ( 0 === $remaining ) {
+			delete_option( self::ROW_MIGRATION_OPTION );
 		}
-		delete_option( self::ROW_MIGRATION_OPTION );
 		return array(
-			'migrated' => $migrated,
-			'done'     => true,
+			'migrated'  => $migrated,
+			'remaining' => $remaining,
+			'complete'  => 0 === $remaining,
+		);
+	}
+
+	/** @param array<string,mixed> $row Session row locked by the caller's transaction. */
+	private function convert_legacy_row( array $row ): bool {
+		$raw = self::string_value( $row['messages'] ?? '' );
+		return '' === $raw || (
+			$this->import_messages( $row, $raw, self::string_value( $row['updated_gmt'] ) )
+			&& 1 === $this->execute( $this->db()->prepare( "UPDATE %i SET messages = '' WHERE id = %d", $this->table_name(), self::int_value( $row['id'] ) ) )
 		);
 	}
 
 	/**
-	 * @param array<string,mixed> $row Raw session row.
-	 * @return array<string,mixed>
+	 * @param string      $session_id Session identifier.
+	 * @param list<mixed> $messages Legacy items in transcript order.
+	 * @param int         $offset   Position of the first item in the transcript.
+	 * @return list<mixed>
 	 */
-	private function ensure_row_transcript( array $row ): array {
-		$raw = self::string_value( $row['messages'] ?? '' );
-		if ( '' === $raw ) {
-			return $row;
-		}
-		$id       = self::int_value( $row['id'] );
-		$db       = $this->db();
-		$imported = $this->transaction(
-			function () use ( $db, $row, $id, $raw ): bool {
-				// Only the first importer can clear the source. The clear and
-				// row writes commit together, or both roll back on failure.
-				$claimed = $this->execute( $db->prepare( "UPDATE %i SET messages = '' WHERE id = %d AND LENGTH(messages) > 0", $this->table_name(), $id ) );
-				return 0 === $claimed || ( 1 === $claimed && $this->import_messages( $row, $raw, self::string_value( $row['updated_gmt'] ) ) );
-			}
-		);
-		if ( $imported || null === $this->legacy_column() ) {
-			$fresh = $this->find_row( self::string_value( $row['session_id'] ) );
-			if ( null !== $fresh ) {
-				return $fresh;
+	private function with_legacy_item_ids( string $session_id, array $messages, int $offset = 0 ): array {
+		foreach ( $messages as $index => &$message ) {
+			if ( is_array( $message ) && ! ( is_string( $message['id'] ?? null ) && '' !== $message['id'] ) ) {
+				$message['id'] = hash( 'sha256', $session_id . ':' . ( $offset + $index ) );
 			}
 		}
-		$row['legacy_import_failed'] = true;
-		return $row;
-	}
-
-	private function ensure_session_rows( string $session_id ): bool {
-		if ( false === get_option( self::ROW_MIGRATION_OPTION ) ) {
-			return true;
-		}
-		$row = $this->find_row( $session_id, true );
-		return null !== $row && ! isset( $row['legacy_import_failed'] );
+		return $messages;
 	}
 
 	/** @param array<string,mixed> $row Session row being imported. */
@@ -773,13 +812,7 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			}
 			$count = -1;
 		} else {
-			foreach ( $messages as $index => &$message ) {
-				if ( is_array( $message ) && ! ( is_string( $message['id'] ?? null ) && '' !== $message['id'] ) ) {
-					$message['id'] = hash( 'sha256', self::string_value( $row['session_id'] ) . ':' . $index );
-				}
-			}
-			unset( $message );
-			if ( ! $this->replace_messages( $id, $messages, $created ) ) {
+			if ( ! $this->replace_messages( $id, $this->with_legacy_item_ids( self::string_value( $row['session_id'] ), $messages ), $created ) ) {
 				return false;
 			}
 			$count = count( $messages );
@@ -946,9 +979,17 @@ UNIQUE KEY session_sequence (session_id,sequence)
 	 * @return array{messages:list<mixed>,next_cursor:int|null}|\WP_Error
 	 */
 	private function message_page( array $row, int $cursor, int $limit ): array|\WP_Error {
-		$error = new \WP_Error( 'agents_conversation_transcript_undecodable', 'The stored conversation transcript could not be decoded.' );
-		if ( isset( $row['legacy_import_failed'] ) ) {
-			return new \WP_Error( 'agents_session_migration_failed', 'Could not migrate the stored conversation transcript.' );
+		$error  = new \WP_Error( 'agents_conversation_transcript_undecodable', 'The stored conversation transcript could not be decoded.' );
+		$legacy = self::string_value( $row['messages'] ?? '' );
+		if ( '' !== $legacy ) {
+			$messages = $this->decode_messages( $legacy );
+			if ( is_wp_error( $messages ) ) {
+				return $messages;
+			}
+			return array(
+				'messages'    => $this->with_legacy_item_ids( self::string_value( $row['session_id'] ), array_slice( $messages, $cursor, $limit ), $cursor ),
+				'next_cursor' => $limit < count( $messages ) - $cursor ? $cursor + $limit : null,
+			);
 		}
 		if ( null === $row['message_count'] ) {
 			return $error;
@@ -990,7 +1031,11 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		return $this->db()->query( $sql );
 	}
 
-	/** Whether the last query on this connection reported an error. */
+	/**
+	 * Whether the last query on this connection reported an error.
+	 *
+	 * @phpstan-impure
+	 */
 	private function query_failed(): bool {
 		return '' !== $this->db()->last_error;
 	}
@@ -1037,8 +1082,17 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		}
 		$legacy = $load_transcript && false !== get_option( self::ROW_MIGRATION_OPTION );
 		$sql    = 'SELECT ' . ( $legacy ? '*' : self::SESSION_COLUMNS ) . ' FROM %i WHERE session_id = %s';
-		$row    = $this->fetch_row( $this->db()->prepare( $sql, $this->table_name(), $session_id ) );
-		return $legacy && null !== $row ? $this->ensure_row_transcript( $row ) : $row;
+		return $this->fetch_row( $this->db()->prepare( $sql, $this->table_name(), $session_id ) );
+	}
+
+	/** @return array<string,mixed>|null Session row locked until the current transaction ends. */
+	private function lock_transcript_row( string $session_id ): ?array {
+		// A no-op UPDATE takes the lock on both MySQL and SQLite before we
+		// read the legacy value. It still works if the worker dropped the column.
+		if ( false === $this->execute( $this->db()->prepare( 'UPDATE %i SET message_count = message_count WHERE session_id = %s', $this->table_name(), $session_id ) ) ) {
+			return null;
+		}
+		return $this->fetch_row( $this->db()->prepare( 'SELECT * FROM %i WHERE session_id = %s', $this->table_name(), $session_id ) );
 	}
 
 	/**
@@ -1091,6 +1145,18 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		);
 
 		if ( ! $include_messages ) {
+			return $session;
+		}
+
+		$legacy = self::string_value( $row['messages'] ?? '' );
+		if ( '' !== $legacy ) {
+			$messages                    = $this->decode_messages( $legacy );
+			$session['message_count']    = is_wp_error( $messages ) ? null : count( $messages );
+			$session['last_activity_at'] = 0 === $session['message_count'] ? null : $session['updated_at'];
+			$session['messages']         = is_wp_error( $messages ) ? null : $this->with_legacy_item_ids( self::string_value( $row['session_id'] ), $messages );
+			if ( is_wp_error( $messages ) ) {
+				$session['messages_error'] = $messages->get_error_code();
+			}
 			return $session;
 		}
 

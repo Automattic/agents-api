@@ -37,8 +37,8 @@ final class WP_Agent_Sessions_CLI_Command {
 		if ( is_wp_error( $result ) ) {
 			\WP_CLI::error( $result->get_error_message() );
 		}
-		\WP_CLI::log( sprintf( 'Migrated sessions: %d', $result['migrated'] ) );
-		\WP_CLI::success( $result['done'] ? 'Message migration complete.' : 'Batch complete; repeat this command to continue.' );
+		\WP_CLI::log( sprintf( 'Migrated sessions: %d; remaining: %d', $result['migrated'], $result['remaining'] ) );
+		\WP_CLI::success( $result['complete'] ? 'Message migration complete.' : 'Batch complete; repeat this command to continue.' );
 	}
 
 	/**

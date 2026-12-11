@@ -115,11 +115,11 @@ if ( function_exists( 'add_action' ) ) {
 	add_action(
 		'agents_api_migrate_session_messages',
 		static function (): void {
-			if ( 'table' !== agents_api_default_conversation_store_backend() ) {
+			if ( 'table' !== agents_api_default_conversation_store_backend() || ! WP_Agent_Table_Conversation_Store::owns_legacy_transcript_migration() ) {
 				return;
 			}
 			$store = new WP_Agent_Table_Conversation_Store();
-			$store->migrate_legacy_transcripts();
+			$store->migrate_legacy_transcripts( WP_Agent_Table_Conversation_Store::MIGRATION_BATCH_SIZE );
 			$store->schedule_legacy_transcript_migration();
 		}
 	);

@@ -515,6 +515,29 @@ Principal-aware stores should implement `WP_Agent_Principal_Conversation_Store` 
 
 Product-specific state belongs in `metadata` under namespaced keys. For example, a consumer plugin can keep read/progress/reporting fields under `metadata['example_vendor']` while exposing the canonical Agents API fields to channel clients. Consumer-specific abilities, REST routes, and CLI commands can then become compatibility/product aliases over its adapter instead of a parallel generic contract.
 
+### Legacy table transcript migration
+
+The table store serves legacy longtext transcripts read-only during rollout, including
+paged reads with stable IDs. A transcript write converts only its own session, atomically
+with the caller's update or append. The version-gated schema upgrade does not drain
+legacy transcripts.
+
+By default Agents API schedules a leased WP-Cron drain. Hosts that run their own
+migrations should return their identifier from `agents_api_conversation_store_migration_owner`
+before `init`. Any value other than `'agents-api'` disables scheduling and execution of
+the Agents API drain, including previously queued events.
+
+For each site using the table backend, inspect `legacy_transcript_status()` for `remaining`
+and `legacy_column`. In the host's background runner, call `migrate_legacy_transcripts( $limit )`
+and check for `WP_Error` before using `migrated`, `remaining`, and `complete`. Each call
+moves at most `$limit` sessions (up to 100); retry until `complete` is true. A backlog of
+zero is not yet complete if `legacy_column` is still true: the runner must retire the
+column. Operators can also repeat `wp agents sessions migrate-messages` to run the same
+API manually. This is separate from the existing posts-to-table migration described in
+[Default Stores Companion](default-stores-companion.md#table-backend-614).
+
+### Approval primitives
+
 Approval primitives live in `src/Approvals/`:
 
 - `WP_Agent_Pending_Action`: JSON-friendly proposal and audit value object.

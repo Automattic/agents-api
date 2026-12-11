@@ -64,11 +64,29 @@ installed through `dbDelta` only when `'table'` is selected, and is tracked by t
 `agents_api_sessions_schema_version` option. The lock is one conditional `UPDATE`.
 
 On upgrade from longtext transcripts, new sessions use message rows immediately.
-Accessing an existing transcript imports only that session, in a transaction. WP-Cron
-migrates the remaining sessions in leased, checkpointed batches and drops the legacy
-column once no transcripts remain. If WP-Cron is disabled or you want to drain the
-backlog manually, repeat `wp agents sessions migrate-messages [--batch-size=<number>]`
-until it reports completion. Conversation writers can keep running.
+`get_session()` and `read_messages()` serve legacy transcripts without writing. Legacy
+pages use the same cursors and stable item IDs as the migrated rows. Updating or
+appending to a legacy session converts only the session being written, in the same
+transaction as the caller's write. Schema installation doesn't drain the backlog.
+
+By default (`'agents-api'`), WP-Cron migrates legacy transcripts in leased batches.
+A host with its own background runner can take over before `init`:
+
+```php
+add_filter( 'agents_api_conversation_store_migration_owner', static fn() => 'my-host' );
+```
+
+Any value other than `'agents-api'` disables Agents API scheduling and makes any
+already queued drain a no-op. The host is then responsible for running the migration
+and retiring the legacy column. On each site using the table backend, use
+`WP_Agent_Table_Conversation_Store::legacy_transcript_status()` to inspect
+`{remaining, legacy_column}` without writing. Call `migrate_legacy_transcripts( $limit )`
+from the background runner, not from a page request. It returns
+`{migrated, remaining, complete}` or `WP_Error`, processes at most `$limit` sessions
+(capped at 100), and drops the legacy column only after the backlog is empty.
+Calls are safe to repeat; `complete` means the column is gone. For a manual drain,
+repeat `wp agents sessions migrate-messages [--batch-size=<number>]` until it reports
+completion. The CLI uses the same API regardless of ownership.
 
 Selecting `'table'` also moves sessions saved by the `'posts'` backend, the way plugin
 schema upgrades converge on the first load after a deploy. On `init`, while the table
