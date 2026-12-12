@@ -552,6 +552,29 @@ if ( isset( $GLOBALS['__posts'] ) && is_array( $GLOBALS['__posts'] ) ) {
 	smoke_assert( 'agents_conversation_transcript_undecodable', $damaged['messages_error'] ?? null, 'undecodable transcript carries an error code', $failures, $passes );
 }
 
+echo "\n[11] Append pages are idempotent on message IDs:\n";
+$replay_session = $store->create_session( $workspace, 7 );
+$a              = array( 'id' => 'a', 'content' => 'first' );
+$b              = array( 'id' => 'b', 'content' => 'second' );
+$c              = array( 'id' => 'c', 'content' => 'third' );
+$d              = array( 'id' => 'd', 'content' => 'keep this version' );
+$unkeyed        = array( 'content' => 'unkeyed' );
+$steps          = array(
+	'seed'           => array( array( $a, $b ), array( $a, $b ) ),
+	'overlap'        => array( array( array( 'id' => 'b', 'content' => 'replayed' ), $c ), array( $a, $b, $c ) ),
+	'repeat in page' => array( array( $d, array( 'id' => 'd', 'content' => 'discard this version' ) ), array( $a, $b, $c, $d ) ),
+	'first unkeyed'  => array( array( $unkeyed ), array( $a, $b, $c, $d, $unkeyed ) ),
+	'second unkeyed' => array( array( $unkeyed ), array( $a, $b, $c, $d, $unkeyed, $unkeyed ) ),
+	'all duplicates' => array( array( $a, $b, $c, $d ), array( $a, $b, $c, $d, $unkeyed, $unkeyed ) ),
+);
+foreach ( $steps as $label => list( $incoming, $expected ) ) {
+	smoke_assert( true, $store->append_messages( $replay_session, $incoming ), "$label: append succeeds", $failures, $passes );
+	$session = $store->get_session( $replay_session, false );
+	$page    = $store->read_messages( $replay_session );
+	smoke_assert( $expected, $page['messages'] ?? null, "$label: transcript preserves first deliveries and order", $failures, $passes );
+	smoke_assert( count( $expected ), $session['message_count'] ?? null, "$label: count reflects only inserted items", $failures, $passes );
+}
+
 if ( $failures ) {
 	echo "\nFAILED: " . count( $failures ) . " CPT conversation store assertions failed.\n";
 	exit( 1 );

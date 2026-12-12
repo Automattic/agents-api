@@ -162,7 +162,32 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 				return false;
 			}
 			$existing = $this->decode_messages( $post->post_content );
-			return ! is_wp_error( $existing ) && ( array() === $messages || $this->write_messages( $post, array_merge( $existing, $messages ) ) );
+			if ( is_wp_error( $existing ) ) {
+				return false;
+			}
+			if ( array() === $messages ) {
+				return true;
+			}
+
+			$count = count( $existing );
+			$seen  = array();
+			foreach ( $existing as $message ) {
+				$id = is_array( $message ) ? $message['id'] ?? null : null;
+				if ( is_string( $id ) && '' !== $id ) {
+					$seen[ $id ] = true;
+				}
+			}
+			foreach ( $messages as $message ) {
+				$id = $message['id'] ?? null;
+				if ( is_string( $id ) && '' !== $id ) {
+					if ( isset( $seen[ $id ] ) ) {
+						continue;
+					}
+					$seen[ $id ] = true;
+				}
+				$existing[] = $message;
+			}
+			return count( $existing ) === $count || $this->write_messages( $post, $existing );
 		} finally {
 			$this->release_session_lock( $session_id, $lock );
 		}

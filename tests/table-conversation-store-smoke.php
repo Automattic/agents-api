@@ -169,7 +169,7 @@ foreach ( array( 0, 150 ) as $size ) {
 	$assert( $before, array_slice( $after, 0, $size ), 'append leaves all earlier rows untouched' );
 	$assert( array( 'messages' => array( $item ), 'next_cursor' => null ), $store->read_messages( $child, $size, 1 ), 'range read returns the stable item ID' );
 }
-$assert( array( 1, array( 'START', 'UPDATE', 'INSERT', 'COMMIT' ) ), $cost[0], 'append uses one message INSERT and one summary update' );
+$assert( array( 2, array( 'START', 'UPDATE', 'UPDATE', 'INSERT', 'COMMIT' ) ), $cost[0], 'append locks the summary, reads existing IDs once, then updates the count and inserts' );
 $assert( $cost[0], $cost[1], 'append query cost is independent of transcript size' );
 $page = $store->read_messages( $child, 0, 100 );
 $assert( 100, $page['next_cursor'], 'a nonterminal read returns a continuation cursor' );
@@ -244,7 +244,9 @@ $db->pdo->exec( 'DROP TRIGGER reject_reply' );
 $assert( true, $store->update_session( $update_id, array( $item ) ), 'a complete legacy update replaces the source directly' );
 $assert( array( $item ), $store->get_session( $update_id )['messages'], 'the caller transcript is stored in rows' );
 $assert( array( 1, 2, 4 ), $db->pdo->query( 'SELECT id FROM ' . $store->table_name() . ' WHERE LENGTH(messages) > 0 ORDER BY id' )->fetchAll( PDO::FETCH_COLUMN ), 'update clears only its own legacy value' );
-$assert( true, $store->append_messages( $parent, array( $item ) ), 'legacy session can append before the first batch' );
+$assert( true, $store->append_messages( $parent, array( $legacy[0] ) ), 'duplicate-only legacy append succeeds' );
+$assert( array( 1, 2, 4 ), $db->pdo->query( 'SELECT id FROM ' . $store->table_name() . ' WHERE LENGTH(messages) > 0 ORDER BY id' )->fetchAll( PDO::FETCH_COLUMN ), 'duplicate-only append does not convert the legacy transcript' );
+$assert( true, $store->append_messages( $parent, array( $legacy[0], $item ) ), 'legacy session skips existing IDs and appends new items before the first batch' );
 $assert( array_merge( $expected, array( $item ) ), $store->get_session( $parent )['messages'], 'append preserves the original items and their IDs' );
 $assert( array( 2, 4 ), $db->pdo->query( 'SELECT id FROM ' . $store->table_name() . ' WHERE LENGTH(messages) > 0 ORDER BY id' )->fetchAll( PDO::FETCH_COLUMN ), 'append clears only its own legacy value' );
 
@@ -276,5 +278,38 @@ unset( $GLOBALS['row_store_cron'][ $hook ] );
 do_action( $hook );
 $assert( array( 'remaining' => 0, 'legacy_column' => false ), $store->legacy_transcript_status(), 'standalone cron drains and drops the column' );
 $assert( false, wp_next_scheduled( $hook ), 'standalone cron stops scheduling after completion' );
+
+$replay_session = $store->create_session( $space, 1 );
+$a              = array( 'id' => 'a', 'content' => 'first' );
+$b              = array( 'id' => 'b', 'content' => 'second' );
+$c              = array( 'id' => 'c', 'content' => 'third' );
+$d              = array( 'id' => 'd', 'content' => 'keep this version' );
+$unkeyed        = array( 'content' => 'unkeyed' );
+$steps          = array(
+	'seed'           => array( array( $a, $b ), array( $a, $b ) ),
+	'overlap'        => array( array( array( 'id' => 'b', 'content' => 'replayed' ), $c ), array( $a, $b, $c ) ),
+	'repeat in page' => array( array( $d, array( 'id' => 'd', 'content' => 'discard this version' ) ), array( $a, $b, $c, $d ) ),
+	'first unkeyed'  => array( array( $unkeyed ), array( $a, $b, $c, $d, $unkeyed ) ),
+	'second unkeyed' => array( array( $unkeyed ), array( $a, $b, $c, $d, $unkeyed, $unkeyed ) ),
+	'all duplicates' => array( array( $a, $b, $c, $d ), array( $a, $b, $c, $d, $unkeyed, $unkeyed ) ),
+);
+foreach ( $steps as $label => list( $incoming, $expected ) ) {
+	$db->writes = array();
+	$assert( true, $store->append_messages( $replay_session, $incoming ), "$label: append succeeds" );
+	if ( 'all duplicates' === $label ) {
+		$lock_sql = $db->prepare( 'UPDATE %i SET message_count = message_count WHERE session_id = %s', $store->table_name(), $replay_session );
+		$assert( array( 'START TRANSACTION', $lock_sql, 'COMMIT' ), $db->writes, 'duplicate-only replay only takes the summary lock' );
+	}
+	$session = $store->get_session( $replay_session );
+	$actual  = $session['messages'] ?? array();
+	foreach ( $actual as &$message ) {
+		if ( $message['content'] === $unkeyed['content'] ) {
+			unset( $message['id'] ); // The table store still assigns IDs to unkeyed items.
+		}
+	}
+	unset( $message );
+	$assert( $expected, $actual, "$label: transcript preserves first deliveries and order" );
+	$assert( count( $expected ), $session['message_count'] ?? null, "$label: count reflects only inserted items" );
+}
 
 agents_api_smoke_finish( 'table conversation store', $failures, $passes );
