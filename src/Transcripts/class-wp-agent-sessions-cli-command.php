@@ -15,6 +15,54 @@ defined( 'ABSPATH' ) || exit;
 final class WP_Agent_Sessions_CLI_Command {
 
 	/**
+	 * Search conversation messages for the current user. Select the user with --user.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <query>
+	 * : Text to search for. Quote queries containing spaces.
+	 *
+	 * [--agent=<slug>]
+	 * : Only search sessions for this agent.
+	 *
+	 * [--context=<context>]
+	 * : Only search sessions in this context.
+	 *
+	 * [--limit=<number>]
+	 * : Number of hits to return (1–100, default 20).
+	 *
+	 * [--offset=<number>]
+	 * : Skip this many hits (default 0).
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp agents sessions search 'release planning' --user=alice
+	 *
+	 * @param array<int,string>         $args       Positional arguments.
+	 * @param array<string,string|bool> $assoc_args Command options.
+	 */
+	public function search( array $args, array $assoc_args ): void {
+		$input = array( 'query' => $args[0] ?? '' );
+		foreach ( array( 'agent', 'context', 'limit', 'offset' ) as $option ) {
+			if ( isset( $assoc_args[ $option ] ) ) {
+				$input[ $option ] = $assoc_args[ $option ];
+			}
+		}
+		if ( ! agents_conversation_sessions_permission( $input ) ) {
+			\WP_CLI::error( 'Cannot search conversation sessions. Select an authorized user with --user.' );
+		}
+		$result = agents_search_conversation_sessions( $input );
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		$json = wp_json_encode( $result['hits'] );
+		if ( false === $json ) {
+			\WP_CLI::error( 'Could not encode search results as JSON.' );
+		}
+		\WP_CLI::log( $json );
+	}
+
+	/**
 	 * Move one batch of legacy table transcripts into message rows.
 	 *
 	 * Optional manual drain of the same queue as WP-Cron. Repeat until the

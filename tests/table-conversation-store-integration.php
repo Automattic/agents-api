@@ -103,6 +103,7 @@ class WP_CLI {
 
 // The real backend selection: the CLI migrates only into the active store.
 require_once __DIR__ . '/../src/Transcripts/register-default-conversation-store.php';
+require_once __DIR__ . '/../src/Transcripts/register-agents-conversation-session-abilities.php';
 
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Lock;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store_Migrator;
@@ -193,7 +194,19 @@ $workspace = WP_Agent_Workspace_Scope::from_parts( 'site', '42' );
 echo "\n[1] Schema installs through dbDelta with a stored version:\n";
 integration_assert( 'aatbl_agents_api_sessions' === $table, 'table name is the per-site prefix + agents_api_sessions' );
 integration_assert( ! $store->table_exists(), 'table does not exist before the table backend is selected' );
-integration_assert( $store->maybe_install_schema(), 'maybe_install_schema succeeds' );
+// v3 used the same table DDL, without the separately managed FULLTEXT index.
+dbDelta( $store->schema_sql() );
+dbDelta( $store->messages_schema_sql() );
+update_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION, '3' );
+$search_id = $store->create_session( $workspace, 71, 'search-agent' );
+$search_messages = array(
+	array( 'id' => 'older', 'role' => 'user', 'content' => 'bookkeeper archive', 'created_at' => '2025-01-01T00:00:00Z' ),
+	array( 'id' => 'newer', 'role' => 'assistant', 'content' => str_repeat( 'z', 210 ) . ' Bookkeeper notes', 'created_at' => '2025-01-02T00:00:00Z' ),
+);
+integration_assert( $store->append_messages( $search_id, $search_messages ), 'seed existing v3 message rows' );
+$legacy_hits = $store->search_messages( $workspace, 71, 'bookkeep' );
+integration_assert( array( 'newer', 'older' ) === array_column( $legacy_hits, 'item_id' ), 'without the index LIKE finds a partial word' );
+integration_assert( $store->maybe_install_schema(), 'maybe_install_schema upgrades v3 to v4' );
 integration_assert( $store->table_exists(), 'table exists after install' );
 integration_assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION === get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'schema version option recorded' );
 $indexes = array_unique( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW INDEX FROM %i', $table ), 2 ) );
@@ -201,6 +214,39 @@ sort( $indexes );
 integration_assert( array( 'PRIMARY', 'agent_scope_updated', 'owner_agent_scope_updated', 'owner_scope_created', 'owner_scope_updated', 'parent_session_id', 'session_id', 'source_post_id' ) === array_values( $indexes ), 'session summary and lookup indexes exist' );
 $redelta = dbDelta( $store->schema_sql() );
 integration_assert( array() === $redelta, 'a second dbDelta pass is a no-op' );
+$index = $wpdb->get_row( $wpdb->prepare( 'SHOW INDEX FROM %i WHERE Key_name = %s', $store->messages_table_name(), 'message_content' ) );
+integration_assert( 'FULLTEXT' === ( $index->Index_type ?? null ) && 'content' === $index->Column_name, 'v4 added a FULLTEXT content index' );
+integration_assert( $store->install_schema(), 'reinstalling v4 with a FULLTEXT index is safe' );
+$hits = $store->search_messages( $workspace, 71, 'bookkeeper' );
+integration_assert( array( 'newer', 'older' ) === array_column( $hits, 'item_id' ), 'FULLTEXT searches the existing messages after upgrade' );
+integration_assert( $hits[0]['score'] > 0 && 2 === $hits[0]['sequence'] && str_contains( $hits[0]['snippet'], 'Bookkeeper' ) && strlen( $hits[0]['snippet'] ) < 210, 'hit has a score, sequence, and a bounded excerpt near the match' );
+integration_assert( array( $hits[1] ) === $store->search_messages( $workspace, 71, 'bookkeeper', array( 'limit' => 1, 'offset' => 1 ) ), 'FULLTEXT results support offset pagination' );
+integration_assert( array() === $store->search_messages( $workspace, 71, 'bookkeep' ), 'natural language mode does not treat a partial word as a match' );
+integration_assert( array() === $store->search_messages( $workspace, 72, 'bookkeeper' ), 'FULLTEXT does not return another user’s messages' );
+$second_search_id = $store->create_session( $workspace, 71, 'other-agent', array(), 'channel' );
+integration_assert( $store->append_messages( $second_search_id, array( $search_messages[0] ) ), 'seed another matching session for the same owner' );
+$matching_sessions = array_column( $store->search_messages( $workspace, 71, 'bookkeeper' ), 'session_id' );
+integration_assert( in_array( $search_id, $matching_sessions, true ) && in_array( $second_search_id, $matching_sessions, true ), 'FULLTEXT searches across sessions' );
+$audience_search_owner = array( 'type' => 'audience', 'key' => '71' );
+$audience_search_id = $store->create_session_for_owner( $workspace, $audience_search_owner, 'search-agent' );
+integration_assert( $store->append_messages( $audience_search_id, array( $search_messages[0] ) ), 'seed a non-user principal with the same key as the user' );
+integration_assert( array( $audience_search_id ) === array_column( $store->search_messages_for_owner( $workspace, $audience_search_owner, 'bookkeeper' ), 'session_id' ), 'principal search isolates owner types with identical keys' );
+integration_assert( ! in_array( $audience_search_id, array_column( $store->search_messages( $workspace, 71, 'bookkeeper' ), 'session_id' ), true ), 'user search excludes non-user messages' );
+integration_assert( $store->update_title( $search_id, 'Accounting Review' ), 'set a title for title-only search' );
+$title_hits = $store->search_messages( $workspace, 71, 'accounting', array( 'limit' => 1 ) );
+integration_assert( 'Accounting Review' === ( $title_hits[0]['snippet'] ?? null ), 'title matches do not require a FULLTEXT content match' );
+
+$cli_id = $store->create_session( WP_Agent_Workspace_Scope::from_parts( 'site', (string) get_current_blog_id() ), 1, 'search-agent' );
+integration_assert( $store->append_messages( $cli_id, $search_messages ), 'seed messages in the CLI user’s default workspace' );
+$cli_store = static fn() => $store;
+add_filter( 'wp_agent_conversation_store', $cli_store );
+wp_set_current_user( 1 );
+( new WP_Agent_Sessions_CLI_Command() )->search( array( 'bookkeeper' ), array( 'agent' => 'search-agent', 'limit' => '1' ) );
+$cli_hits = json_decode( end( WP_CLI::$lines ), true );
+integration_assert( array( $cli_id ) === array_column( $cli_hits, 'session_id' ), 'CLI prints JSON hits scoped to the selected user and site' );
+wp_set_current_user( 0 );
+remove_filter( 'wp_agent_conversation_store', $cli_store );
+WP_CLI::$lines = array();
 
 echo "\n[2] Implements the canonical contracts:\n";
 integration_assert( $store instanceof WP_Agent_Principal_Conversation_Store, 'implements WP_Agent_Principal_Conversation_Store' );
