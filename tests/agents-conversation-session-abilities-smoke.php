@@ -146,11 +146,13 @@ use function AgentsAPI\Core\Database\Chat\agents_create_conversation_session;
 use function AgentsAPI\Core\Database\Chat\agents_delete_conversation_session;
 use function AgentsAPI\Core\Database\Chat\agents_get_conversation_session;
 use function AgentsAPI\Core\Database\Chat\agents_list_conversation_sessions;
+use function AgentsAPI\Core\Database\Chat\agents_search_conversation_sessions;
 use function AgentsAPI\Core\Database\Chat\agents_update_conversation_session_title;
 use const AgentsAPI\Core\Database\Chat\AGENTS_CREATE_CONVERSATION_SESSION_ABILITY;
 use const AgentsAPI\Core\Database\Chat\AGENTS_DELETE_CONVERSATION_SESSION_ABILITY;
 use const AgentsAPI\Core\Database\Chat\AGENTS_GET_CONVERSATION_SESSION_ABILITY;
 use const AgentsAPI\Core\Database\Chat\AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY;
+use const AgentsAPI\Core\Database\Chat\AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY;
 use const AgentsAPI\Core\Database\Chat\AGENTS_UPDATE_CONVERSATION_SESSION_TITLE_ABILITY;
 
 $store = new class() implements WP_Agent_Conversation_Store {
@@ -462,6 +464,13 @@ $GLOBALS['__smoke_current_user_id'] = 0;
 
 do_action( 'wp_abilities_api_categories_init' );
 do_action( 'wp_abilities_api_init' );
+
+$search_schema = smoke_ability_input_schema( AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY );
+smoke_assert( 'string', $search_schema['properties']['query']['type'] ?? null, 'search is discoverable by its query input', $failures, $passes );
+smoke_assert( array( 'query' ), $search_schema['required'] ?? null, 'search requires a query', $failures, $passes );
+$search_input = array( 'query' => 'meeting', 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'demo-agent', WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST ), 'conversation_store' => $store );
+$unsupported = agents_search_conversation_sessions( $search_input );
+smoke_assert( 'agents_conversation_session_search_unsupported', is_wp_error( $unsupported ) ? $unsupported->get_error_code() : null, 'search reports unsupported on an unchanged host store', $failures, $passes );
 
 smoke_assert( true, wp_has_ability( AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY ), 'list ability registers', $failures, $passes );
 smoke_assert( true, wp_has_ability( AGENTS_GET_CONVERSATION_SESSION_ABILITY ), 'get ability registers', $failures, $passes );

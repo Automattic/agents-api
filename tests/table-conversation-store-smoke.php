@@ -16,6 +16,7 @@ if ( ! extension_loaded( 'pdo_sqlite' ) ) {
 	return;
 }
 
+define( 'DB_ENGINE', 'sqlite' );
 define( 'ARRAY_A', 'ARRAY_A' );
 define( 'MINUTE_IN_SECONDS', 60 );
 
@@ -69,7 +70,7 @@ class wpdb {
 	}
 
 	public function esc_like( string $text ): string {
-		return $text;
+		return addcslashes( $text, '_%\\' );
 	}
 
 	public function prepare( string $sql, ...$args ): string {
@@ -110,7 +111,7 @@ class wpdb {
 
 	public function get_var( string $sql ): ?string {
 		if ( preg_match( '/^SHOW TABLES LIKE (.+)$/', $sql, $matches ) ) {
-			return $this->pdo->query( "SELECT name FROM sqlite_master WHERE type = 'table' AND name = {$matches[1]}" )->fetchColumn() ?: null;
+			return $this->pdo->query( "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE {$matches[1]} ESCAPE '\\'" )->fetchColumn() ?: null;
 		}
 		throw new RuntimeException( 'Unexpected metadata query: ' . $sql );
 	}
@@ -147,6 +148,7 @@ $space     = WP_Agent_Workspace_Scope::from_parts( 'site', '1' );
 $assert( array( 'remaining' => 0, 'legacy_column' => false ), $store->legacy_transcript_status(), 'inspection works before schema installation' );
 $assert( false, $store->table_exists(), 'inspection does not install the sessions table' );
 $assert( true, $store->maybe_install_schema(), 'install session and message schemas' );
+$assert( '4', get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'SQLite records v4 without FULLTEXT' );
 $parent    = $store->create_session( $space, 1, 'agent', array(), 'chat', 'group:23' );
 $child     = $store->create_session( $space, 1, 'agent', array(), 'chat', 'group:23', $parent );
 $store->create_session( $space, 1, 'agent', array(), 'chat', 'group:24', $parent );
@@ -190,6 +192,32 @@ $assert( 152, $list[0]['message_count'], 'list includes the updated count' );
 $assert( 1, count( $db->reads ), 'list reads only session summaries' );
 $plan = $db->pdo->query( 'EXPLAIN QUERY PLAN ' . $db->reads[0] )->fetchAll( PDO::FETCH_ASSOC );
 $assert( true, str_contains( $plan[0]['detail'], 'USING INDEX' ), 'filtered listing uses an index' );
+
+$assert( array(), $store->search_messages( $space, 1, '  ' ), 'blank query does not list messages' );
+$assert( 20, count( $store->search_messages( $space, 1, 'line' ) ), 'search defaults to twenty hits' );
+$assert( 100, count( $store->search_messages( $space, 1, 'line', array( 'limit' => 101 ) ) ), 'search caps the page size' );
+$first = $store->search_messages( $space, 1, 'line', array( 'limit' => 1 ) );
+$second = $store->search_messages( $space, 1, 'line', array( 'limit' => 1, 'offset' => 1 ) );
+$assert( array_merge( $first, $second ), $store->search_messages( $space, 1, 'line', array( 'limit' => 2 ) ), 'search paginates deterministically' );
+$assert( array(), $store->search_messages( $space, 2, 'line' ), 'same workspace, different user cannot find messages' );
+$assert( array(), $store->search_messages( WP_Agent_Workspace_Scope::from_parts( 'site', '2' ), 1, 'line' ), 'same user, different workspace cannot find messages' );
+$assert( array(), $store->search_messages( $space, 1, 'line', array( 'context' => 'channel' ) ), 'search filters the session context' );
+$assert( array(), $store->search_messages( $space, 1, 'line', array( 'agent_slug' => 'other' ) ), 'search filters the session agent' );
+$assert( array(), $store->search_messages( $space, 1, 'line', array( 'until' => '2000-01-01 00:00:00' ) ), 'search filters on message timestamp' );
+$assert( array(), $store->search_messages( $space, 1, 'line', array( 'since' => '9999-01-01 00:00:00' ) ), 'search honors the lower date bound' );
+$assert( array(), $store->search_messages( $space, 1, 'lin_' ), 'LIKE underscore is literal' );
+$assert( array(), $store->search_messages( $space, 1, 'lin%' ), 'LIKE percent is literal' );
+$special = 'path\\with "café" and 100%_!';
+$special_session = $store->create_session( $space, 1 );
+$assert( true, $store->append_messages( $special_session, array( array( 'id' => 'special', 'role' => 'user', 'content' => $special ) ) ), 'seed JSON-escaped content' );
+$special_hits = $store->search_messages( $space, 1, $special );
+$assert( array( 'special' ), array_column( $special_hits, 'item_id' ), 'LIKE handles JSON escapes and literal wildcard characters' );
+$assert( array( $special ), array_column( $special_hits, 'snippet' ), 'snippets decode JSON strings for display' );
+$store->delete_session( $special_session );
+$store->update_title( $child, 'Meeting notes 100%' );
+$by_title = $store->search_messages( $space, 1, 'notes 100%', array( 'limit' => 1 ) );
+$assert( 'Meeting notes 100%', $by_title[0]['snippet'] ?? null, 'title-only search excerpts the title' );
+$store->update_title( $child, '' );
 
 $db->writes = array();
 $transcript[] = $item;

@@ -31,13 +31,18 @@ defined( 'ABSPATH' ) || exit;
  * those queries use stays short regardless of identifier lengths. The lock is
  * a single conditional UPDATE on the session row.
  */
-final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversation_Store, WP_Agent_Conversation_Lock {
+final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversation_Store, WP_Agent_Principal_Searchable_Conversation_Store, WP_Agent_Conversation_Lock {
 
 	public const TABLE_SUFFIX = 'agents_api_sessions';
 
 	public const MESSAGES_TABLE_SUFFIX = 'agents_api_session_messages';
 
-	public const SCHEMA_VERSION = '3';
+	public const SCHEMA_VERSION = '4';
+
+	private const CONTENT_INDEX = 'message_content';
+
+	/** @var array<string,bool> FULLTEXT availability by message table. */
+	private array $content_indexes = array();
 
 	public const ROW_MIGRATION_HOOK = 'agents_api_migrate_session_messages';
 
@@ -187,7 +192,54 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			// Keep selecting the legacy value until the runner drops the column.
 			update_option( self::ROW_MIGRATION_OPTION, 0, false );
 		}
+		$this->install_content_index();
 		return $this->record_schema_version();
+	}
+
+	/** Add FULLTEXT outside dbDelta so other engines can use the same schema. */
+	private function install_content_index(): void {
+		$table = $this->messages_table_name();
+		unset( $this->content_indexes[ $table ] );
+		if ( ! $this->can_check_fulltext() || $this->has_content_index() ) {
+			return;
+		}
+
+		$db     = $this->db();
+		$status = $this->fetch_row( $db->prepare( 'SHOW TABLE STATUS LIKE %s', $db->esc_like( $table ) ) );
+		if ( ! in_array( strtolower( self::string_value( $status['Engine'] ?? '' ) ), array( 'innodb', 'myisam', 'aria' ), true ) ) {
+			return;
+		}
+
+		// Some configurations (e.g. partitioned tables) still reject FULLTEXT.
+		// Another request can also create the index between the check and ALTER.
+		$previous = $db->suppress_errors( true );
+		try {
+			$this->execute( $db->prepare( 'ALTER TABLE %i ADD FULLTEXT KEY %i (content)', $table, self::CONTENT_INDEX ) );
+		} finally {
+			$db->suppress_errors( $previous );
+			unset( $this->content_indexes[ $table ] );
+		}
+	}
+
+	private function can_check_fulltext(): bool {
+		return ! defined( 'DB_ENGINE' ) || 'sqlite' !== DB_ENGINE;
+	}
+
+	private function has_content_index(): bool {
+		$table = $this->messages_table_name();
+		if ( ! isset( $this->content_indexes[ $table ] ) ) {
+			$this->content_indexes[ $table ] = false;
+			if ( ! $this->can_check_fulltext() ) {
+				return false;
+			}
+			foreach ( $this->fetch_rows( $this->db()->prepare( 'SHOW INDEX FROM %i', $table ) ) as $index ) {
+				if ( self::CONTENT_INDEX === ( $index['Key_name'] ?? null ) && 'FULLTEXT' === ( $index['Index_type'] ?? null ) && 'content' === ( $index['Column_name'] ?? null ) ) {
+					$this->content_indexes[ $table ] = true;
+					break;
+				}
+			}
+		}
+		return $this->content_indexes[ $table ];
 	}
 
 	/** @return array<string,mixed>|null */
@@ -261,6 +313,11 @@ UNIQUE KEY session_sequence (session_id,sequence)
 	/** @return array<int,array<string,mixed>> */
 	public function list_sessions( WP_Agent_Workspace_Scope $workspace, int $user_id, array $args = array() ): array {
 		return $this->list_sessions_for_owner( $workspace, self::user_owner( $user_id ), $args );
+	}
+
+	/** @inheritdoc */
+	public function search_messages( WP_Agent_Workspace_Scope $workspace, int $user_id, string $query, array $args = array() ): array {
+		return $this->search_messages_for_owner( $workspace, self::user_owner( $user_id ), $query, $args );
 	}
 
 	/** @return array<string,mixed>|null */
@@ -511,6 +568,95 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		}
 
 		return $sessions;
+	}
+
+	/** @inheritdoc */
+	public function search_messages_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $query, array $args = array() ): array {
+		$query = trim( $query );
+		if ( '' === $query ) {
+			return array();
+		}
+
+		$fulltext = $this->has_content_index();
+		$score    = 'MATCH(m.content) AGAINST (%s IN NATURAL LANGUAGE MODE)';
+		$needle   = $query;
+		if ( ! $fulltext ) {
+			// The v3+ content column stores JSON, including JSON string escapes.
+			$encoded = wp_json_encode( $query );
+			$needle  = $this->search_like( is_string( $encoded ) ? substr( $encoded, 1, -1 ) : $query );
+			$score   = "CASE WHEN m.content LIKE %s ESCAPE '!' THEN 1 ELSE 0 END";
+		}
+
+		$sql = "SELECT s.session_id, s.title, s.agent_slug, s.context, m.sequence, m.item_id, m.role, m.created_gmt,
+			m.content, {$score} AS content_score
+			FROM %i AS s INNER JOIN %i AS m ON s.id = m.session_id
+			WHERE s.owner_scope = %s AND ({$score} > 0 OR s.title LIKE %s ESCAPE '!')";
+		$values = array( $needle, $this->table_name(), $this->messages_table_name(), self::owner_scope( $workspace, $this->normalize_owner( $owner ) ), $needle, $this->search_like( $query ) );
+
+		foreach ( array( 'agent_slug', 'context' ) as $filter ) {
+			$value = self::string_value( $args[ $filter ] ?? '' );
+			if ( '' !== $value ) {
+				$sql     .= ' AND s.%i = %s';
+				$values[] = $filter;
+				$values[] = $value;
+			}
+		}
+		$since = self::string_value( $args['since'] ?? '' );
+		if ( '' !== $since ) {
+			$sql     .= ' AND m.created_gmt >= %s';
+			$values[] = $since;
+		}
+		$until = self::string_value( $args['until'] ?? '' );
+		if ( '' !== $until ) {
+			$sql     .= ' AND m.created_gmt <= %s';
+			$values[] = $until;
+		}
+
+		$sql     .= ' ORDER BY content_score DESC, m.created_gmt DESC, m.row_id DESC LIMIT %d OFFSET %d';
+		$values[] = max( 1, min( 100, self::int_value( $args['limit'] ?? 20 ) ) );
+		$values[] = max( 0, self::int_value( $args['offset'] ?? 0 ) );
+
+		$hits = array();
+		foreach ( $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) ) as $row ) {
+			$score_value = (float) self::string_value( $row['content_score'] );
+			$title       = self::string_value( $row['title'] );
+			$content     = self::string_value( $row['content'] );
+			$decoded     = json_decode( $content, true );
+			$text        = $score_value > 0 ? ( is_string( $decoded ) ? $decoded : $content ) : $title;
+			$hits[]      = array(
+				'session_id'  => self::string_value( $row['session_id'] ),
+				'title'       => $title,
+				'agent_slug'  => self::string_value( $row['agent_slug'] ),
+				'context'     => self::string_value( $row['context'] ),
+				'sequence'    => self::int_value( $row['sequence'] ),
+				'item_id'     => self::string_value( $row['item_id'] ),
+				'role'        => self::string_value( $row['role'] ),
+				'created_gmt' => self::string_value( $row['created_gmt'] ),
+				'snippet'     => self::search_snippet( $text, $query, $fulltext ),
+				'score'       => $score_value,
+			);
+		}
+		return $hits;
+	}
+
+	private function search_like( string $query ): string {
+		// Use an explicit escape character that works on both MySQL and SQLite.
+		return '%' . strtr( $this->db()->esc_like( $query ), array( '\\\\' => '!\\', '\\%' => '!%', '\\_' => '!_', '!' => '!!' ) ) . '%';
+	}
+
+	private static function search_snippet( string $text, string $query, bool $fulltext ): string {
+		$pattern = preg_quote( $query, '/' );
+		if ( ! preg_match( '/' . $pattern . '/iu', $text, $match, PREG_OFFSET_CAPTURE ) && $fulltext ) {
+			// Natural language mode can match words instead of the whole query.
+			$words = preg_split( '/[^\p{L}\p{N}_]+/u', $query, -1, PREG_SPLIT_NO_EMPTY ) ?: array();
+			if ( array() !== $words ) {
+				$pattern = implode( '|', array_map( static fn( string $word ): string => preg_quote( $word, '/' ), $words ) );
+				preg_match( '/' . $pattern . '/iu', $text, $match, PREG_OFFSET_CAPTURE );
+			}
+		}
+		$position = mb_strlen( substr( $text, 0, $match[0][1] ?? 0 ), 'UTF-8' );
+		$start    = max( 0, $position - 60 );
+		return ( $start > 0 ? '…' : '' ) . mb_substr( $text, $start, 200, 'UTF-8' ) . ( mb_strlen( $text, 'UTF-8' ) > $start + 200 ? '…' : '' );
 	}
 
 	/** @return array<string,mixed>|null */

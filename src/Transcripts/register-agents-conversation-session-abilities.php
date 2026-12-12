@@ -16,6 +16,7 @@ use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 defined( 'ABSPATH' ) || exit;
 
 const AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY        = 'agents/list-conversation-sessions';
+const AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY      = 'agents/search-conversation-sessions';
 const AGENTS_GET_CONVERSATION_SESSION_ABILITY          = 'agents/get-conversation-session';
 const AGENTS_APPEND_CONVERSATION_SESSION_ABILITY       = 'agents/append-conversation-session';
 const AGENTS_CREATE_CONVERSATION_SESSION_ABILITY       = 'agents/create-conversation-session';
@@ -49,6 +50,14 @@ add_action(
 				'input_schema'     => agents_conversation_sessions_list_input_schema(),
 				'output_schema'    => agents_conversation_sessions_list_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_list_conversation_sessions',
+				'annotations'      => array( 'idempotent' => true ),
+			),
+			AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY => array(
+				'label'            => 'Search Conversation Sessions',
+				'description'      => 'Search messages and session titles in the current principal’s conversation history.',
+				'input_schema'     => agents_conversation_sessions_search_input_schema(),
+				'output_schema'    => agents_conversation_sessions_search_output_schema(),
+				'execute_callback' => __NAMESPACE__ . '\\agents_search_conversation_sessions',
 				'annotations'      => array( 'idempotent' => true ),
 			),
 			AGENTS_GET_CONVERSATION_SESSION_ABILITY    => array(
@@ -177,6 +186,46 @@ function agents_list_conversation_sessions( array $input ) {
 	return array(
 		'sessions' => array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions ),
 	);
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_search_conversation_sessions( array $input ) {
+	$context = agents_conversation_sessions_context( $input );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	$workspace = agents_conversation_sessions_workspace( $input );
+	if ( is_wp_error( $workspace ) ) {
+		return $workspace;
+	}
+	$query = trim( agents_conversation_sessions_string_value( $input['query'] ?? '' ) );
+	if ( '' === $query ) {
+		return new \WP_Error( 'agents_conversation_session_invalid_query', 'Search requires a non-empty query.', array( 'status' => 400 ) );
+	}
+
+	$args = array(
+		'limit'  => max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 20 ) ) ),
+		'offset' => max( 0, agents_conversation_sessions_int_value( $input['offset'] ?? 0 ) ),
+	);
+	foreach ( array( 'agent' => 'agent_slug', 'context' => 'context', 'since' => 'since', 'until' => 'until' ) as $field => $filter ) {
+		if ( isset( $input[ $field ] ) ) {
+			$args[ $filter ] = agents_conversation_sessions_string_value( $input[ $field ] );
+		}
+	}
+
+	$store = $context['store'];
+	$owner = $context['owner'];
+	if ( $store instanceof WP_Agent_Principal_Searchable_Conversation_Store ) {
+		return array( 'hits' => $store->search_messages_for_owner( $workspace, $owner, $query, $args ) );
+	}
+	$user_id = (int) $owner['key'];
+	if ( $store instanceof WP_Agent_Searchable_Conversation_Store && WP_Agent_Execution_Principal::OWNER_TYPE_USER === $owner['type'] && $user_id > 0 && (string) $user_id === $owner['key'] ) {
+		return array( 'hits' => $store->search_messages( $workspace, $user_id, $query, $args ) );
+	}
+	return new \WP_Error( 'agents_conversation_session_search_unsupported', 'The registered conversation store does not support search for this owner.', array( 'status' => 501 ) );
 }
 
 /**
@@ -669,6 +718,46 @@ function agents_conversation_sessions_list_input_schema(): array {
 			'parent_session_id' => array(
 				'type'      => 'string',
 				'maxLength' => 191,
+			),
+		),
+	);
+}
+
+/** @return array<string,mixed> */
+function agents_conversation_sessions_search_input_schema(): array {
+	return array(
+		'type'       => 'object',
+		'required'   => array( 'query' ),
+		'properties' => array(
+			'query'         => array( 'type' => 'string', 'minLength' => 1 ),
+			'workspace'     => agents_conversation_sessions_workspace_schema(),
+			'session_owner' => agents_conversation_session_owner_schema(),
+			'agent'         => array( 'type' => 'string' ),
+			'context'       => array( 'type' => 'string' ),
+			'since'         => array( 'type' => 'string', 'description' => 'Inclusive message timestamp (GMT, Y-m-d H:i:s).' ),
+			'until'         => array( 'type' => 'string', 'description' => 'Inclusive message timestamp (GMT, Y-m-d H:i:s).' ),
+			'limit'         => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 20 ),
+			'offset'        => array( 'type' => 'integer', 'minimum' => 0, 'default' => 0 ),
+		),
+	);
+}
+
+/** @return array<string,mixed> */
+function agents_conversation_sessions_search_output_schema(): array {
+	$properties = array_fill_keys( array( 'session_id', 'title', 'agent_slug', 'context', 'item_id', 'role', 'created_gmt', 'snippet' ), array( 'type' => 'string' ) );
+	$properties['sequence'] = array( 'type' => 'integer', 'description' => 'One-based message sequence. Subtract one to read starting at this message.' );
+	$properties['score']    = array( 'type' => 'number' );
+	return array(
+		'type'       => 'object',
+		'required'   => array( 'hits' ),
+		'properties' => array(
+			'hits' => array(
+				'type'  => 'array',
+				'items' => array(
+					'type'       => 'object',
+					'required'   => array_keys( $properties ),
+					'properties' => $properties,
+				),
 			),
 		),
 	);

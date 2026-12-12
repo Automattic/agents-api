@@ -83,12 +83,13 @@ function smoke_error_code( $value ): string {
 agents_api_smoke_require_module();
 
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
-use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Searchable_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\Core\Database\Chat\agents_create_conversation_session;
 use function AgentsAPI\Core\Database\Chat\agents_delete_conversation_session;
 use function AgentsAPI\Core\Database\Chat\agents_get_conversation_session;
 use function AgentsAPI\Core\Database\Chat\agents_list_conversation_sessions;
+use function AgentsAPI\Core\Database\Chat\agents_search_conversation_sessions;
 use function AgentsAPI\Core\Database\Chat\agents_update_conversation_session_title;
 
 /*
@@ -97,7 +98,7 @@ use function AgentsAPI\Core\Database\Chat\agents_update_conversation_session_tit
  * so get/update/delete take the non-reader fallback. get_session() resolves a
  * row by id alone, ignoring workspace — the property the fallback must guard.
  */
-$store = new class() implements WP_Agent_Principal_Conversation_Store {
+$store = new class() implements WP_Agent_Principal_Searchable_Conversation_Store {
 	/** @var array<string,array<string,mixed>> */
 	public array $sessions = array();
 
@@ -155,6 +156,22 @@ $store = new class() implements WP_Agent_Principal_Conversation_Store {
 
 	public function list_sessions( WP_Agent_Workspace_Scope $workspace, int $user_id, array $args = array() ): array {
 		return $this->list_sessions_for_owner( $workspace, array( 'type' => WP_Agent_Execution_Principal::OWNER_TYPE_USER, 'key' => (string) $user_id ), $args );
+	}
+
+	public function search_messages( WP_Agent_Workspace_Scope $workspace, int $user_id, string $query, array $args = array() ): array {
+		throw new LogicException( 'The ability should prefer the principal-aware search method.' );
+	}
+
+	public function search_messages_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $query, array $args = array() ): array {
+		$hits = array();
+		foreach ( $this->list_sessions_for_owner( $workspace, $owner ) as $session ) {
+			foreach ( $session['messages'] as $message ) {
+				if ( str_contains( $message, $query ) ) {
+					$hits[] = array( 'session_id' => $session['session_id'], 'snippet' => $message );
+				}
+			}
+		}
+		return $hits;
 	}
 
 	// get_session resolves by id only — no workspace scoping (the vulnerable seam).
@@ -246,6 +263,18 @@ smoke_assert( true, isset( $store->sessions['user7-wsB'] ), 'delete: cross-works
 // Positive control: the attacker can still reach its own row in workspace 42.
 $own_get = agents_get_conversation_session( array( 'principal' => $attacker, 'workspace' => $ws42, 'session_id' => 'user7-wsA' ) );
 smoke_assert( 'user7-wsA', is_array( $own_get ) ? ( $own_get['session']['session_id'] ?? null ) : null, 'get: legitimate same-workspace owner still resolves', $failures, $passes );
+
+$store->sessions['user7-wsA']['messages'] = array( 'private search fixture' );
+$search = array( 'workspace' => $ws42, 'query' => 'private' );
+$own_search = agents_search_conversation_sessions( array( 'principal' => $attacker ) + $search );
+smoke_assert( array( 'user7-wsA' ), array_column( $own_search['hits'] ?? array(), 'session_id' ), 'search: user A can find their own message', $failures, $passes );
+$user_b = WP_Agent_Execution_Principal::user_session( 8, 'demo-agent', WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST );
+smoke_assert( array( 'hits' => array() ), agents_search_conversation_sessions( array( 'principal' => $user_b ) + $search ), 'search: user B cannot find user A’s message', $failures, $passes );
+$spoofed_search = agents_search_conversation_sessions( array( 'principal' => $user_b, 'session_owner' => array( 'type' => 'user', 'key' => '7' ) ) + $search );
+smoke_assert( 'agents_conversation_session_user_owner_forbidden', smoke_error_code( $spoofed_search ), 'search: user B cannot assert user A’s owner key', $failures, $passes );
+$store->sessions['victim-token']['messages'] = array( 'private token fixture' );
+$token_search = agents_search_conversation_sessions( array( 'principal' => $attacker, 'session_owner' => $forged_owner ) + $search );
+smoke_assert( 'agents_conversation_session_owner_forbidden', smoke_error_code( $token_search ), 'search: forged token owner is rejected', $failures, $passes );
 
 if ( $failures ) {
 	echo "\nFAILED: " . count( $failures ) . " conversation session authorization assertions failed.\n";
