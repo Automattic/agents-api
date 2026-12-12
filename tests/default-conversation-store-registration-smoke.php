@@ -16,6 +16,7 @@
 // phpcs:disable -- CLI smoke harness.
 
 define( 'ABSPATH', __DIR__ . '/' );
+define( 'ARRAY_A', 'ARRAY_A' );
 
 $failures = array();
 $passes   = 0;
@@ -89,6 +90,10 @@ class wpdb {
 		unset( $query );
 		return array();
 	}
+	public function get_results( string $query, string $format ): array {
+		unset( $query, $format );
+		return array();
+	}
 	public function get_charset_collate(): string {
 		return 'DEFAULT CHARACTER SET utf8mb4';
 	}
@@ -114,6 +119,8 @@ require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-store.ph
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-principal-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-named-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-lock.php';
+require_once __DIR__ . '/../src/Transcripts/class-wp-agent-searchable-conversation-store.php';
+require_once __DIR__ . '/../src/Transcripts/class-wp-agent-principal-searchable-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-cpt-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-table-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-store-migrator.php';

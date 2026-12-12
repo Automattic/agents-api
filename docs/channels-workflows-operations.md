@@ -500,6 +500,7 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 | Ability | Purpose |
 | --- | --- |
 | `agents/list-conversation-sessions` | List sessions for the resolved `(workspace, owner)` tuple. |
+| `agents/search-conversation-sessions` | Search messages and session titles for the resolved `(workspace, owner)` tuple. |
 | `agents/get-conversation-session` | Read one session owned by the current principal. |
 | `agents/create-conversation-session` | Create an empty session for the current principal. |
 | `agents/update-conversation-session-title` | Update the stored display title. |
@@ -512,6 +513,10 @@ Canonical session rows should expose stable generic fields when available: `sess
 These abilities resolve the caller from server-side state only: the `agents_api_execution_principal` resolver chain and the current WordPress user. A `principal` key in ability input is ignored unless it is an in-process `WP_Agent_Execution_Principal` instance passed by PHP to the execute callbacks; serialized (array) principals never establish identity. Run-control abilities (`WP_Agent_Chat_Run_Control::context_from_input()`) follow the same rule, and tool calls never forward a model-supplied `principal` argument.
 
 Principal-aware stores should implement `WP_Agent_Principal_Conversation_Store` for non-user owners such as browser sessions, external channels, tokens, or system principals. Stores that hash or hide owner keys should also implement `WP_Agent_Principal_Conversation_Session_Reader` so `get`, `update-title`, and `delete` can verify ownership without exposing raw owner keys in generic rows.
+
+Search is optional: user-owned stores can implement `WP_Agent_Searchable_Conversation_Store`; stores and wrappers that preserve opaque owner keys can implement `WP_Agent_Principal_Searchable_Conversation_Store`. The built-in table store supports both. It searches migrated message rows using MySQL/MariaDB natural-language FULLTEXT when available and literal substring matching otherwise. Title matches return hits for messages in the matching session, with the title as the snippet if the message content did not match. A session without message rows cannot produce hits.
+
+Pass `query` and, optionally, `agent`, `context`, inclusive message timestamps `since`/`until` (GMT, `Y-m-d H:i:s`), `limit` (default 20, max 100) and `offset`. Each hit includes a `session_id` and a one-based `sequence`; subtract one from `sequence` to read starting at the matching message. From WP-CLI, `wp agents sessions search 'release planning' --user=alice` prints JSON hits for the selected user on the current site.
 
 Product-specific state belongs in `metadata` under namespaced keys. For example, a consumer plugin can keep read/progress/reporting fields under `metadata['example_vendor']` while exposing the canonical Agents API fields to channel clients. Consumer-specific abilities, REST routes, and CLI commands can then become compatibility/product aliases over its adapter instead of a parallel generic contract.
 
