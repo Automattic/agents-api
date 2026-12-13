@@ -957,6 +957,7 @@ final class WP_Agent_Workflow_Action_Scheduler_Branch_Executor implements WP_Age
 			? agents_workflow_fail_aggregate_continuation( $recorder, $run_id, $generation, $owner_token, true )
 			: agents_workflow_run_aggregate_continuation( $recorder, $run_id, $generation, $owner_token );
 		if ( is_wp_error( $result ) ) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Preserve the original error as exception text, not HTML.
 			throw new \RuntimeException( $result->get_error_message() );
 		}
 	}
@@ -1046,6 +1047,7 @@ final class WP_Agent_Workflow_Action_Scheduler_Branch_Executor implements WP_Age
 			if ( self::is_branch_reconciled( $run_id, $handle_id, $runtime ) ) {
 				return true;
 			}
+			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Branch and run IDs are diagnostic exception text, not HTML.
 			throw new \RuntimeException( sprintf( 'Could not rehydrate the terminal result for branch `%s` in run `%s`.', $handle_id, $run_id ) );
 		}
 
@@ -1114,6 +1116,7 @@ final class WP_Agent_Workflow_Action_Scheduler_Branch_Executor implements WP_Age
 		}
 		$next_ref = WP_Agent_Workflow_Branch_Store::put_reconcile_receipt( $run_id, $handle_id, $result_ref, $context_ref, $store_backend, $branch_result, $next_continuation );
 		if ( is_wp_error( $next_ref ) ) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Preserve the original error as exception text, not HTML.
 			throw new \RuntimeException( $next_ref->get_error_message() );
 		}
 		$result_ref = $next_ref;
@@ -1133,6 +1136,7 @@ final class WP_Agent_Workflow_Action_Scheduler_Branch_Executor implements WP_Age
 			self::group_for_run( $run_id )
 		);
 		if ( $action_id <= 0 ) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Branch and run IDs are diagnostic exception text, not HTML.
 			throw new \RuntimeException( sprintf( 'Could not enqueue a reconcile retry for branch `%s` in run `%s` after lock contention.', $handle_id, $run_id ) );
 		}
 		return true;
@@ -1693,6 +1697,7 @@ final class WP_Agent_Workflow_Action_Scheduler_Branch_Executor implements WP_Age
 	private static function defer_pending_branch( array $payload, string $run_id, string $admission_token ): void {
 		$group = self::group_for_run( $run_id );
 		if ( ! function_exists( 'as_schedule_single_action' ) ) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The run ID is diagnostic exception text, not HTML.
 			throw new \RuntimeException( sprintf( 'Could not defer branch for run `%s`: delayed Action Scheduler enqueue is unavailable.', $run_id ) );
 		}
 
@@ -1703,6 +1708,7 @@ final class WP_Agent_Workflow_Action_Scheduler_Branch_Executor implements WP_Age
 			$action_id = 0;
 		}
 		if ( $action_id <= 0 ) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The run ID is diagnostic exception text, not HTML.
 			throw new \RuntimeException( sprintf( 'Could not defer branch for run `%s` while fan-out admission was pending.', $run_id ) );
 		}
 
@@ -1730,6 +1736,7 @@ final class WP_Agent_Workflow_Action_Scheduler_Branch_Executor implements WP_Age
 
 		return hash(
 			'sha256',
+			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Hash input only; never unserialized. Keep the existing suspension fingerprint.
 			serialize(
 				array(
 					'step_index' => $step_index,
