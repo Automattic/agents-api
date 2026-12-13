@@ -265,7 +265,7 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 		$prompt_context        = self::split_prompt_context( $messages );
 		$function_declarations = self::function_declarations( $request->toolDeclarations() );
 
-		$dispatcher = $this->resolve_dispatch_provider( $request, $provider_id, $model_id );
+		$dispatcher        = $this->resolve_dispatch_provider( $request, $provider_id, $model_id );
 		$structured_output = $request->structuredOutput();
 		if ( null !== $dispatcher ) {
 			$dispatch = function () use ( $dispatcher, $request, $provider_id, $model_id, $system_prompt, $messages, $prompt_context, $function_declarations ) {
@@ -296,18 +296,32 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 			$parsed = self::parse_structured_output( WP_Agent_Provider_Turn_Result::result_text( $result ) );
 			if ( ! $parsed['valid'] ) {
 				return array(
-					'failure' => array( 'type' => 'structured_output_invalid_json', 'message' => 'Provider returned invalid JSON for the requested structured output.' ),
+					'failure'              => array(
+						'type'    => 'structured_output_invalid_json',
+						'message' => 'Provider returned invalid JSON for the requested structured output.',
+					),
 					'provider_diagnostics' => array( 'structured_output' => array( 'status' => 'invalid_json' ) ),
 				);
 			}
 			$validation_failure = $structured_output->strict() ? $structured_output->validate( $parsed['value'] ) : null;
 			if ( null !== $validation_failure ) {
 				return array(
-					'failure' => array( 'type' => 'structured_output_schema_mismatch', 'message' => 'Provider structured output does not match the requested schema.' ),
-					'provider_diagnostics' => array( 'structured_output' => array( 'status' => 'schema_mismatch', 'code' => $validation_failure ) ),
+					'failure'              => array(
+						'type'    => 'structured_output_schema_mismatch',
+						'message' => 'Provider structured output does not match the requested schema.',
+					),
+					'provider_diagnostics' => array(
+						'structured_output' => array(
+							'status' => 'schema_mismatch',
+							'code'   => $validation_failure,
+						),
+					),
 				);
 			}
-			$normalized['structured_output'] = array( 'parsed' => $parsed['value'], 'diagnostics' => array( 'status' => 'parsed' ) );
+			$normalized['structured_output'] = array(
+				'parsed'      => $parsed['value'],
+				'diagnostics' => array( 'status' => 'parsed' ),
+			);
 		}
 		return $normalized;
 	}
@@ -732,9 +746,15 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 	/** @return array{valid:bool,value:mixed} */
 	private static function parse_structured_output( string $text ): array {
 		try {
-			return array( 'valid' => true, 'value' => json_decode( $text, false, 512, JSON_THROW_ON_ERROR ) );
+			return array(
+				'valid' => true,
+				'value' => json_decode( $text, false, 512, JSON_THROW_ON_ERROR ),
+			);
 		} catch ( \JsonException $error ) {
-			return array( 'valid' => false, 'value' => null );
+			return array(
+				'valid' => false,
+				'value' => null,
+			);
 		}
 	}
 

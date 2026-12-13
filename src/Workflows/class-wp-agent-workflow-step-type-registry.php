@@ -78,6 +78,7 @@ final class WP_Agent_Workflow_Step_Type_Registry {
 					__METHOD__,
 					sprintf(
 						'Workflow step type `%s` is already registered. The existing registration is kept.',
+						// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in WordPress; the fallback supports standalone diagnostic stubs.
 						function_exists( 'esc_html' ) ? esc_html( $type ) : $type
 					),
 					'0.14.0'
@@ -93,6 +94,7 @@ final class WP_Agent_Workflow_Step_Type_Registry {
 					__METHOD__,
 					sprintf(
 						'Workflow step type `%s` was not registered: a callable `handler` is required.',
+						// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in WordPress; the fallback supports standalone diagnostic stubs.
 						function_exists( 'esc_html' ) ? esc_html( $type ) : $type
 					),
 					'0.14.0'
@@ -209,7 +211,7 @@ final class WP_Agent_Workflow_Step_Type_Registry {
 
 		if ( is_callable( $entry['validate'] ) ) {
 			$callback_result = call_user_func( $entry['validate'], $step, $path );
-			$errors           = array_merge( $errors, self::normalize_errors( is_array( $callback_result ) ? $callback_result : array() ) );
+			$errors          = array_merge( $errors, self::normalize_errors( is_array( $callback_result ) ? $callback_result : array() ) );
 		}
 
 		return $errors;

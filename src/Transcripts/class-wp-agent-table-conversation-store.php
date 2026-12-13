@@ -587,7 +587,7 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			$score   = "CASE WHEN m.content LIKE %s ESCAPE '!' THEN 1 ELSE 0 END";
 		}
 
-		$sql = "SELECT s.session_id, s.title, s.agent_slug, s.context, m.sequence, m.item_id, m.role, m.created_gmt,
+		$sql    = "SELECT s.session_id, s.title, s.agent_slug, s.context, m.sequence, m.item_id, m.role, m.created_gmt,
 			m.content, {$score} AS content_score
 			FROM %i AS s INNER JOIN %i AS m ON s.id = m.session_id
 			WHERE s.owner_scope = %s AND ({$score} > 0 OR s.title LIKE %s ESCAPE '!')";
@@ -641,14 +641,23 @@ UNIQUE KEY session_sequence (session_id,sequence)
 
 	private function search_like( string $query ): string {
 		// Use an explicit escape character that works on both MySQL and SQLite.
-		return '%' . strtr( $this->db()->esc_like( $query ), array( '\\\\' => '!\\', '\\%' => '!%', '\\_' => '!_', '!' => '!!' ) ) . '%';
+		return '%' . strtr(
+			$this->db()->esc_like( $query ),
+			array(
+				'\\\\' => '!\\',
+				'\\%'  => '!%',
+				'\\_'  => '!_',
+				'!'    => '!!',
+			)
+		) . '%';
 	}
 
 	private static function search_snippet( string $text, string $query, bool $fulltext ): string {
 		$pattern = preg_quote( $query, '/' );
 		if ( ! preg_match( '/' . $pattern . '/iu', $text, $match, PREG_OFFSET_CAPTURE ) && $fulltext ) {
 			// Natural language mode can match words instead of the whole query.
-			$words = preg_split( '/[^\p{L}\p{N}_]+/u', $query, -1, PREG_SPLIT_NO_EMPTY ) ?: array();
+			$words = preg_split( '/[^\p{L}\p{N}_]+/u', $query, -1, PREG_SPLIT_NO_EMPTY );
+			$words = false === $words ? array() : $words;
 			if ( array() !== $words ) {
 				$pattern = implode( '|', array_map( static fn( string $word ): string => preg_quote( $word, '/' ), $words ) );
 				preg_match( '/' . $pattern . '/iu', $text, $match, PREG_OFFSET_CAPTURE );

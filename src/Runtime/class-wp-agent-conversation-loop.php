@@ -142,7 +142,7 @@ class WP_Agent_Conversation_Loop {
 		$wall_clock_initial    = isset( $budgets['wall_clock_seconds'] ) ? $budgets['wall_clock_seconds']->current() : 0;
 		$mediation_enabled     = null !== $tool_executor && ! empty( $tool_declarations );
 		self::emit_tool_declaration_diagnostics( $on_event, $rejected_declarations, $tool_declarations, $tool_executor );
-		$messages = self::normalize_messages( $messages );
+		$messages              = self::normalize_messages( $messages );
 		$turn_runner           = self::resolve_turn_runner( $turn_runner, $options, $tool_declarations, $run_id, $lock_session_id, $request, $budgets );
 		$events                = array();
 		$tool_results          = array();
@@ -160,17 +160,17 @@ class WP_Agent_Conversation_Loop {
 		// descriptor) in their per-turn return value; the loop accumulates
 		// these and exposes them in the final result so consumers don't have
 		// to track them out-of-band via mutable state.
-		$turns_run            = 0;
-		$total_usage          = array(
+		$turns_run              = 0;
+		$total_usage            = array(
 			'prompt_tokens'     => 0,
 			'completion_tokens' => 0,
 			'total_tokens'      => 0,
 		);
-		$result_metadata      = array();
-		$request_metadata     = array();
-		$provider_diagnostics = array();
-		$structured_output     = null;
-		$structured_output_set = false;
+		$result_metadata        = array();
+		$request_metadata       = array();
+		$provider_diagnostics   = array();
+		$structured_output      = null;
+		$structured_output_set  = false;
 		$structured_diagnostics = array();
 
 		if ( null !== $transcript_lock && '' !== $lock_session_id ) {
@@ -210,7 +210,10 @@ class WP_Agent_Conversation_Loop {
 		try {
 			if ( '' !== $run_id && '' !== $lock_session_id ) {
 				$conversation_store = ( $context['conversation_store'] ?? null ) instanceof \AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store ? $context['conversation_store'] : null;
-				$run_metadata       = array( 'source' => 'conversation_loop', '_claim_token' => WP_Agent_Run_Control::string_value( $context['_agents_run_claim_token'] ?? '' ) );
+				$run_metadata       = array(
+					'source'       => 'conversation_loop',
+					'_claim_token' => WP_Agent_Run_Control::string_value( $context['_agents_run_claim_token'] ?? '' ),
+				);
 				if ( $principal instanceof WP_Agent_Execution_Principal ) {
 					$run_metadata['principal'] = $principal->to_safe_metadata();
 				}
@@ -367,8 +370,8 @@ class WP_Agent_Conversation_Loop {
 					$result_metadata = array_merge( $result_metadata, self::normalize_assoc_array( $result['metadata'] ) );
 				}
 				if ( isset( $result['structured_output'] ) && is_array( $result['structured_output'] ) && array_key_exists( 'parsed', $result['structured_output'] ) ) {
-					$structured_output     = $result['structured_output']['parsed'];
-					$structured_output_set = true;
+					$structured_output      = $result['structured_output']['parsed'];
+					$structured_output_set  = true;
 					$structured_diagnostics = is_array( $result['structured_output']['diagnostics'] ?? null ) ? self::structured_output_diagnostics( $result['structured_output']['diagnostics'] ) : array();
 				}
 
@@ -391,17 +394,17 @@ class WP_Agent_Conversation_Loop {
 							$tool_executor,
 							$tool_declarations,
 							array(
-								'completion_policy'            => $completion_policy,
-								'turn_context'                 => $turn_context,
-								'turn'                         => $turn,
-								'on_event'                     => $on_event,
-								'budgets'                      => $budgets,
-								'identical_failure_tracker'    => $failure_tracker,
-								'tool_result_truncator'        => $result_truncator,
-								'pre_tool_mediator'            => $pre_tool_mediator,
-								'prior_tool_results'           => $tool_results,
+								'completion_policy'     => $completion_policy,
+								'turn_context'          => $turn_context,
+								'turn'                  => $turn,
+								'on_event'              => $on_event,
+								'budgets'               => $budgets,
+								'identical_failure_tracker' => $failure_tracker,
+								'tool_result_truncator' => $result_truncator,
+								'pre_tool_mediator'     => $pre_tool_mediator,
+								'prior_tool_results'    => $tool_results,
 								'post_tool_result_diagnostics' => $post_tool_diagnostics,
-								'runtime_tool_request_store'   => $runtime_tool_store,
+								'runtime_tool_request_store' => $runtime_tool_store,
 							),
 							$mediation_checkpoint
 						);
@@ -460,7 +463,7 @@ class WP_Agent_Conversation_Loop {
 									'tool_call_gate' => $completion_gate['context'],
 								)
 							);
-							$events[] = array(
+							$events[]              = array(
 								'type'     => WP_Agent_Tool_Call_Gate::EVENT_COMPLETION_BLOCKED,
 								'metadata' => $completion_gate['context'],
 							);
@@ -559,19 +562,19 @@ class WP_Agent_Conversation_Loop {
 			}
 
 			$final_result_data = array(
-				'messages'               => $messages,
-				'tool_execution_results' => $tool_results,
-				'tool_events'            => $tool_events,
-				'tool_audit_events'      => $tool_audit_events,
-				'events'                 => $events,
-				'turn_count'             => $turns_run,
-				'final_content'          => self::extract_final_content( $messages ),
-				'metadata'               => $result_metadata,
-				'usage'                  => $total_usage,
-				'request_metadata'       => $request_metadata,
-				'provider_diagnostics'   => $provider_diagnostics,
+				'messages'                      => $messages,
+				'tool_execution_results'        => $tool_results,
+				'tool_events'                   => $tool_events,
+				'tool_audit_events'             => $tool_audit_events,
+				'events'                        => $events,
+				'turn_count'                    => $turns_run,
+				'final_content'                 => self::extract_final_content( $messages ),
+				'metadata'                      => $result_metadata,
+				'usage'                         => $total_usage,
+				'request_metadata'              => $request_metadata,
+				'provider_diagnostics'          => $provider_diagnostics,
 				'structured_output_diagnostics' => $structured_diagnostics,
-				'completed'              => true,
+				'completed'                     => true,
 			);
 			if ( $structured_output_set ) {
 				$final_result_data['structured_output'] = $structured_output;
@@ -607,7 +610,7 @@ class WP_Agent_Conversation_Loop {
 				$final_result_data['completed']   = false;
 			}
 
-			$final_result = self::normalize_conversation_result( $final_result_data );
+			$final_result      = self::normalize_conversation_result( $final_result_data );
 			$persistence_error = self::persist_transcript( $transcript_persister, $messages, $options, $final_result );
 			if ( null !== $persistence_error ) {
 				self::emit_event( $on_event, 'failed', array(
@@ -883,7 +886,7 @@ class WP_Agent_Conversation_Loop {
 			// metadata/payload, but generic transcripts receive only the redacted
 			// parameter envelope; in-process mediators and executors still receive raw
 			// parameters explicitly through their private context.
-			$messages[]        = WP_Agent_Message::toolCall(
+			$messages[]         = WP_Agent_Message::toolCall(
 				'',
 				$tool_name,
 				$parameter_exposure['parameters'],
@@ -894,15 +897,15 @@ class WP_Agent_Conversation_Loop {
 					'parameters_redacted' => true,
 				)
 			);
-			$checkpoint = self::mediation_checkpoint(
+			$checkpoint         = self::mediation_checkpoint(
 				$messages,
 				$tool_execution_results,
 				$tool_events,
 				$tool_audit_events,
 				$events
 			);
-			$mediator_complete = false;
-			$mediation_context = array(
+			$mediator_complete  = false;
+			$mediation_context  = array(
 				'messages'               => $messages,
 				'raw_tool_call'          => $raw_call,
 				'prepared_tool_call'     => ! empty( $prepared['ready'] ) ? $prepared_tool_call : null,
@@ -915,7 +918,7 @@ class WP_Agent_Conversation_Loop {
 				'prior_tool_results'     => array_merge( $prior_tool_results, $tool_execution_results ),
 				'prior_mediated_results' => $tool_execution_results,
 			);
-			$mediator_decision = self::pre_tool_mediation_decision(
+			$mediator_decision  = self::pre_tool_mediation_decision(
 				$pre_tool_mediator,
 				$mediation_context
 			);
@@ -935,7 +938,7 @@ class WP_Agent_Conversation_Loop {
 				unset( $prepared['ready'] );
 				$exec_result = $prepared;
 			} else {
-				$exec_result = $core->executePreparedTool(
+				$exec_result     = $core->executePreparedTool(
 					$prepared_tool_call,
 					$prepared_tool_def,
 					$executor,
@@ -946,7 +949,7 @@ class WP_Agent_Conversation_Loop {
 				// The executor returning is the audit commit point. Record a safe,
 				// non-provider-facing receipt before stores, hooks, truncators, or
 				// policies run. Mediation will append the single outward response.
-				$effect_audit_index = count( $tool_audit_events );
+				$effect_audit_index  = count( $tool_audit_events );
 				$effect_receipt      = array_merge(
 					self::tool_audit_event( $tool_name, $tool_call_id, $parameters_for_policy, $exec_result, $tool_definition, $turn_context, $turn ),
 					array(
@@ -955,7 +958,7 @@ class WP_Agent_Conversation_Loop {
 					)
 				);
 				$tool_audit_events[] = $effect_receipt;
-				$checkpoint = self::mediation_checkpoint(
+				$checkpoint          = self::mediation_checkpoint(
 					$messages,
 					$tool_execution_results,
 					$tool_events,
@@ -994,7 +997,7 @@ class WP_Agent_Conversation_Loop {
 					),
 					array( 'tool_call_id' => $tool_call_id )
 				);
-				$messages[] = $pending_message;
+				$messages[]           = $pending_message;
 
 				self::emit_event( $on_event, WP_Agent_Runtime_Tool_Request::STATUS_PENDING, array(
 					'turn'         => $turn,
@@ -1014,14 +1017,14 @@ class WP_Agent_Conversation_Loop {
 				);
 				$tool_events[] = $pending_event;
 				if ( null !== $effect_audit_index ) {
-					$exec_result['runtime_tool_request'] = $pending_request;
+					$exec_result['runtime_tool_request']      = $pending_request;
 					$tool_audit_events[ $effect_audit_index ] = array_merge(
 						self::tool_audit_event( $tool_name, $tool_call_id, $parameters_for_policy, $exec_result, $tool_definition, $turn_context, $turn ),
 						array( 'effect_occurred' => true )
 					);
 				}
 				$checkpoint = self::mediation_checkpoint( $messages, $tool_execution_results, $tool_events, $tool_audit_events, $events );
-				$complete      = true;
+				$complete   = true;
 				break;
 			}
 
@@ -1086,7 +1089,7 @@ class WP_Agent_Conversation_Loop {
 					'effect_occurred' => $effect_occurred,
 				)
 			);
-			$tool_events[] = $normalized_tool_event;
+			$tool_events[]         = $normalized_tool_event;
 
 			// Build the tool_execution_results entry.
 			$execution_result = self::tool_execution_result( $tool_name, $tool_call_id, $exec_result, $parameter_exposure, $turn, $effect_occurred );
@@ -1152,8 +1155,8 @@ class WP_Agent_Conversation_Loop {
 				$exec_result,
 				array( 'tool_call_id' => $tool_call_id )
 			);
-			$messages[] = $tool_result_message;
-			$checkpoint = self::mediation_checkpoint(
+			$messages[]          = $tool_result_message;
+			$checkpoint          = self::mediation_checkpoint(
 				$messages,
 				$tool_execution_results,
 				$tool_events,
@@ -1403,6 +1406,7 @@ class WP_Agent_Conversation_Loop {
 			}
 		} catch ( WP_Agent_Run_Control_Store_Exception $finalization_error ) {
 			if ( null !== $persistence_error ) {
+				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Preserve the original exception message and cause for diagnostics.
 				throw new WP_Agent_Run_Control_Store_Exception( $finalization_error->getMessage(), 0, $persistence_error );
 			}
 			throw $finalization_error;
@@ -1412,7 +1416,7 @@ class WP_Agent_Conversation_Loop {
 			throw new WP_Agent_Run_Control_Store_Exception(
 				'Transcript persistence failed while finalizing the failed conversation run.',
 				0,
-				$persistence_error
+				$persistence_error // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Previous exception, not output.
 			);
 		}
 
@@ -1427,6 +1431,7 @@ class WP_Agent_Conversation_Loop {
 	private static function finish_run_or_throw( string $run_id, string $status, ?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope $workspace ): array {
 		$finished = WP_Agent_Chat_Run_Control::finish_run( $run_id, $status, $workspace );
 		if ( is_wp_error( $finished ) ) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Preserve the store error as exception text, not HTML.
 			throw new WP_Agent_Run_Control_Store_Exception( $finished->get_error_message() );
 		}
 		if ( ! is_array( $finished ) ) {
@@ -1436,6 +1441,7 @@ class WP_Agent_Conversation_Loop {
 		try {
 			$finished = WP_Agent_Chat_Run_Control::normalize_run( $finished );
 		} catch ( \Throwable $error ) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The error is the previous exception, not output.
 			throw new WP_Agent_Run_Control_Store_Exception( 'Run-control finalization returned a malformed stored run.', 0, $error );
 		}
 
@@ -1759,6 +1765,7 @@ class WP_Agent_Conversation_Loop {
 					)
 				) );
 			} catch ( \Throwable $error ) {
+				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The error is the previous exception, not output.
 				throw new \InvalidArgumentException( 'invalid_agent_pre_tool_mediation_decision: pending decision contains an invalid runtime tool request', 0, $error );
 			}
 
@@ -1781,6 +1788,7 @@ class WP_Agent_Conversation_Loop {
 			try {
 				$result = WP_Agent_Tool_Result::normalize( $raw_result );
 			} catch ( \Throwable $error ) {
+				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The error is the previous exception, not output.
 				throw new \InvalidArgumentException( 'invalid_agent_pre_tool_mediation_decision: replace_result decision contains an invalid tool result', 0, $error );
 			}
 		}
@@ -2241,7 +2249,7 @@ class WP_Agent_Conversation_Loop {
 		$delta_sink        = is_callable( $options['on_provider_delta'] ?? null ) ? $options['on_provider_delta'] : null;
 
 		return static function ( array $messages, array $context ) use ( $adapter, $options, $tool_declarations, $run_id, $session_id, $request, $budgets, $mediation_enabled, $delta_sink ): array {
-			$context          = self::normalize_assoc_array( $context );
+			$context           = self::normalize_assoc_array( $context );
 			$structured_output = null;
 			if ( array_key_exists( 'structured_output', $options ) && null !== $options['structured_output'] ) {
 				$structured_output = $options['structured_output'] instanceof WP_Agent_Structured_Output_Request ? $options['structured_output'] : WP_Agent_Structured_Output_Request::from_array( $options['structured_output'] );

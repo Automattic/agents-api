@@ -5,6 +5,8 @@
  * @package AgentsAPI
  */
 
+// phpcs:disable Generic.Files.OneObjectStructurePerFile.MultipleFound -- Keep the base and atomic store interfaces at their existing classmap path.
+
 namespace AgentsAPI\AI;
 
 defined( 'ABSPATH' ) || exit;

@@ -659,6 +659,7 @@ function agents_workflow_suspension_generation( array $suspension ): string {
 
 	return hash(
 		'sha256',
+		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Hash input only; never unserialized. Keep the existing suspension fingerprint.
 		serialize(
 			array(
 				'step_index' => is_numeric( $suspension['step_index'] ?? null ) ? (int) $suspension['step_index'] : 0,

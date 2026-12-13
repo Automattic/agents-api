@@ -55,9 +55,9 @@ defined( 'ABSPATH' ) || exit;
  */
 final class WP_Agent_Workflow_Branch_Store {
 
-	public const BACKEND_BUILTIN = 'builtin';
-	public const BACKEND_CUSTOM  = 'custom';
-	public const BACKEND_LEGACY  = 'legacy';
+	public const BACKEND_BUILTIN    = 'builtin';
+	public const BACKEND_CUSTOM     = 'custom';
+	public const BACKEND_LEGACY     = 'legacy';
 	public const BACKEND_TRANSITION = 'transition';
 
 	/**
@@ -175,8 +175,8 @@ final class WP_Agent_Workflow_Branch_Store {
 	 * @return string pending, admitted, or rejected.
 	 */
 	public static function admission_status( string $token ): string {
-		$ref    = self::admission_ref( $token );
-		$row    = '' !== $ref ? self::read_row( $ref ) : null;
+		$ref = self::admission_ref( $token );
+		$row = '' !== $ref ? self::read_row( $ref ) : null;
 		if ( null === $row || ! hash_equals( $token, is_string( $row['token'] ?? null ) ? $row['token'] : '' ) ) {
 			return 'rejected';
 		}
@@ -214,7 +214,10 @@ final class WP_Agent_Workflow_Branch_Store {
 	public static function put_branch_with_provenance( string $run_id, string $handle_id, array $descriptor ): array {
 		$override = self::filtered_put_branch( $run_id, $handle_id, $descriptor );
 		if ( is_string( $override ) ) {
-			return array( 'ref' => $override, 'backend' => self::BACKEND_CUSTOM );
+			return array(
+				'ref'     => $override,
+				'backend' => self::BACKEND_CUSTOM,
+			);
 		}
 
 		$ref = self::branch_ref( $run_id, $handle_id );
@@ -228,7 +231,10 @@ final class WP_Agent_Workflow_Branch_Store {
 			)
 		);
 		self::index_ref( $run_id, $ref );
-		return array( 'ref' => $ref, 'backend' => self::BACKEND_BUILTIN );
+		return array(
+			'ref'     => $ref,
+			'backend' => self::BACKEND_BUILTIN,
+		);
 	}
 
 	/**
@@ -287,8 +293,8 @@ final class WP_Agent_Workflow_Branch_Store {
 			$branch_vars = is_array( $descriptor['branch_vars'] ?? null ) ? $descriptor['branch_vars'] : array();
 			// Re-seat the shared context the run-scoped row owns; branch_vars kept
 			// its per-branch role/item scoping, which never left the branch row.
-			$branch_vars['context']     = $context;
-			$descriptor['branch_vars']  = $branch_vars;
+			$branch_vars['context']    = $context;
+			$descriptor['branch_vars'] = $branch_vars;
 		}
 
 		return $descriptor;
@@ -321,14 +327,14 @@ final class WP_Agent_Workflow_Branch_Store {
 			self::write_row(
 				$store_ref,
 				array(
-					'run_id'                       => $run_id,
-					'handle_id'                    => $handle_id,
-					self::RECONCILE_RECEIPT_KEY    => $receipt,
-					'expires'                      => time() + self::TTL_SECONDS,
+					'run_id'                    => $run_id,
+					'handle_id'                 => $handle_id,
+					self::RECONCILE_RECEIPT_KEY => $receipt,
+					'expires'                   => time() + self::TTL_SECONDS,
 				)
 			);
 			$persisted = self::read_row( $store_ref );
-			if ( $receipt === ( $persisted[ self::RECONCILE_RECEIPT_KEY ] ?? null ) ) {
+			if ( ( $persisted[ self::RECONCILE_RECEIPT_KEY ] ?? null ) === $receipt ) {
 				return $store_ref;
 			}
 
@@ -384,7 +390,7 @@ final class WP_Agent_Workflow_Branch_Store {
 			$descriptor = null !== $row && is_array( $row['descriptor'] ?? null )
 			? $row['descriptor']
 			: self::filtered_get_branch( $result_ref, $context_ref );
-			$receipt = is_array( $descriptor[ self::RECONCILE_RECEIPT_KEY ] ?? null ) ? $descriptor[ self::RECONCILE_RECEIPT_KEY ] : array();
+			$receipt    = is_array( $descriptor[ self::RECONCILE_RECEIPT_KEY ] ?? null ) ? $descriptor[ self::RECONCILE_RECEIPT_KEY ] : array();
 		}
 		if ( ! is_array( $receipt['branch_result'] ?? null ) ) {
 			return null;
@@ -811,5 +817,4 @@ final class WP_Agent_Workflow_Branch_Store {
 		}
 		return $normalized;
 	}
-
 }

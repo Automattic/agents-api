@@ -44,7 +44,7 @@ add_action(
 	'wp_abilities_api_init',
 	static function (): void {
 		$abilities = array(
-			AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY  => array(
+			AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY   => array(
 				'label'            => 'List Conversation Sessions',
 				'description'      => 'List conversation sessions for the current principal in a workspace.',
 				'input_schema'     => agents_conversation_sessions_list_input_schema(),
@@ -60,7 +60,7 @@ add_action(
 				'execute_callback' => __NAMESPACE__ . '\\agents_search_conversation_sessions',
 				'annotations'      => array( 'idempotent' => true ),
 			),
-			AGENTS_GET_CONVERSATION_SESSION_ABILITY    => array(
+			AGENTS_GET_CONVERSATION_SESSION_ABILITY     => array(
 				'label'            => 'Get Conversation Session',
 				'description'      => 'Read one conversation session owned by the current principal.',
 				'input_schema'     => agents_conversation_session_page_input_schema(),
@@ -68,7 +68,7 @@ add_action(
 				'execute_callback' => __NAMESPACE__ . '\\agents_get_conversation_session',
 				'annotations'      => array( 'idempotent' => true ),
 			),
-			AGENTS_APPEND_CONVERSATION_SESSION_ABILITY => array(
+			AGENTS_APPEND_CONVERSATION_SESSION_ABILITY  => array(
 				'label'            => 'Append Conversation Session Messages',
 				'description'      => 'Append a page of messages to a session owned by the current principal. Messages whose `id` already exists in the session are skipped, so replays are safe.',
 				'input_schema'     => agents_conversation_session_append_input_schema(),
@@ -76,7 +76,7 @@ add_action(
 				'execute_callback' => __NAMESPACE__ . '\\agents_append_conversation_session',
 				'annotations'      => array( 'idempotent' => false ),
 			),
-			AGENTS_CREATE_CONVERSATION_SESSION_ABILITY => array(
+			AGENTS_CREATE_CONVERSATION_SESSION_ABILITY  => array(
 				'label'            => 'Create Conversation Session',
 				'description'      => 'Create an empty conversation session for the current principal in a workspace.',
 				'input_schema'     => agents_conversation_sessions_create_input_schema(),
@@ -98,7 +98,7 @@ add_action(
 					'idempotent'  => false,
 				),
 			),
-			AGENTS_DELETE_CONVERSATION_SESSION_ABILITY => array(
+			AGENTS_DELETE_CONVERSATION_SESSION_ABILITY  => array(
 				'label'            => 'Delete Conversation Session',
 				'description'      => 'Delete a conversation session owned by the current principal.',
 				'input_schema'     => agents_conversation_session_id_input_schema(),
@@ -210,7 +210,12 @@ function agents_search_conversation_sessions( array $input ) {
 		'limit'  => max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 20 ) ) ),
 		'offset' => max( 0, agents_conversation_sessions_int_value( $input['offset'] ?? 0 ) ),
 	);
-	foreach ( array( 'agent' => 'agent_slug', 'context' => 'context', 'since' => 'since', 'until' => 'until' ) as $field => $filter ) {
+	foreach ( array(
+		'agent'   => 'agent_slug',
+		'context' => 'context',
+		'since'   => 'since',
+		'until'   => 'until',
+	) as $field => $filter ) {
 		if ( isset( $input[ $field ] ) ) {
 			$args[ $filter ] = agents_conversation_sessions_string_value( $input[ $field ] );
 		}
@@ -729,23 +734,44 @@ function agents_conversation_sessions_search_input_schema(): array {
 		'type'       => 'object',
 		'required'   => array( 'query' ),
 		'properties' => array(
-			'query'         => array( 'type' => 'string', 'minLength' => 1 ),
+			'query'         => array(
+				'type'      => 'string',
+				'minLength' => 1,
+			),
 			'workspace'     => agents_conversation_sessions_workspace_schema(),
 			'session_owner' => agents_conversation_session_owner_schema(),
 			'agent'         => array( 'type' => 'string' ),
 			'context'       => array( 'type' => 'string' ),
-			'since'         => array( 'type' => 'string', 'description' => 'Inclusive message timestamp (GMT, Y-m-d H:i:s).' ),
-			'until'         => array( 'type' => 'string', 'description' => 'Inclusive message timestamp (GMT, Y-m-d H:i:s).' ),
-			'limit'         => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 20 ),
-			'offset'        => array( 'type' => 'integer', 'minimum' => 0, 'default' => 0 ),
+			'since'         => array(
+				'type'        => 'string',
+				'description' => 'Inclusive message timestamp (GMT, Y-m-d H:i:s).',
+			),
+			'until'         => array(
+				'type'        => 'string',
+				'description' => 'Inclusive message timestamp (GMT, Y-m-d H:i:s).',
+			),
+			'limit'         => array(
+				'type'    => 'integer',
+				'minimum' => 1,
+				'maximum' => 100,
+				'default' => 20,
+			),
+			'offset'        => array(
+				'type'    => 'integer',
+				'minimum' => 0,
+				'default' => 0,
+			),
 		),
 	);
 }
 
 /** @return array<string,mixed> */
 function agents_conversation_sessions_search_output_schema(): array {
-	$properties = array_fill_keys( array( 'session_id', 'title', 'agent_slug', 'context', 'item_id', 'role', 'created_gmt', 'snippet' ), array( 'type' => 'string' ) );
-	$properties['sequence'] = array( 'type' => 'integer', 'description' => 'One-based message sequence. Subtract one to read starting at this message.' );
+	$properties             = array_fill_keys( array( 'session_id', 'title', 'agent_slug', 'context', 'item_id', 'role', 'created_gmt', 'snippet' ), array( 'type' => 'string' ) );
+	$properties['sequence'] = array(
+		'type'        => 'integer',
+		'description' => 'One-based message sequence. Subtract one to read starting at this message.',
+	);
 	$properties['score']    = array( 'type' => 'number' );
 	return array(
 		'type'       => 'object',
