@@ -5,6 +5,10 @@
  * These abilities expose the host-provided WP_Agent_Conversation_Store to
  * frontend clients without coupling Agents API to a concrete table or product.
  *
+ * Writers can use the agents_conversation_session_private_metadata_keys filter
+ * (empty by default) to omit exact top-level string keys from ability output.
+ * The keys remain available when writers read metadata directly from the store.
+ *
  * @package AgentsAPI
  */
 
@@ -668,7 +672,7 @@ function agents_conversation_sessions_can_manage_any(): bool {
  */
 function agents_conversation_session_summary( array $session ): array {
 	unset( $session['messages'] );
-	return $session;
+	return agents_conversation_session_without_private_metadata( $session );
 }
 
 /**
@@ -689,6 +693,33 @@ function agents_conversation_session_full( array $session ): array {
 	}
 
 	$session['user_id'] = isset( $session['user_id'] ) && is_numeric( $session['user_id'] ) ? (int) $session['user_id'] : 0;
+
+	return agents_conversation_session_without_private_metadata( $session );
+}
+
+/**
+ * @param array<string,mixed> $session Session row.
+ * @return array<string,mixed>
+ */
+function agents_conversation_session_without_private_metadata( array $session ): array {
+	if ( ! is_array( $session['metadata'] ?? null ) ) {
+		return $session;
+	}
+
+	/**
+	 * Filters the top-level metadata keys omitted from conversation session ability outputs.
+	 *
+	 * @param mixed $private_keys Array of exact top-level string keys. Defaults to an empty array;
+	 *                            non-array values and non-string entries are ignored.
+	 */
+	$private_keys = apply_filters( 'agents_conversation_session_private_metadata_keys', array() );
+	if ( is_array( $private_keys ) ) {
+		foreach ( $private_keys as $key ) {
+			if ( is_string( $key ) ) {
+				unset( $session['metadata'][ $key ] );
+			}
+		}
+	}
 
 	return $session;
 }

@@ -250,14 +250,23 @@ smoke_assert( 'frontend', $created['session']['metadata']['client'] ?? null, 'cr
 smoke_assert( true, is_string( $created['session']['title'] ?? null ), 'create normalizes session title to string', $failures, $passes );
 smoke_assert( true, is_string( $created['session']['provider'] ?? null ) && is_string( $created['session']['model'] ?? null ), 'create normalizes nullable provider fields to strings', $failures, $passes );
 
-$store->update_session( 's-1', array( array( 'role' => 'user', 'content' => 'hello' ) ) );
+add_filter( 'agents_conversation_session_private_metadata_keys', static fn() => array( 'writer_runtime', 1 ) );
+$public_metadata = array(
+	'client' => array( 'writer_runtime' => 'public nested value' ),
+	1        => 'public numeric key',
+);
+$stored_metadata = $public_metadata + array( 'writer_runtime' => array( 'session' => 'raw runtime state' ) );
+$store->update_session( 's-1', array( array( 'role' => 'user', 'content' => 'hello' ) ), $stored_metadata );
 $got = agents_get_conversation_session( array( 'principal' => $principal, 'session_id' => 's-1' ) );
 smoke_assert( 'hello', $got['session']['messages'][0]['content'] ?? null, 'get returns messages', $failures, $passes );
+smoke_assert( $public_metadata, $got['session']['metadata'] ?? null, 'get omits only registered top-level string metadata keys', $failures, $passes );
 
 $listed = agents_list_conversation_sessions( $input + array( 'limit' => 10 ) );
 smoke_assert( 's-1', $listed['sessions'][0]['session_id'] ?? null, 'list returns owned workspace session', $failures, $passes );
 smoke_assert( false, isset( $listed['sessions'][0]['messages'] ), 'list omits transcript messages', $failures, $passes );
 smoke_assert( 10, $store->last_list_args['limit'] ?? null, 'list forwards pagination args', $failures, $passes );
+smoke_assert( $public_metadata, $listed['sessions'][0]['metadata'] ?? null, 'list omits only registered top-level string metadata keys', $failures, $passes );
+smoke_assert( $stored_metadata, $store->get_session( 's-1' )['metadata'] ?? null, 'store retains writer-private metadata', $failures, $passes );
 
 $renamed = agents_update_conversation_session_title( array( 'principal' => $principal, 'session_id' => 's-1', 'title' => 'New title' ) );
 smoke_assert( 'New title', $renamed['session']['title'] ?? null, 'update title delegates to store', $failures, $passes );

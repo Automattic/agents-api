@@ -520,6 +520,8 @@ Pass `query` and, optionally, `agent`, `context`, inclusive message timestamps `
 
 Product-specific state belongs in `metadata` under namespaced keys. For example, a consumer plugin can keep read/progress/reporting fields under `metadata['example_vendor']` while exposing the canonical Agents API fields to channel clients. Consumer-specific abilities, REST routes, and CLI commands can then become compatibility/product aliases over its adapter instead of a parallel generic contract.
 
+Writers can register exact top-level string keys with `agents_conversation_session_private_metadata_keys` (empty by default) to omit them from session metadata in ability responses. Writers can still read those keys directly from the store.
+
 ### Legacy table transcript migration
 
 The table store serves legacy longtext transcripts read-only during rollout, including
