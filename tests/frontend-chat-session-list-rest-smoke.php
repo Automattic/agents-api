@@ -161,7 +161,7 @@ agents_api_smoke_assert_equals( true, isset( $sessions_route['args']['session_ow
 // Permission denied: no capability and no resolvable session owner (logged out).
 $GLOBALS['__agents_api_smoke_can_manage']      = false;
 $GLOBALS['__agents_api_smoke_current_user_id'] = 0;
-$denied                                        = AgentsAPI\AI\Channels\agents_frontend_chat_rest_session_list_permission(
+$denied                                        = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_session_list_permission(
 	agents_api_session_list_smoke_rest_request( array() )
 );
 agents_api_smoke_assert_equals( true, $denied instanceof WP_Error, 'permission denies without read capability or owner', $failures, $passes );
@@ -171,14 +171,14 @@ $GLOBALS['__agents_api_smoke_current_user_id'] = 7;
 
 // Permission allowed: caller has the generic read capability.
 $GLOBALS['__agents_api_smoke_can_manage'] = true;
-$allowed                                  = AgentsAPI\AI\Channels\agents_frontend_chat_rest_session_list_permission(
+$allowed                                  = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_session_list_permission(
 	agents_api_session_list_smoke_rest_request( array() )
 );
 agents_api_smoke_assert_equals( true, $allowed, 'permission allows caller with read capability', $failures, $passes );
 
 // The transport filter can narrow the canonical decision but never widen it.
 add_filter( 'agents_frontend_chat_rest_session_list_permission', static fn() => false );
-$narrowed = AgentsAPI\AI\Channels\agents_frontend_chat_rest_session_list_permission(
+$narrowed = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_session_list_permission(
 	agents_api_session_list_smoke_rest_request( array() )
 );
 agents_api_smoke_assert_equals( true, $narrowed instanceof WP_Error, 'transport filter can narrow the canonical permission decision', $failures, $passes );
@@ -186,7 +186,7 @@ agents_api_smoke_assert_equals( true, $narrowed instanceof WP_Error, 'transport 
 $GLOBALS['__agents_api_smoke_can_manage']      = false;
 $GLOBALS['__agents_api_smoke_current_user_id'] = 0;
 add_filter( 'agents_frontend_chat_rest_session_list_permission', static fn() => true );
-$still_denied = AgentsAPI\AI\Channels\agents_frontend_chat_rest_session_list_permission(
+$still_denied = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_session_list_permission(
 	agents_api_session_list_smoke_rest_request( array() )
 );
 agents_api_smoke_assert_equals( true, $still_denied instanceof WP_Error, 'transport filter cannot widen the canonical permission decision', $failures, $passes );
@@ -209,7 +209,7 @@ $request = agents_api_session_list_smoke_rest_request(
 	)
 );
 
-$response      = AgentsAPI\AI\Channels\agents_frontend_chat_rest_session_list_dispatch( $request );
+$response      = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_session_list_dispatch( $request );
 $response_data = $response instanceof WP_REST_Response && method_exists( $response, 'get_data' ) ? $response->get_data() : ( $response->data ?? null );
 agents_api_smoke_assert_equals( true, $response instanceof WP_REST_Response, 'dispatch returns REST response', $failures, $passes );
 agents_api_smoke_assert_equals( 'From the ability', $response_data['sessions'][0]['title'] ?? null, 'dispatch returns ability session list', $failures, $passes );
@@ -224,7 +224,7 @@ agents_api_smoke_assert_equals( 'audience:widget-1', $captured['session_owner'][
 // Ability unavailability surfaces as a 500, not a fatal. Run this before the
 // input-filter tests below so it exercises the unmodified canonical input.
 unset( $GLOBALS['__agents_api_smoke_abilities'][ AgentsAPI\Core\Database\Chat\AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY ] );
-$unavailable = AgentsAPI\AI\Channels\agents_frontend_chat_rest_session_list_dispatch(
+$unavailable = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_session_list_dispatch(
 	agents_api_session_list_smoke_rest_request( array( 'agent' => 'demo' ) )
 );
 agents_api_smoke_assert_equals( true, $unavailable instanceof WP_Error, 'dispatch reports a missing ability as an error', $failures, $passes );
@@ -239,12 +239,12 @@ add_filter(
 		return $input;
 	}
 );
-AgentsAPI\AI\Channels\agents_frontend_chat_rest_session_list_dispatch( agents_api_session_list_smoke_rest_request( array() ) );
+AgentsAPI\AI\Connectors\agents_frontend_chat_rest_session_list_dispatch( agents_api_session_list_smoke_rest_request( array() ) );
 agents_api_smoke_assert_equals( 'reshaped-by-host', $captured['context'] ?? null, 'input filter can reshape canonical input', $failures, $passes );
 
 // A non-array filter return is rejected as a 400, not a fatal.
 add_filter( 'agents_frontend_chat_rest_session_list_input', static fn() => 'not-an-array' );
-$invalid = AgentsAPI\AI\Channels\agents_frontend_chat_rest_session_list_dispatch( agents_api_session_list_smoke_rest_request( array() ) );
+$invalid = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_session_list_dispatch( agents_api_session_list_smoke_rest_request( array() ) );
 agents_api_smoke_assert_equals( true, $invalid instanceof WP_Error, 'dispatch rejects a non-array filter return', $failures, $passes );
 agents_api_smoke_assert_equals( 'agents_frontend_chat_session_list_invalid_input', $invalid instanceof WP_Error ? $invalid->get_error_code() : null, 'invalid input carries the expected error code', $failures, $passes );
 agents_api_smoke_assert_equals( 400, $invalid instanceof WP_Error ? ( $invalid->get_error_data()['status'] ?? null ) : null, 'invalid input error carries a 400 status', $failures, $passes );

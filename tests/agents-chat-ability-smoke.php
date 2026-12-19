@@ -123,15 +123,15 @@ $conversation_store = new class() implements AgentsAPI\Core\Database\Chat\WP_Age
 };
 add_filter( 'wp_agent_conversation_store', static fn() => $conversation_store );
 
-use function AgentsAPI\AI\Channels\agents_chat_dispatch;
-use function AgentsAPI\AI\Channels\agents_chat_permission;
-use function AgentsAPI\AI\Channels\agents_chat_input_schema;
-use function AgentsAPI\AI\Channels\agents_chat_output_schema;
-use function AgentsAPI\AI\Channels\register_chat_handler;
-use function AgentsAPI\AI\Channels\agents_chat_run_claimed;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_stream;
-use function AgentsAPI\AI\Channels\register_chat_stream_handler;
-use const AgentsAPI\AI\Channels\AGENTS_CHAT_ABILITY;
+use function AgentsAPI\AI\Connectors\agents_chat_dispatch;
+use function AgentsAPI\AI\Connectors\agents_chat_permission;
+use function AgentsAPI\AI\Connectors\agents_chat_input_schema;
+use function AgentsAPI\AI\Connectors\agents_chat_output_schema;
+use function AgentsAPI\AI\Connectors\register_chat_handler;
+use function AgentsAPI\AI\Connectors\agents_chat_run_claimed;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_stream;
+use function AgentsAPI\AI\Connectors\register_chat_stream_handler;
+use const AgentsAPI\AI\Connectors\AGENTS_CHAT_ABILITY;
 
 // ─── Tests ──────────────────────────────────────────────────────────
 
@@ -178,12 +178,12 @@ $result = agents_chat_dispatch( array(
 	'message'        => 'ping',
 	'session_id'     => null,
 	'attachments'    => array(),
-	'client_context' => array( 'source' => 'channel', 'client_name' => 'cli-relay' ),
+	'client_context' => array( 'source' => 'connector', 'client_name' => 'cli-relay' ),
 ) );
 
 smoke_assert( 'demo', $captured['agent'] ?? null, 'handler_received_agent', $failures, $passes );
 smoke_assert( 'ping', $captured['message'] ?? null, 'handler_received_message', $failures, $passes );
-smoke_assert( 'channel', $captured['client_context']['source'] ?? null, 'handler_received_client_context', $failures, $passes );
+smoke_assert( 'connector', $captured['client_context']['source'] ?? null, 'handler_received_client_context', $failures, $passes );
 smoke_assert( 'hello back', $result['reply'] ?? null, 'handler_result_returned', $failures, $passes );
 
 // 4. Handler returning non-array → WP_Error agents_chat_invalid_result + observability fires.
@@ -233,6 +233,8 @@ smoke_assert( array( 'agent' ), $in['required'] ?? array(), 'input_schema_requir
 smoke_assert( true, isset( $in['properties']['input_messages'] ), 'input_schema_has_canonical_input_messages', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['structured_output']['properties']['schema'] ), 'input_schema_has_structured_output', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['client_context'] ), 'input_schema_has_client_context', $failures, $passes );
+smoke_assert( array( 'connector', 'bridge', 'rest', 'block', 'peer-agent', 'jsonrpc' ), $in['properties']['client_context']['properties']['source']['enum'] ?? array(), 'client_context_source_enum', $failures, $passes );
+smoke_assert( array( 'dm', 'group', 'channel', null ), $in['properties']['client_context']['properties']['room_kind']['enum'] ?? array(), 'client_context_room_kind_enum', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['workspace']['properties']['workspace_type'] ), 'input_schema_has_canonical_workspace', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['session_owner'] ), 'input_schema_has_session_owner', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['session_owner']['properties']['type'] ), 'session_owner_schema_has_type', $failures, $passes );
@@ -311,7 +313,7 @@ register_chat_handler(
 	10,
 	'beta'
 );
-AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::register();
+AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::register();
 $alpha = agents_chat_dispatch( array( 'agent' => 'alpha', 'message' => 'hi' ) );
 $beta  = agents_chat_dispatch( array( 'agent' => 'beta', 'message' => 'hi' ) );
 $gamma = agents_chat_dispatch( array( 'agent' => 'gamma', 'message' => 'hi' ) );

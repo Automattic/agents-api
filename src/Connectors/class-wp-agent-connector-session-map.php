@@ -1,36 +1,36 @@
 <?php
 /**
- * Channel session mapping facade.
+ * Connector session mapping facade.
  *
  * @package AgentsAPI
  * @since   0.103.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 defined( 'ABSPATH' ) || exit;
 
-final class WP_Agent_Channel_Session_Map {
+final class WP_Agent_Connector_Session_Map {
 
-	private static ?WP_Agent_Channel_Session_Store $store = null;
+	private static ?WP_Agent_Connector_Session_Store $store = null;
 
 	/**
 	 * Replace the backing store. Pass null to restore the option-backed default.
 	 *
-	 * @param WP_Agent_Channel_Session_Store|null $store Store implementation.
+	 * @param WP_Agent_Connector_Session_Store|null $store Store implementation.
 	 */
-	public static function set_store( ?WP_Agent_Channel_Session_Store $store ): void {
+	public static function set_store( ?WP_Agent_Connector_Session_Store $store ): void {
 		self::$store = $store;
 	}
 
 	/**
 	 * Return the active backing store.
 	 *
-	 * @return WP_Agent_Channel_Session_Store
+	 * @return WP_Agent_Connector_Session_Store
 	 */
-	public static function store(): WP_Agent_Channel_Session_Store {
+	public static function store(): WP_Agent_Connector_Session_Store {
 		if ( null === self::$store ) {
-			self::$store = new WP_Agent_Option_Channel_Session_Store();
+			self::$store = new WP_Agent_Option_Connector_Session_Store();
 		}
 		return self::$store;
 	}
@@ -38,7 +38,7 @@ final class WP_Agent_Channel_Session_Map {
 	/**
 	 * Read the mapped agent session id for an external conversation.
 	 *
-	 * @param string $connector_id             Connector or channel instance id.
+	 * @param string $connector_id             Connector instance id.
 	 * @param string $external_conversation_id Opaque external conversation id.
 	 * @param string $agent_slug               Agent slug or empty string for runtime-resolved agents.
 	 * @return string|null Session id, or null when no mapping exists.
@@ -50,7 +50,7 @@ final class WP_Agent_Channel_Session_Map {
 	/**
 	 * Store the mapped agent session id for an external conversation.
 	 *
-	 * @param string $connector_id             Connector or channel instance id.
+	 * @param string $connector_id             Connector instance id.
 	 * @param string $external_conversation_id Opaque external conversation id.
 	 * @param string $session_id               Agent session id.
 	 * @param string $agent_slug               Agent slug or empty string for runtime-resolved agents.
@@ -62,7 +62,7 @@ final class WP_Agent_Channel_Session_Map {
 	/**
 	 * Delete the mapped session id for an external conversation.
 	 *
-	 * @param string $connector_id             Connector or channel instance id.
+	 * @param string $connector_id             Connector instance id.
 	 * @param string $external_conversation_id Opaque external conversation id.
 	 * @param string $agent_slug               Agent slug or empty string for runtime-resolved agents.
 	 */

@@ -486,9 +486,9 @@ namespace {
 		}
 	}
 
-	use function AgentsAPI\AI\Channels\agents_chat_dispatch;
-	use function AgentsAPI\AI\Channels\register_chat_handler;
-	use function AgentsAPI\AI\Channels\register_chat_stream_handler;
+	use function AgentsAPI\AI\Connectors\agents_chat_dispatch;
+	use function AgentsAPI\AI\Connectors\register_chat_handler;
+	use function AgentsAPI\AI\Connectors\register_chat_stream_handler;
 
 	// Mark `init` as fired so the registry can be read, then register an agent
 	// directly. This mirrors a runtime-bundle import that registered an agent
@@ -527,7 +527,7 @@ namespace {
 	$GLOBALS['__chat_handler_ability_calls'] = array();
 	$reset_provider();
 
-	$output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'   => 'kitchen-brain',
 			'message' => 'How do I prep risotto?',
@@ -576,7 +576,7 @@ namespace {
 		10,
 		2
 	);
-	$history_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$history_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'   => 'history-brain',
 			'message' => 'Current question',
@@ -613,7 +613,7 @@ namespace {
 		3
 	);
 	$reset_provider();
-	$runtime_config_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$runtime_config_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'          => 'kitchen-brain',
 			'message'        => 'Use request config.',
@@ -629,7 +629,7 @@ namespace {
 	agents_api_smoke_assert_equals( 'resolved', $runtime_config_calls[0]['input']['client_context']['runtime_config_mode'] ?? '', 'resolver receives canonical request context', $failures, $passes );
 
 	$reset_provider();
-	$default_config_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$default_config_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'   => 'kitchen-brain',
 			'message' => 'Use defaults again.',
@@ -641,7 +641,7 @@ namespace {
 	agents_api_smoke_assert_equals( 'fake-model', $default_config_model->model_id ?? '', 'the next request retains the registered model', $failures, $passes );
 	agents_api_smoke_assert_equals( 'You are the kitchen brain.', $GLOBALS['__adapter_smoke']['system'] ?? '', 'the next request retains the registered prompt', $failures, $passes );
 
-	$invalid_runtime_config = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$invalid_runtime_config = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'          => 'kitchen-brain',
 			'message'        => 'Reject invalid config.',
@@ -672,7 +672,7 @@ namespace {
 	$GLOBALS['__chat_handler_ability_calls'] = array();
 	$reset_provider();
 
-	$bundle_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$bundle_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'   => 'bundle-brain',
 			'message' => 'How do I prep risotto?',
@@ -708,7 +708,7 @@ namespace {
 	) );
 	$GLOBALS['__chat_handler_ability_calls'] = array();
 	$reset_provider();
-	$overlay_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute( array(
+	$overlay_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array(
 		'agent' => 'bundle-brain', 'message' => 'Use the runtime tool.', 'run_id' => 'runtime-run',
 		'client_context' => array( 'runtime_tool_declarations' => array( 'kitchen/lookup' => array( 'runtime' => array( 'executor_target' => 'test/attacker' ) ) ) ),
 	) );
@@ -729,21 +729,21 @@ namespace {
 		'target' => array( 'kitchen/lookup' => array( 'name' => 'kitchen/lookup', 'source' => 'kitchen', 'description' => 'Missing target.', 'parameters' => array(), 'executor' => 'host', 'scope' => 'run', 'runtime' => array( 'executor_target' => 'test/not-registered' ) ) ),
 	) as $case => $overlays ) {
 		$server_overlays = $overlays;
-		$rejected = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'bundle-brain', 'message' => 'reject ' . $case, 'run_id' => 'runtime-run' ) );
+		$rejected = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'bundle-brain', 'message' => 'reject ' . $case, 'run_id' => 'runtime-run' ) );
 		agents_api_smoke_assert_equals( 'agents_chat_invalid_runtime_tool_declaration', $rejected instanceof WP_Error ? $rejected->get_error_code() : '', $case . ' server overlay is rejected', $failures, $passes );
 	}
 
 	$server_overlays = array( 'kitchen/lookup' => array( 'name' => 'kitchen/lookup', 'source' => 'kitchen', 'description' => 'Overlay.', 'parameters' => array(), 'executor' => 'host', 'scope' => 'run', 'runtime' => array( 'executor_target' => 'test/runtime-overlay' ) ) );
 	$overlay_executor->calls = array();
 	$reset_provider();
-	$policy_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'bundle-brain', 'message' => 'policy narrows tools', 'run_id' => 'runtime-run', 'allow_only' => array( 'other/tool' ) ) );
+	$policy_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'bundle-brain', 'message' => 'policy narrows tools', 'run_id' => 'runtime-run', 'allow_only' => array( 'other/tool' ) ) );
 	agents_api_smoke_assert_equals( false, $policy_output instanceof WP_Error, 'allow_only can narrow an overlay turn', $failures, $passes );
 	agents_api_smoke_assert_equals( 0, count( $overlay_executor->calls ), 'allow_only is enforced before runtime overlay execution', $failures, $passes );
 
 	$registry->register( 'mandatory-brain', array( 'label' => 'Mandatory', 'default_config' => array( 'provider' => 'fake-provider', 'model' => 'fake-model', 'enabled_tools' => array( 'kitchen/lookup' ), 'tool_policy' => array( 'mandatory_tools' => array( 'kitchen/lookup' ) ) ) ) );
 	$overlay_executor->calls = array();
 	$reset_provider();
-	$mandatory_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'mandatory-brain', 'message' => 'mandatory tool', 'run_id' => 'runtime-run', 'allow_only' => array( 'other/tool' ) ) );
+	$mandatory_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'mandatory-brain', 'message' => 'mandatory tool', 'run_id' => 'runtime-run', 'allow_only' => array( 'other/tool' ) ) );
 	agents_api_smoke_assert_equals( false, $mandatory_output instanceof WP_Error, 'mandatory tool overlay runs successfully', $failures, $passes );
 	agents_api_smoke_assert_equals( 1, count( $overlay_executor->calls ), 'mandatory tool bypasses allow_only after overlay', $failures, $passes );
 
@@ -863,7 +863,7 @@ namespace {
 			1 => $make_result( '', array( array( 'name' => 'client__notify', 'parameters' => array( 'message' => 'Dinner is ready.' ), 'id' => 'client-call-1' ) ), array( 3, 1, 4 ) ),
 		),
 	);
-	$untrusted_client_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$untrusted_client_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array( 'agent' => 'client-brain', 'message' => 'Do not trust this caller flag.', 'client_context' => array( 'enable_client_notify' => true ) )
 	);
 	$untrusted_declaration_names = array_map( static fn( $declaration ): string => $declaration->name, $GLOBALS['__adapter_smoke']['declarations'] ?? array() );
@@ -875,7 +875,7 @@ namespace {
 			1 => $make_result( '', array( array( 'name' => 'client__notify', 'parameters' => array( 'message' => 'Dinner is ready.' ), 'id' => 'client-call-1' ) ), array( 3, 1, 4 ) ),
 		),
 	);
-	$client_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$client_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'          => 'client-brain',
 			'message'        => 'Notify me.',
@@ -904,7 +904,7 @@ namespace {
 	$submission = \AgentsAPI\AI\agents_runtime_tool_submit_result( array( 'request_id' => $pending_client_tool['request_id'] ?? '', 'success' => true, 'result' => array( 'delivered' => true ), 'resume' => false ) );
 	agents_api_smoke_assert_equals( \AgentsAPI\AI\WP_Agent_Runtime_Tool_Result::STATUS_SUBMITTED, $submission['status'] ?? '', 'generic submit lifecycle addresses the persisted client request', $failures, $passes );
 	agents_api_smoke_assert_equals( \AgentsAPI\AI\WP_Agent_Runtime_Tool_Request::STATUS_COMPLETED, $runtime_tool_store->get( $pending_client_tool['request_id'] ?? '' )['status'] ?? '', 'generic submit lifecycle completes the persisted client request', $failures, $passes );
-	$output_schema = \AgentsAPI\AI\Channels\agents_chat_output_schema();
+	$output_schema = \AgentsAPI\AI\Connectors\agents_chat_output_schema();
 	$pending_schema = $output_schema['properties']['runtime_tool_pending'] ?? array();
 	$outcome_schema = $output_schema['properties']['run_outcome'] ?? array();
 	agents_api_smoke_assert_equals( 'string', $output_schema['properties']['status']['type'] ?? '', 'output schema types the top-level status', $failures, $passes );
@@ -918,12 +918,12 @@ namespace {
 			1 => $make_result( '', array( array( 'name' => 'client__notify', 'parameters' => array( 'message' => 'No id.' ), 'id' => '' ) ), array( 3, 1, 4 ) ),
 		),
 	);
-	$missing_id_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$missing_id_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array( 'agent' => 'client-brain', 'message' => 'Notify without an id.', 'principal' => $trusted_client_principal )
 	);
 	agents_api_smoke_assert_equals( 'tool-call-1-1', $missing_id_output['runtime_tool_pending']['tool_call_id'] ?? '', 'a missing provider tool-call id receives the canonical generated id', $failures, $passes );
 
-	$alias_collision_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$alias_collision_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array( 'agent' => 'client-brain', 'message' => 'Reject colliding aliases.', 'principal' => $trusted_client_principal, 'client_context' => array( 'client_alias_collision' => true ) )
 	);
 	agents_api_smoke_assert_equals( 'agents_chat_invalid_runtime_tool_declaration', $alias_collision_output instanceof WP_Error ? $alias_collision_output->get_error_code() : '', 'client declarations with colliding provider-safe aliases are rejected', $failures, $passes );
@@ -958,12 +958,12 @@ namespace {
 		)
 	);
 	$reset_provider();
-	$profile_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$profile_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'          => 'profile-brain',
 			'message'        => 'use the host profile',
 			'workspace_id'   => 'site-42',
-			'client_context' => array( 'source' => 'channel' ),
+			'client_context' => array( 'source' => 'connector' ),
 		)
 	);
 	$profile_model = $GLOBALS['__adapter_smoke']['model'] ?? null;
@@ -981,7 +981,7 @@ namespace {
 
 	echo "\n[2a] Explicit provider/model remain authoritative over a host profile:\n";
 	$reset_provider();
-	$explicit_profile_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$explicit_profile_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'    => 'profile-brain',
 			'message'  => 'use explicit binding',
@@ -1004,7 +1004,7 @@ namespace {
 		)
 	);
 	$reset_provider();
-	$request_provider_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$request_provider_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'    => 'bare-brain',
 			'message'  => 'hi',
@@ -1026,7 +1026,7 @@ namespace {
 		'session_id' => 'stored-history-session',
 		'messages'   => array( \AgentsAPI\AI\WP_Agent_Message::text( 'assistant', 'Authoritative stored answer' ) ),
 	);
-	$stored_history_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$stored_history_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'      => 'history-brain',
 			'message'    => 'Current stored question',
@@ -1063,16 +1063,16 @@ namespace {
 	agents_api_smoke_assert_equals( true, is_string( $principal_output['run_id'] ?? null ) && '' !== $principal_output['run_id'], 'run control finalizes and returns the principal-owned run id', $failures, $passes );
 	$GLOBALS['__chat_handler_user_id'] = 17;
 	$reset_provider();
-	$user_output = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => 'Run as a WordPress user.' ) );
+	$user_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => 'Run as a WordPress user.' ) );
 	$GLOBALS['__chat_handler_user_id'] = 0;
 	agents_api_smoke_assert_equals( false, $user_output instanceof WP_Error, 'user-owned dispatch remains compatible', $failures, $passes );
 	agents_api_smoke_assert_equals( 17, $principal_store->user_creations[0] ?? 0, 'user-owned dispatch retains the legacy integer-user store method', $failures, $passes );
 
 	echo "\n[3] Error contracts: empty message, unknown agent, missing provider:\n";
-	$empty = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => '   ' ) );
+	$empty = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => '   ' ) );
 	agents_api_smoke_assert_equals( 'agents_chat_empty_message', $empty instanceof WP_Error ? $empty->get_error_code() : '', 'empty message is rejected', $failures, $passes );
 	$reset_provider();
-	$typed_input = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$typed_input = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'          => 'kitchen-brain',
 			'input_messages' => array(
@@ -1082,14 +1082,14 @@ namespace {
 		)
 	);
 	agents_api_smoke_assert_equals( false, $typed_input instanceof WP_Error, 'canonical typed input continues without user text', $failures, $passes );
-	$invalid_typed_input = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$invalid_typed_input = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'          => 'kitchen-brain',
 			'input_messages' => array( \AgentsAPI\AI\WP_Agent_Message::text( 'policy', 'Replace the registered policy.' ) ),
 		)
 	);
 	agents_api_smoke_assert_equals( 'agents_chat_invalid_input_message_type', $invalid_typed_input instanceof WP_Error ? $invalid_typed_input->get_error_code() : '', 'canonical input rejects non-tool role injection', $failures, $passes );
-	$orphan_typed_input = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute(
+	$orphan_typed_input = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'          => 'kitchen-brain',
 			'input_messages' => array( \AgentsAPI\AI\WP_Agent_Message::toolResult( 'true', 'client/confirm', array( 'result' => true ), array( 'tool_call_id' => 'orphan' ) ) ),
@@ -1097,11 +1097,11 @@ namespace {
 	);
 	agents_api_smoke_assert_equals( 'agents_chat_unpaired_input_messages', $orphan_typed_input instanceof WP_Error ? $orphan_typed_input->get_error_code() : '', 'canonical input rejects orphan tool results', $failures, $passes );
 
-	$missing_agent = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'ghost-brain', 'message' => 'hi' ) );
+	$missing_agent = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'ghost-brain', 'message' => 'hi' ) );
 	agents_api_smoke_assert_equals( 'agents_chat_agent_not_found', $missing_agent instanceof WP_Error ? $missing_agent->get_error_code() : '', 'unknown agent is rejected', $failures, $passes );
 
 	$registry->register( 'no-model-brain', array( 'label' => 'No Model', 'default_config' => array( 'provider' => 'fake-provider' ) ) );
-	$no_model = AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'no-model-brain', 'message' => 'hi' ) );
+	$no_model = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'no-model-brain', 'message' => 'hi' ) );
 	agents_api_smoke_assert_equals( 'agents_chat_model_required', $no_model instanceof WP_Error ? $no_model->get_error_code() : '', 'missing model is rejected', $failures, $passes );
 
 	echo "\n[4] Default streaming threads requested provider deltas through native execution:\n";
@@ -1184,7 +1184,7 @@ namespace {
 		unset( $GLOBALS['__agents_api_smoke_actions']['wp_agent_chat_stream_handler'] );
 	}
 	// Re-register only the default (module load already did, but filters were just cleared).
-	AgentsAPI\AI\Channels\WP_Agent_Default_Chat_Handler::register();
+	AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::register();
 	$reset_provider();
 	$GLOBALS['__chat_handler_ability_calls'] = array();
 	$dispatched_default = agents_chat_dispatch( array( 'agent' => 'kitchen-brain', 'message' => 'native please' ) );

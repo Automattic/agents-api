@@ -1,19 +1,19 @@
 <?php
 /**
- * Normalized external channel message value object.
+ * Normalized external connector message value object.
  *
  * @package AgentsAPI
  * @since   0.103.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 use InvalidArgumentException;
 
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Immutable normalized message shape shared by direct channels and bridges.
+ * Immutable normalized message shape shared by direct connectors and bridges.
  */
 final class WP_Agent_External_Message {
 
@@ -34,7 +34,7 @@ final class WP_Agent_External_Message {
 
 	/**
 	 * @param string              $text                     User-visible message text.
-	 * @param string              $connector_id             Connector or channel instance id.
+	 * @param string              $connector_id             Connector instance id.
 	 * @param string              $external_provider        External network/provider id.
 	 * @param string|null         $external_conversation_id Opaque external conversation id.
 	 * @param string|null         $external_message_id      Opaque external message id.
@@ -112,10 +112,10 @@ final class WP_Agent_External_Message {
 	/**
 	 * Return the chat ability client_context subset.
 	 *
-	 * @param string $source channel, bridge, rest, or block.
+	 * @param string $source connector, bridge, rest, or block.
 	 * @return array<string,mixed>
 	 */
-	public function client_context( string $source = 'channel' ): array {
+	public function client_context( string $source = 'connector' ): array {
 		return array(
 			'source'                   => $source,
 			'connector_id'             => $this->connector_id,

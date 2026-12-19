@@ -85,7 +85,7 @@ calls) so an agent can't loop forever.
 proposes it instead of running it; the proposal waits as a *pending action*
 until accepted or rejected.
 
-**Channel** — an adapter that maps an external transport (Slack, Telegram,
+**Connector** — an adapter that maps an external transport (Slack, Telegram,
 email, …) onto the agent chat surface.
 
 **Workflow / Routine** — multi-step orchestration (*workflow*) and scheduled or
@@ -95,7 +95,7 @@ recurring runs (*routine*), with an optional Action Scheduler bridge.
 
 Putting the vocabulary together, one round looks like this:
 
-1. A message arrives (from a REST call, a channel, a scheduled routine, …).
+1. A message arrives (from a REST call, a connector, a scheduled routine, …).
 2. The **loop** normalizes it into the **transcript** and starts a **turn**.
 3. The loop calls your **turn runner**, which calls the model and returns its
    response — possibly with **tool calls**.
@@ -117,7 +117,7 @@ Agents API is the substrate, not the application. It owns the reusable
 contracts; you keep your product. You bring: the model call (turn runner),
 concrete tools (executor), prompt and model policy, storage materialization, and
 product UX. The substrate brings: the loop, mediation, transcript/session and
-memory contracts, identity and auth, compaction, budgets, approvals, channels,
+memory contracts, identity and auth, compaction, budgets, approvals, connectors,
 and workflow scaffolding.
 
 ## Where to go next
@@ -128,7 +128,7 @@ and workflow scaffolding.
   policies, budgets, and events in depth.
 - **[Auth, Consent, Context, and Memory](auth-consent-context-memory.md)** —
   principals, tokens, capability ceilings, memory, and context.
-- **[Channels, Workflows, and Operations](channels-workflows-operations.md)** —
-  channels, workflows, routines, transcripts, and approvals.
+- **[Connectors, Workflows, and Operations](connectors-workflows-operations.md)** —
+  connectors, workflows, routines, transcripts, and approvals.
 - **[Architecture](architecture.md)** — module inventory and the substrate
   boundary.

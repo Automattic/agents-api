@@ -6,7 +6,7 @@ If you're building a plugin that needs an AI agent — one that can hold a conve
 
 It's a small, focused WordPress package maintained by Automattic. Think of it as the layer that sits *underneath* your product: it owns the boring-but-important parts (agent identity, runtime contracts, tool mediation, sessions, transcripts, memory, workflow scaffolding), so your plugin can focus on what makes it special.
 
-**What you get out of the box:** a way to register agents, a fallback provider-agnostic `agents/chat` runtime, a messaging channel base class that plugs into any transport, value objects for the agent lifecycle, contracts for tools and memory and consent, and lightweight workflow plumbing (spec, validator, runner, default `ability`, `agent`, `foreach`, and `parallel` step handlers, three abilities, and optional Action Scheduler-backed async branch execution).
+**What you get out of the box:** a way to register agents, a fallback provider-agnostic `agents/chat` runtime, a messaging connector base class that plugs into any transport, value objects for the agent lifecycle, contracts for tools and memory and consent, and lightweight workflow plumbing (spec, validator, runner, default `ability`, `agent`, `foreach`, and `parallel` step handlers, three abilities, and optional Action Scheduler-backed async branch execution).
 
 **What you don't get — and shouldn't expect:** durable workflow history, a workflow editor UI, admin screens, or any provider-specific AI client. Those belong to your product. Agents API is the substrate, not the application.
 
@@ -25,7 +25,7 @@ Agents API sits between tool/action discovery and product-specific automation. I
 ## What Agents API Owns
 
 - Agent registration and lookup.
-- Messaging channel base class (`WP_Agent_Channel`) that maps an external transport (Telegram, Slack, WhatsApp, Email, …) onto the Abilities-API chat surface, with shared session continuity and lifecycle hooks.
+- Messaging connector base class (`WP_Agent_Connector`) that maps an external transport (Telegram, Slack, WhatsApp, Email, …) onto the Abilities-API chat surface, with shared session continuity and lifecycle hooks.
 - Runtime message, request, result, and completion value objects.
 - Agent execution principal/context value objects.
 - Agent access grant, token, token authenticator, authorization policy, and capability ceiling contracts.
@@ -204,19 +204,19 @@ wp_register_agent(
 - `WP_Agent_Default_Consent_Policy`
 - `AgentsAPI\AI\Consent\WP_Agent_Consent_Operation`
 - `AgentsAPI\AI\Consent\WP_Agent_Consent_Decision`
-- `AgentsAPI\AI\Channels\WP_Agent_External_Message`
-- `AgentsAPI\AI\Channels\WP_Agent_Channel_Session_Store`
-- `AgentsAPI\AI\Channels\WP_Agent_Option_Channel_Session_Store`
-- `AgentsAPI\AI\Channels\WP_Agent_Channel_Session_Map`
-- `AgentsAPI\AI\Channels\WP_Agent_Webhook_Signature`
-- `AgentsAPI\AI\Channels\WP_Agent_Message_Idempotency_Store`
-- `AgentsAPI\AI\Channels\WP_Agent_Transient_Message_Idempotency_Store`
-- `AgentsAPI\AI\Channels\WP_Agent_Message_Idempotency`
-- `AgentsAPI\AI\Channels\WP_Agent_Bridge_Client`
-- `AgentsAPI\AI\Channels\WP_Agent_Bridge_Queue_Item`
-- `AgentsAPI\AI\Channels\WP_Agent_Bridge_Store`
-- `AgentsAPI\AI\Channels\WP_Agent_Option_Bridge_Store`
-- `AgentsAPI\AI\Channels\WP_Agent_Bridge`
+- `AgentsAPI\AI\Connectors\WP_Agent_External_Message`
+- `AgentsAPI\AI\Connectors\WP_Agent_Connector_Session_Store`
+- `AgentsAPI\AI\Connectors\WP_Agent_Option_Connector_Session_Store`
+- `AgentsAPI\AI\Connectors\WP_Agent_Connector_Session_Map`
+- `AgentsAPI\AI\Connectors\WP_Agent_Webhook_Signature`
+- `AgentsAPI\AI\Connectors\WP_Agent_Message_Idempotency_Store`
+- `AgentsAPI\AI\Connectors\WP_Agent_Transient_Message_Idempotency_Store`
+- `AgentsAPI\AI\Connectors\WP_Agent_Message_Idempotency`
+- `AgentsAPI\AI\Connectors\WP_Agent_Bridge_Client`
+- `AgentsAPI\AI\Connectors\WP_Agent_Bridge_Queue_Item`
+- `AgentsAPI\AI\Connectors\WP_Agent_Bridge_Store`
+- `AgentsAPI\AI\Connectors\WP_Agent_Option_Bridge_Store`
+- `AgentsAPI\AI\Connectors\WP_Agent_Bridge`
 - `AgentsAPI\AI\Tools\WP_Agent_Tool_Declaration`
 - `AgentsAPI\AI\Tools\WP_Agent_Tool_Call`
 - `AgentsAPI\AI\Tools\WP_Agent_Tool_Source_Registry`
@@ -360,11 +360,11 @@ For the proposed optional reference implementations, see [Default Stores Compani
 ## External Clients
 
 Agents API owns the generic substrate for external conversation clients: direct
-channel plugins, remote bridge clients, normalized external message context, and
-session continuity. Product plugins and channel plugins still own platform APIs,
+connector plugins, remote bridge clients, normalized external message context, and
+session continuity. Product plugins and connector plugins still own platform APIs,
 settings screens, and product policy.
 
-See [External Clients, Channels, And Bridges](docs/external-clients.md) for the
+See [External Clients, Connectors, And Bridges](docs/external-clients.md) for the
 architecture boundary and follow-up slices.
 
 A2A clients reach human-facing agents at `/agents-api/v1/agent/<slug>` (JSON-RPC
@@ -503,7 +503,7 @@ Transcript sessions are also workspace-stamped. `WP_Agent_Conversation_Store::cr
 
 Transcript sessions use registered agent slugs for runtime agent identity. `WP_Agent_Conversation_Store::create_session()` accepts `string $agent_slug = ''`, matching `wp_register_agent()` / `wp_get_agent()`. Concrete stores that materialize agents as posts can keep post IDs internally, but generic session arrays expose `agent_slug` rather than requiring a WordPress post ID.
 
-Conversation sessions support an opaque `scope` and optional `parent_session_id`. Lists return summaries, ordered by recent updates. Use `read_messages()` with `next_cursor` and `append_messages()` to work with bounded pages of items; the conversation loop can still read and write a complete transcript. The table backend serves legacy transcripts read-only during an upgrade. Writes convert only the session being written; a host-owned background runner or the default WP-Cron drain handles the backlog. See the [conversation store contract](docs/channels-workflows-operations.md#canonical-conversation-sessions) and the [table upgrade instructions](docs/default-stores-companion.md#table-backend-614).
+Conversation sessions support an opaque `scope` and optional `parent_session_id`. Lists return summaries, ordered by recent updates. Use `read_messages()` with `next_cursor` and `append_messages()` to work with bounded pages of items; the conversation loop can still read and write a complete transcript. The table backend serves legacy transcripts read-only during an upgrade. Writes convert only the session being written; a host-owned background runner or the default WP-Cron drain handles the backlog. See the [conversation store contract](docs/connectors-workflows-operations.md#canonical-conversation-sessions) and the [table upgrade instructions](docs/default-stores-companion.md#table-backend-614).
 
 Transcript stores preserve provider continuity metadata as part of the complete session state. `WP_Agent_Conversation_Store::update_session()` accepts an optional opaque `provider_response_id`, and `::get_session()` returns the same key alongside `provider` and `model`. Consumers using provider-side state, such as the OpenAI Responses API `previous_response_id` flow, can pass the provider's response ID through this field without encoding per-consumer metadata keys. A `null` value means no provider-side response ID is associated with the current transcript state.
 
@@ -918,7 +918,7 @@ Durable pending action records include:
 - `resolver`, `resolution_result`, `resolution_error`, and `resolution_metadata` audit fields.
 - Generic `metadata` for JSON-serializable caller context that is not part of handler replay input.
 
-`WP_Agent_Pending_Action_Store` defines the durable queue/audit surface: `store`, `get`, `list`, `summary`, `record_resolution`, `expire`, and `delete`. `WP_Agent_Pending_Action_Resolver` receives a `WP_Agent_Resolution_Actor` derived from the authenticated execution principal, not a caller-supplied resolver string. See [resolution provenance and migration](docs/channels-workflows-operations.md#pending-action-resolution). `WP_Agent_Pending_Action_Handler` lets product handlers enforce handler-level permission checks before applying or rejecting a stored action.
+`WP_Agent_Pending_Action_Store` defines the durable queue/audit surface: `store`, `get`, `list`, `summary`, `record_resolution`, `expire`, and `delete`. `WP_Agent_Pending_Action_Resolver` receives a `WP_Agent_Resolution_Actor` derived from the authenticated execution principal, not a caller-supplied resolver string. See [resolution provenance and migration](docs/connectors-workflows-operations.md#pending-action-resolution). `WP_Agent_Pending_Action_Handler` lets product handlers enforce handler-level permission checks before applying or rejecting a stored action.
 
 Consuming products own the concrete materialization: database tables, REST routes, abilities or tool surfaces, chat/admin UI, permission ceilings, queues, jobs, workflows, and product-specific apply/reject handlers. Those concerns belong in adapters because they depend on each product's UX, authorization model, and operational semantics.
 

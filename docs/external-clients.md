@@ -1,11 +1,11 @@
-# External Clients, Channels, And Bridges
+# External Clients, Connectors, And Bridges
 
 Agents API provides the generic substrate that lets external conversation
 surfaces talk to WordPress agents without every consumer rebuilding the same
 transport, session, and delivery primitives.
 
 This document describes the boundary. It is intentionally architectural: it
-connects `WP_Agent_Channel`, bridge primitives, session mapping, webhook safety,
+connects `WP_Agent_Connector`, bridge primitives, session mapping, webhook safety,
 and Connectors metadata without committing to a full REST implementation in this
 slice.
 
@@ -29,26 +29,26 @@ external event
 ```
 
 Agents API owns the shape and shared infrastructure. Product plugins and
-channel plugins should own platform details, product policy, and UI.
+connector plugins should own platform details, product policy, and UI.
 
 ## Two Integration Shapes
 
 There are two recurring ways to connect an external conversation surface.
 
-### Direct Channels
+### Direct Connectors
 
-A direct channel is a WordPress plugin that receives the platform webhook and
+A direct connector is a WordPress plugin that receives the platform webhook and
 sends the response back to the platform.
 
 ```text
 Telegram / Slack / Discord / WhatsApp webhook
 -> WordPress REST endpoint
--> WP_Agent_Channel subclass
+-> WP_Agent_Connector subclass
 -> chat ability
 -> platform send API
 ```
 
-`AgentsAPI\AI\Channels\WP_Agent_Channel` is the base class for this shape. It
+`AgentsAPI\AI\Connectors\WP_Agent_Connector` is the base class for this shape. It
 owns the portable loop:
 
 ```text
@@ -62,11 +62,11 @@ validate
 -> lifecycle hooks
 ```
 
-By default, channels dispatch to the canonical `agents/chat` ability. Consumer
-runtimes register a handler for that ability instead of asking every channel to
+By default, connectors dispatch to the canonical `agents/chat` ability. Consumer
+runtimes register a handler for that ability instead of asking every connector to
 target a runtime-specific ability slug.
 
-Concrete channel plugins still own platform-specific details such as Slack event
+Concrete connector plugins still own platform-specific details such as Slack event
 verification, Discord payload parsing, Telegram API calls, WhatsApp Graph API
 settings, or local CLI process management.
 
@@ -213,7 +213,7 @@ Connectors own service metadata:
 Agents API owns agent semantics:
 
 - chat ability contract
-- channel and bridge message context
+- connector and bridge message context
 - external conversation to session mapping
 - webhook verification and inbound idempotency helpers
 - queue-first remote bridge delivery
@@ -223,7 +223,7 @@ Agents API owns agent semantics:
 Potential connector types:
 
 ```text
-agent_channel
+agent_connector
 agent_bridge
 messaging_provider
 ```
@@ -250,12 +250,12 @@ native representation. The detailed boundary is defined in [Bridge Authorization
 ## Shared Primitives
 
 The following primitives are part of Agents API because they are shared by
-direct channels and remote bridges.
+direct connectors and remote bridges.
 
 ### Chat Ability Contract
 
 Agents API already registers `agents/chat` as the canonical runtime-agnostic
-chat dispatcher. `WP_Agent_Channel` builds and dispatches this input shape:
+chat dispatcher. `WP_Agent_Connector` builds and dispatches this input shape:
 
 ```php
 array(
@@ -294,7 +294,7 @@ array(
 	'session_id'     => 'optional-existing-session-id',
 	'attachments'    => array(),
 	'client_context' => array(
-		'source'                       => 'channel',
+		'source'                       => 'connector',
 		'connector_id'                 => 'slack',
 		'client_name'                  => 'slack',
 		'external_provider'            => 'slack',
@@ -342,24 +342,24 @@ array(
 ```
 
 Agents API defines this normalized shape with `WP_Agent_External_Message`.
-Channel plugins still own vendor-specific parsing.
+Connector plugins still own vendor-specific parsing.
 
 ### Session Mapping
 
-Direct channels and remote bridges both need this mapping:
+Direct connectors and remote bridges both need this mapping:
 
 ```text
 connector_id + external_conversation_id + agent
 -> session_id
 ```
 
-`WP_Agent_Channel_Session_Map` provides this mapping with an option-backed
-default and a replaceable store contract for channel subclasses and remote
+`WP_Agent_Connector_Session_Map` provides this mapping with an option-backed
+default and a replaceable store contract for connector subclasses and remote
 bridge services.
 
 ### Webhook Safety
 
-Most webhook channels need the same small safety helpers:
+Most webhook connectors need the same small safety helpers:
 
 - HMAC SHA-256 verification with `hash_equals()`
 - empty-secret rejection
@@ -368,7 +368,7 @@ Most webhook channels need the same small safety helpers:
 - explicit silent-skip results for self messages and non-chat events
 
 Agents API provides these helpers with `WP_Agent_Webhook_Signature` and
-`WP_Agent_Message_Idempotency` so every channel does not copy slightly different
+`WP_Agent_Message_Idempotency` so every connector does not copy slightly different
 security-sensitive code.
 
 ### Remote Bridge Delivery
@@ -409,7 +409,7 @@ Agents API does not own product or platform details:
 - product-specific onboarding copy
 - product-specific approval UX
 
-Those belong in channel plugins, bridge clients, or runtime adapters.
+Those belong in connector plugins, bridge clients, or runtime adapters.
 
 Related tracking issues:
 

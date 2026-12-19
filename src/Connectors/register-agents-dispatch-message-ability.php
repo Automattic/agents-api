@@ -3,7 +3,7 @@
  * Canonical outbound message ability registration.
  *
  * Registers `agents/dispatch-message` as the stable handoff from workflows,
- * agents, routines, and product plugins to an outbound channel transport.
+ * agents, routines, and product plugins to an outbound connector.
  * Agents API owns the contract and dispatch hook; consumers own the actual
  * delivery runtime by filtering `wp_agent_dispatch_message_handler`.
  *
@@ -11,7 +11,7 @@
  * @since   0.107.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -28,7 +28,7 @@ add_action(
 			'agents-api',
 			array(
 				'label'       => 'Agents API',
-				'description' => 'Cross-cutting abilities provided by the Agents API substrate (channel dispatch, canonical chat contract, and workflow dispatch).',
+				'description' => 'Cross-cutting abilities provided by the Agents API substrate (connector dispatch, canonical chat contract, and workflow dispatch).',
 			)
 		);
 	}
@@ -45,7 +45,7 @@ add_action(
 			AGENTS_DISPATCH_MESSAGE_ABILITY,
 			array(
 				'label'               => 'Dispatch Message',
-				'description'         => 'Canonical entry point for sending one outbound message through a channel transport. Dispatches to whichever runtime is registered via the wp_agent_dispatch_message_handler filter.',
+				'description'         => 'Canonical entry point for sending one outbound message through a connector. Dispatches to whichever runtime is registered via the wp_agent_dispatch_message_handler filter.',
 				'category'            => 'agents-api',
 				'input_schema'        => agents_dispatch_message_input_schema(),
 				'output_schema'       => agents_dispatch_message_output_schema(),
@@ -90,7 +90,7 @@ function agents_dispatch_message_dispatch( array $input ) {
 
 		return new \WP_Error(
 			'agents_dispatch_message_no_handler',
-			'No agents/dispatch-message handler is registered. Install a channel runtime, or add a callable to the wp_agent_dispatch_message_handler filter.'
+			'No agents/dispatch-message handler is registered. Install a connector runtime, or add a callable to the wp_agent_dispatch_message_handler filter.'
 		);
 	}
 
@@ -136,15 +136,15 @@ function agents_dispatch_message_permission( array $input ): bool {
 function agents_dispatch_message_input_schema(): array {
 	return array(
 		'type'       => 'object',
-		'required'   => array( 'channel', 'recipient', 'message' ),
+		'required'   => array( 'connector', 'recipient', 'message' ),
 		'properties' => array(
-			'channel'         => array(
+			'connector'       => array(
 				'type'        => 'string',
-				'description' => 'Outbound channel/transport identifier — an opaque, product-defined id.',
+				'description' => 'Outbound connector identifier — an opaque, product-defined id.',
 			),
 			'recipient'       => array(
 				'type'        => 'string',
-				'description' => 'Transport-specific destination id, as defined by the channel implementation (e.g. an account id, address, or handle).',
+				'description' => 'Transport-specific destination id, as defined by the connector implementation (e.g. an account id, address, or handle).',
 			),
 			'message'         => array(
 				'type'        => 'string',
@@ -181,10 +181,10 @@ function agents_dispatch_message_input_schema(): array {
 function agents_dispatch_message_output_schema(): array {
 	return array(
 		'type'       => 'object',
-		'required'   => array( 'sent', 'channel', 'recipient' ),
+		'required'   => array( 'sent', 'connector', 'recipient' ),
 		'properties' => array(
 			'sent'       => array( 'type' => 'boolean' ),
-			'channel'    => array( 'type' => 'string' ),
+			'connector'  => array( 'type' => 'string' ),
 			'recipient'  => array( 'type' => 'string' ),
 			'message_id' => array( 'type' => array( 'string', 'null' ) ),
 			'metadata'   => array( 'type' => 'object' ),

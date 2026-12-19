@@ -1,12 +1,12 @@
 <?php
 /**
- * Webhook signature verification helpers for channel and bridge callbacks.
+ * Webhook signature verification helpers for connector and bridge callbacks.
  *
  * @package AgentsAPI
  * @since   0.103.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 defined( 'ABSPATH' ) || exit;
 

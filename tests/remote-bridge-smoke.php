@@ -74,14 +74,14 @@ function remote_bridge_assert( $expected, $actual, string $name, array &$failure
 	echo '    actual:   ' . var_export( $actual, true ) . "\n";
 }
 
-require_once __DIR__ . '/../src/Channels/class-wp-agent-bridge-client.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-bridge-queue-item.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-bridge-store.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-bridge-store-lock.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-option-bridge-store.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-bridge.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-bridge-client.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-bridge-queue-item.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-bridge-store.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-bridge-store-lock.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-option-bridge-store.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-bridge.php';
 
-use AgentsAPI\AI\Channels\WP_Agent_Bridge;
+use AgentsAPI\AI\Connectors\WP_Agent_Bridge;
 
 $client = WP_Agent_Bridge::register_client(
 	'Message_Relay',

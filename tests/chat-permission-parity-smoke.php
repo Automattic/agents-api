@@ -120,9 +120,9 @@ $jsonrpc_request = new WP_REST_Request(
 
 $is_allowed = static fn( $result ): bool => true === $result;
 $assert_matrix = static function ( string $label, bool $expected ) use ( &$failures, &$passes, $direct_input, $rest_request, $jsonrpc_request, $is_allowed ): void {
-	agents_api_smoke_assert_equals( $expected, AgentsAPI\AI\Channels\agents_chat_permission( $direct_input ), $label . ' direct ability permission', $failures, $passes );
-	agents_api_smoke_assert_equals( $expected, $is_allowed( AgentsAPI\AI\Channels\agents_frontend_chat_rest_permission( $rest_request ) ), $label . ' REST permission', $failures, $passes );
-	agents_api_smoke_assert_equals( $expected, $is_allowed( AgentsAPI\AI\Channels\agents_chat_jsonrpc_permission( $jsonrpc_request ) ), $label . ' JSON-RPC permission', $failures, $passes );
+	agents_api_smoke_assert_equals( $expected, AgentsAPI\AI\Connectors\agents_chat_permission( $direct_input ), $label . ' direct ability permission', $failures, $passes );
+	agents_api_smoke_assert_equals( $expected, $is_allowed( AgentsAPI\AI\Connectors\agents_frontend_chat_rest_permission( $rest_request ) ), $label . ' REST permission', $failures, $passes );
+	agents_api_smoke_assert_equals( $expected, $is_allowed( AgentsAPI\AI\Connectors\agents_chat_jsonrpc_permission( $jsonrpc_request ) ), $label . ' JSON-RPC permission', $failures, $passes );
 };
 
 $GLOBALS['__agents_api_smoke_chat_role'] = WP_Agent_Access_Grant::ROLE_OPERATOR;
@@ -140,9 +140,9 @@ $assert_matrix( 'administrator', true );
 $GLOBALS['__agents_api_smoke_can_manage'] = false;
 $GLOBALS['__agents_api_smoke_chat_role']  = WP_Agent_Access_Grant::ROLE_OPERATOR;
 $runtime_principal = AgentsAPI\AI\WP_Agent_Execution_Principal::runtime( 'runtime-1', 'support-agent' )->to_array();
-agents_api_smoke_assert_equals( false, AgentsAPI\AI\Channels\agents_chat_permission( $direct_input + array( 'principal' => $runtime_principal ) ), 'operator grant cannot attest a caller-supplied runtime principal', $failures, $passes );
+agents_api_smoke_assert_equals( false, AgentsAPI\AI\Connectors\agents_chat_permission( $direct_input + array( 'principal' => $runtime_principal ) ), 'operator grant cannot attest a caller-supplied runtime principal', $failures, $passes );
 add_filter( 'agents_chat_runtime_principal_permission', static fn() => true );
-agents_api_smoke_assert_equals( true, AgentsAPI\AI\Channels\agents_chat_permission( $direct_input + array( 'principal' => $runtime_principal ) ), 'runtime principal filter can attest an explicit runtime principal', $failures, $passes );
+agents_api_smoke_assert_equals( true, AgentsAPI\AI\Connectors\agents_chat_permission( $direct_input + array( 'principal' => $runtime_principal ) ), 'runtime principal filter can attest an explicit runtime principal', $failures, $passes );
 
 $GLOBALS['__agents_api_smoke_chat_role'] = null;
 add_filter( 'agents_chat_permission', static fn() => true );
@@ -150,8 +150,8 @@ $assert_matrix( 'host filter', true );
 
 add_filter( 'agents_frontend_chat_rest_permission', static fn() => false );
 add_filter( 'agents_chat_jsonrpc_permission', static fn() => false );
-agents_api_smoke_assert_equals( true, AgentsAPI\AI\Channels\agents_chat_permission( $direct_input ), 'canonical host grant remains allowed', $failures, $passes );
-agents_api_smoke_assert_equals( false, $is_allowed( AgentsAPI\AI\Channels\agents_frontend_chat_rest_permission( $rest_request ) ), 'REST filter can narrow canonical permission', $failures, $passes );
-agents_api_smoke_assert_equals( false, $is_allowed( AgentsAPI\AI\Channels\agents_chat_jsonrpc_permission( $jsonrpc_request ) ), 'JSON-RPC filter can narrow canonical permission', $failures, $passes );
+agents_api_smoke_assert_equals( true, AgentsAPI\AI\Connectors\agents_chat_permission( $direct_input ), 'canonical host grant remains allowed', $failures, $passes );
+agents_api_smoke_assert_equals( false, $is_allowed( AgentsAPI\AI\Connectors\agents_frontend_chat_rest_permission( $rest_request ) ), 'REST filter can narrow canonical permission', $failures, $passes );
+agents_api_smoke_assert_equals( false, $is_allowed( AgentsAPI\AI\Connectors\agents_chat_jsonrpc_permission( $jsonrpc_request ) ), 'JSON-RPC filter can narrow canonical permission', $failures, $passes );
 
 agents_api_smoke_finish( 'chat permission parity', $failures, $passes );

@@ -142,9 +142,9 @@ do_action( 'wp_abilities_api_init' );
 
 $GLOBALS['__agents_api_smoke_caps']    = array( 'read' => true );
 $GLOBALS['__agents_api_smoke_user_id'] = 123;
-$chat_read_permission                  = 'AgentsAPI\AI\Channels\agents_chat_run_read_permission';
-$chat_cancel_permission                = 'AgentsAPI\AI\Channels\agents_chat_run_cancel_permission';
-$chat_queue_permission                 = 'AgentsAPI\AI\Channels\agents_chat_run_enqueue_permission';
+$chat_read_permission                  = 'AgentsAPI\AI\Connectors\agents_chat_run_read_permission';
+$chat_cancel_permission                = 'AgentsAPI\AI\Connectors\agents_chat_run_cancel_permission';
+$chat_queue_permission                 = 'AgentsAPI\AI\Connectors\agents_chat_run_enqueue_permission';
 
 AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run( 'run-1', 'session-1', array(), null, array( 'type' => 'user', 'key' => '123' ) );
 
@@ -157,11 +157,11 @@ $GLOBALS['__agents_api_smoke_caps']['manage_options'] = true;
 agents_api_smoke_assert_equals( true, call_user_func( $chat_cancel_permission, array( 'session_id' => 'session-1', 'run_id' => 'run-1' ) ), 'manager can cancel chat run without owner claim', $failures, $passes );
 agents_api_smoke_assert_equals( true, call_user_func( $chat_queue_permission, array( 'agent' => 'demo-agent', 'session_id' => 'session-1', 'run_id' => 'run-1', 'message' => 'Next' ) ), 'manager can queue chat message without owner claim', $failures, $passes );
 
-agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Channels\AGENTS_GET_CHAT_RUN_ABILITY ), 'get-run ability registers', $failures, $passes );
-agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Channels\AGENTS_CANCEL_CHAT_RUN_ABILITY ), 'cancel-run ability registers', $failures, $passes );
-agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Channels\AGENTS_QUEUE_CHAT_MESSAGE_ABILITY ), 'queue-message ability registers', $failures, $passes );
-agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Channels\AGENTS_LIST_CHAT_RUN_EVENTS_ABILITY ), 'list-run-events ability registers', $failures, $passes );
-agents_api_smoke_assert_equals( true, in_array( 'run_id', AgentsAPI\AI\Channels\agents_chat_output_schema()['required'] ?? array(), true ) || isset( AgentsAPI\AI\Channels\agents_chat_output_schema()['properties']['run_id'] ), 'chat output schema exposes run_id', $failures, $passes );
+agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Connectors\AGENTS_GET_CHAT_RUN_ABILITY ), 'get-run ability registers', $failures, $passes );
+agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Connectors\AGENTS_CANCEL_CHAT_RUN_ABILITY ), 'cancel-run ability registers', $failures, $passes );
+agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Connectors\AGENTS_QUEUE_CHAT_MESSAGE_ABILITY ), 'queue-message ability registers', $failures, $passes );
+agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Connectors\AGENTS_LIST_CHAT_RUN_EVENTS_ABILITY ), 'list-run-events ability registers', $failures, $passes );
+agents_api_smoke_assert_equals( true, in_array( 'run_id', AgentsAPI\AI\Connectors\agents_chat_output_schema()['required'] ?? array(), true ) || isset( AgentsAPI\AI\Connectors\agents_chat_output_schema()['properties']['run_id'] ), 'chat output schema exposes run_id', $failures, $passes );
 
 $captured_chat_input = array();
 add_filter(
@@ -181,7 +181,7 @@ add_filter(
 	2
 );
 
-$chat = AgentsAPI\AI\Channels\agents_chat_dispatch(
+$chat = AgentsAPI\AI\Connectors\agents_chat_dispatch(
 	array(
 		'agent'      => 'demo-agent',
 		'message'    => 'Hello',
@@ -192,10 +192,10 @@ $chat = AgentsAPI\AI\Channels\agents_chat_dispatch(
 agents_api_smoke_assert_equals( true, is_array( $chat ), 'chat dispatch succeeds', $failures, $passes );
 agents_api_smoke_assert_equals( true, isset( $captured_chat_input['run_id'] ) && '' !== $captured_chat_input['run_id'], 'chat dispatch passes generated run_id to runtime', $failures, $passes );
 agents_api_smoke_assert_equals( $captured_chat_input['run_id'], $chat['run_id'] ?? null, 'chat dispatch returns generated run_id', $failures, $passes );
-$stored = AgentsAPI\AI\Channels\agents_get_chat_run( array( 'session_id' => 'session-1', 'run_id' => $chat['run_id'] ) );
+$stored = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-1', 'run_id' => $chat['run_id'] ) );
 agents_api_smoke_assert_equals( 'completed', $stored['status'] ?? null, 'chat dispatch records completed run by default', $failures, $passes );
 
-$actor_chat = AgentsAPI\AI\Channels\agents_chat_dispatch(
+$actor_chat = AgentsAPI\AI\Connectors\agents_chat_dispatch(
 	array(
 		'agent'      => 'demo-agent',
 		'message'    => 'Hello from an external speaker',
@@ -210,7 +210,7 @@ $actor_chat = AgentsAPI\AI\Channels\agents_chat_dispatch(
 		),
 	)
 );
-$actor_run = AgentsAPI\AI\Channels\agents_get_chat_run( array( 'session_id' => 'session-1', 'run_id' => $actor_chat['run_id'] ) );
+$actor_run = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-1', 'run_id' => $actor_chat['run_id'] ) );
 agents_api_smoke_assert_equals( 'person', $captured_chat_input['principal']['actor_type'] ?? null, 'canonical chat forwards explicit turn actor', $failures, $passes );
 agents_api_smoke_assert_equals( 'channel-user:alice', $captured_chat_input['principal']['actor_key'] ?? null, 'canonical chat preserves opaque turn actor key for the runtime', $failures, $passes );
 agents_api_smoke_assert_equals( 'person', $actor_run['metadata']['principal']['actor_type'] ?? null, 'run envelope preserves actor type for audit', $failures, $passes );
@@ -233,14 +233,14 @@ add_filter(
 	2
 );
 
-$pending_chat = AgentsAPI\AI\Channels\agents_chat_dispatch(
+$pending_chat = AgentsAPI\AI\Connectors\agents_chat_dispatch(
 	array(
 		'agent'      => 'demo-agent',
 		'message'    => 'Needs runtime tool',
 		'session_id' => 'session-pending',
 	)
 );
-$pending_stored = AgentsAPI\AI\Channels\agents_get_chat_run( array( 'session_id' => 'session-pending', 'run_id' => $pending_chat['run_id'] ) );
+$pending_stored = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-pending', 'run_id' => $pending_chat['run_id'] ) );
 agents_api_smoke_assert_equals( 'runtime_tool_pending', $pending_stored['status'] ?? null, 'chat dispatch keeps runtime-tool pending run addressable', $failures, $passes );
 agents_api_smoke_assert_equals( false, 'completed' === ( $pending_stored['status'] ?? null ), 'runtime-tool pending run is not marked completed', $failures, $passes );
 
@@ -261,23 +261,23 @@ add_filter(
 	2
 );
 
-$approval_chat = AgentsAPI\AI\Channels\agents_chat_dispatch(
+$approval_chat = AgentsAPI\AI\Connectors\agents_chat_dispatch(
 	array(
 		'agent'      => 'demo-agent',
 		'message'    => 'Needs approval',
 		'session_id' => 'session-approval',
 	)
 );
-$approval_stored = AgentsAPI\AI\Channels\agents_get_chat_run( array( 'session_id' => 'session-approval', 'run_id' => $approval_chat['run_id'] ) );
+$approval_stored = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-approval', 'run_id' => $approval_chat['run_id'] ) );
 agents_api_smoke_assert_equals( 'approval_required', $approval_stored['status'] ?? null, 'chat dispatch keeps approval-required run addressable', $failures, $passes );
 agents_api_smoke_assert_equals( false, 'completed' === ( $approval_stored['status'] ?? null ), 'approval-required run is not marked completed', $failures, $passes );
 
 AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run( 'run-default-cancel', 'session-1', array(), null, array( 'type' => 'user', 'key' => '123' ) );
-$default_cancelled = AgentsAPI\AI\Channels\agents_cancel_chat_run( array( 'session_id' => 'session-1', 'run_id' => 'run-default-cancel' ) );
+$default_cancelled = AgentsAPI\AI\Connectors\agents_cancel_chat_run( array( 'session_id' => 'session-1', 'run_id' => 'run-default-cancel' ) );
 agents_api_smoke_assert_equals( 'cancelling', $default_cancelled['status'] ?? null, 'default cancel marks running runs as cancelling', $failures, $passes );
 
 AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run( 'run-default-queue', 'session-default', array(), null, array( 'type' => 'user', 'key' => '123' ) );
-$default_queued = AgentsAPI\AI\Channels\agents_queue_chat_message(
+$default_queued = AgentsAPI\AI\Connectors\agents_queue_chat_message(
 	array(
 		'agent'      => 'demo-agent',
 		'session_id' => 'session-default',
@@ -292,14 +292,14 @@ agents_api_smoke_assert_equals( 'queued', $default_queued['status'] ?? null, 'de
 // are evicted by count together with their events and queued items.
 $chat_state_size = static fn(): int => strlen( (string) wp_json_encode( AgentsAPI\AI\WP_Agent_Run_Control::state( 'agents_api_chat_run_control' ) ) );
 $size_before     = $chat_state_size();
-$long_run_id     = AgentsAPI\AI\Channels\agents_chat_dispatch(
+$long_run_id     = AgentsAPI\AI\Connectors\agents_chat_dispatch(
 	array(
 		'agent'   => 'demo-agent',
 		'message' => 'Hi',
 		'run_id'  => str_repeat( 'R', 4096 ),
 	)
 );
-$bad_char_run_id = AgentsAPI\AI\Channels\agents_chat_dispatch(
+$bad_char_run_id = AgentsAPI\AI\Connectors\agents_chat_dispatch(
 	array(
 		'agent'      => 'demo-agent',
 		'message'    => 'Hi',
@@ -310,14 +310,14 @@ $bad_char_run_id = AgentsAPI\AI\Channels\agents_chat_dispatch(
 agents_api_smoke_assert_equals( 'agents_chat_run_invalid_run_id', $long_run_id instanceof WP_Error ? $long_run_id->get_error_code() : null, 'over-limit run_id is rejected', $failures, $passes );
 agents_api_smoke_assert_equals( 'agents_chat_run_invalid_run_id', $bad_char_run_id instanceof WP_Error ? $bad_char_run_id->get_error_code() : null, 'run_id outside the allowed charset is rejected', $failures, $passes );
 agents_api_smoke_assert_equals( $size_before, $chat_state_size(), 'rejected run_id leaves run-control state unchanged', $failures, $passes );
-agents_api_smoke_assert_equals( false, AgentsAPI\AI\Channels\agents_chat_permission(
+agents_api_smoke_assert_equals( false, AgentsAPI\AI\Connectors\agents_chat_permission(
 		array(
 			'agent'   => '__wordpress_user__',
 			'message' => 'Hi',
 		)
 	), 'reserved agent ids are rejected by chat permission', $failures, $passes );
 
-$oversized_queue = AgentsAPI\AI\Channels\agents_queue_chat_message(
+$oversized_queue = AgentsAPI\AI\Connectors\agents_queue_chat_message(
 	array(
 		'agent'      => 'demo-agent',
 		'session_id' => 'session-default',
@@ -329,7 +329,7 @@ agents_api_smoke_assert_equals( 'agents_chat_queue_item_too_large', $oversized_q
 AgentsAPI\AI\WP_Agent_Chat_Run_Control::finish_run( 'run-default-queue' );
 $finished_state = AgentsAPI\AI\WP_Agent_Run_Control::state( 'agents_api_chat_run_control' );
 agents_api_smoke_assert_equals( false, isset( $finished_state['queues']['session-default'] ), 'finishing a run drops its queued messages', $failures, $passes );
-$finished_queue = AgentsAPI\AI\Channels\agents_queue_chat_message(
+$finished_queue = AgentsAPI\AI\Connectors\agents_queue_chat_message(
 	array(
 		'agent'      => 'demo-agent',
 		'session_id' => 'session-default',
@@ -378,7 +378,7 @@ add_filter(
 	2
 );
 
-$status = AgentsAPI\AI\Channels\agents_get_chat_run( array( 'session_id' => 'session-1', 'run_id' => 'run-1' ) );
+$status = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-1', 'run_id' => 'run-1' ) );
 agents_api_smoke_assert_equals( 'running', $status['status'] ?? null, 'get-run normalizes status payload', $failures, $passes );
 agents_api_smoke_assert_equals( 'test', $status['metadata']['provider'] ?? null, 'get-run preserves metadata', $failures, $passes );
 agents_api_smoke_assert_equals( 'fake-durable-runner', $status['metadata']['orchestration']['provider'] ?? null, 'get-run preserves external orchestration provider metadata', $failures, $passes );
@@ -386,7 +386,7 @@ agents_api_smoke_assert_equals( 'external-run-1', $status['metadata']['orchestra
 agents_api_smoke_assert_equals( 'external-cursor-1', $status['metadata']['orchestration']['event_cursor'] ?? null, 'get-run preserves external orchestration event cursor metadata', $failures, $passes );
 agents_api_smoke_assert_equals( 'secret-token', $status['metadata']['token'] ?? null, 'manager get-run preserves operator metadata', $failures, $passes );
 $GLOBALS['__agents_api_smoke_caps']['manage_options'] = false;
-$observer_status = AgentsAPI\AI\Channels\agents_get_chat_run( array( 'session_id' => 'session-1', 'run_id' => 'run-1' ) );
+$observer_status = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-1', 'run_id' => 'run-1' ) );
 agents_api_smoke_assert_equals( 'test', $observer_status['metadata']['provider'] ?? null, 'observer get-run preserves safe metadata', $failures, $passes );
 agents_api_smoke_assert_equals( '[redacted]', $observer_status['metadata']['token'] ?? null, 'observer get-run redacts metadata secrets', $failures, $passes );
 $GLOBALS['__agents_api_smoke_caps']['manage_options'] = true;
@@ -402,7 +402,7 @@ add_filter(
 	2
 );
 
-$cancelled = AgentsAPI\AI\Channels\agents_cancel_chat_run( array( 'session_id' => 'session-1', 'run_id' => 'run-1' ) );
+$cancelled = AgentsAPI\AI\Connectors\agents_cancel_chat_run( array( 'session_id' => 'session-1', 'run_id' => 'run-1' ) );
 agents_api_smoke_assert_equals( true, $cancelled['cancelled'] ?? null, 'cancel-run marks cancelling as cancelled request accepted', $failures, $passes );
 
 add_filter(
@@ -418,7 +418,7 @@ add_filter(
 	2
 );
 
-$queued = AgentsAPI\AI\Channels\agents_queue_chat_message(
+$queued = AgentsAPI\AI\Connectors\agents_queue_chat_message(
 	array(
 		'agent'      => 'demo-agent',
 		'session_id' => 'session-1',
@@ -432,7 +432,7 @@ $interrupt = AgentsAPI\AI\WP_Agent_Chat_Run_Control::cancellation_interrupt_mess
 agents_api_smoke_assert_equals( 'cancel', $interrupt['metadata']['interrupt_action'] ?? null, 'cancellation helper maps to loop interrupt action', $failures, $passes );
 agents_api_smoke_assert_equals( 'run-1', $interrupt['metadata']['run_id'] ?? null, 'cancellation helper carries run id', $failures, $passes );
 
-$no_events_handler = AgentsAPI\AI\Channels\agents_list_chat_run_events( array( 'session_id' => 'session-events-1', 'run_id' => 'run-events-1' ) );
+$no_events_handler = AgentsAPI\AI\Connectors\agents_list_chat_run_events( array( 'session_id' => 'session-events-1', 'run_id' => 'run-events-1' ) );
 agents_api_smoke_assert_equals( true, $no_events_handler instanceof WP_Error, 'run events require host handler', $failures, $passes );
 agents_api_smoke_assert_equals( 'agents_chat_run_not_found', $no_events_handler->get_error_code(), 'run events report missing stored runs explicitly', $failures, $passes );
 
@@ -474,7 +474,7 @@ add_filter(
 	2
 );
 
-$event_page = AgentsAPI\AI\Channels\agents_list_chat_run_events(
+$event_page = AgentsAPI\AI\Connectors\agents_list_chat_run_events(
 	array(
 		'session_id' => 'session-events-1',
 		'run_id'     => 'run-events-1',

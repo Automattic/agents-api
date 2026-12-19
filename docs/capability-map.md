@@ -38,9 +38,9 @@ the substrate can match their own components against it.
 
 | Capability | Agents API primitive | Contract | Detail |
 |---|---|---|---|
-| Session / transcript storage | `WP_Agent_Conversation_Store` | [`src/Transcripts/class-wp-agent-conversation-store.php`](../src/Transcripts/class-wp-agent-conversation-store.php) | [Channels, Workflows, and Operations](channels-workflows-operations.md) |
-| Non-user (principal) owned sessions | `WP_Agent_Principal_Conversation_Store` | [`src/Transcripts/class-wp-agent-principal-conversation-store.php`](../src/Transcripts/class-wp-agent-principal-conversation-store.php) | [Channels, Workflows, and Operations](channels-workflows-operations.md) |
-| Single-writer transcript lock | `WP_Agent_Conversation_Lock` | [`src/Transcripts/class-wp-agent-conversation-lock.php`](../src/Transcripts/class-wp-agent-conversation-lock.php) | [Channels, Workflows, and Operations](channels-workflows-operations.md) |
+| Session / transcript storage | `WP_Agent_Conversation_Store` | [`src/Transcripts/class-wp-agent-conversation-store.php`](../src/Transcripts/class-wp-agent-conversation-store.php) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
+| Non-user (principal) owned sessions | `WP_Agent_Principal_Conversation_Store` | [`src/Transcripts/class-wp-agent-principal-conversation-store.php`](../src/Transcripts/class-wp-agent-principal-conversation-store.php) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
+| Single-writer transcript lock | `WP_Agent_Conversation_Lock` | [`src/Transcripts/class-wp-agent-conversation-lock.php`](../src/Transcripts/class-wp-agent-conversation-lock.php) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
 | Built-in WordPress-native store | `WP_Agent_Cpt_Conversation_Store` (opt-in) | [`src/Transcripts/class-wp-agent-cpt-conversation-store.php`](../src/Transcripts/class-wp-agent-cpt-conversation-store.php) | [Default Stores Companion Proposal](default-stores-companion.md) |
 
 ## Memory and context
@@ -66,16 +66,16 @@ the substrate can match their own components against it.
 
 | Capability | Agents API primitive | Contract | Detail |
 |---|---|---|---|
-| Human-in-the-loop approvals | Pending action primitives (`WP_Agent_Pending_Action`, store, resolver, handler) | [`src/Approvals/`](../src/Approvals/) | [Channels, Workflows, and Operations](channels-workflows-operations.md) |
+| Human-in-the-loop approvals | Pending action primitives (`WP_Agent_Pending_Action`, store, resolver, handler) | [`src/Approvals/`](../src/Approvals/) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
 | Consent decisions | `WP_Agent_Consent_Policy` | [`src/Consent/class-wp-agent-consent-policy.php`](../src/Consent/class-wp-agent-consent-policy.php) | [Auth, Consent, Context, and Memory](auth-consent-context-memory.md) |
 
 ## Orchestration and registration
 
 | Capability | Agents API primitive | Contract | Detail |
 |---|---|---|---|
-| Workflows (multi-step) | Workflow spec / validator / runner | [`src/Workflows/`](../src/Workflows/) | [Channels, Workflows, and Operations](channels-workflows-operations.md) |
-| Scheduled / recurring runs | `WP_Agent_Routine` + Action Scheduler bridge | [`src/Routines/class-wp-agent-routine.php`](../src/Routines/class-wp-agent-routine.php) | [Channels, Workflows, and Operations](channels-workflows-operations.md) |
-| External channels / bridges | `WP_Agent_Channel`, bridge primitives | [`src/Channels/`](../src/Channels/) | [Channels, Workflows, and Operations](channels-workflows-operations.md) |
+| Workflows (multi-step) | Workflow spec / validator / runner | [`src/Workflows/`](../src/Workflows/) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
+| Scheduled / recurring runs | `WP_Agent_Routine` + Action Scheduler bridge | [`src/Routines/class-wp-agent-routine.php`](../src/Routines/class-wp-agent-routine.php) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
+| External connectors / bridges | `WP_Agent_Connector`, bridge primitives | [`src/Connectors/`](../src/Connectors/) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
 | Agent registration / lookup | `WP_Agent`, `WP_Agents_Registry` | [`src/Registry/class-wp-agent.php`](../src/Registry/class-wp-agent.php), [`class-wp-agents-registry.php`](../src/Registry/class-wp-agents-registry.php) | [Registry and Packages](registry-and-packages.md) |
 | Packaging / artifacts | `WP_Agent_Package`, artifact registry | [`src/Packages/`](../src/Packages/) | [Registry and Packages](registry-and-packages.md) |
 

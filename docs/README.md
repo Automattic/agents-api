@@ -1,6 +1,6 @@
 # Agents API Documentation
 
-Developer-facing documentation for Agents API, a WordPress-shaped substrate for agent registration, runtime contracts, channels, workflows, auth, memory, and related extension points.
+Developer-facing documentation for Agents API, a WordPress-shaped substrate for agent registration, runtime contracts, connectors, workflows, auth, memory, and related extension points.
 
 **New here? Read the [Introduction](introduction.md) first** — it explains the core idea and the vocabulary the rest of these docs assume.
 
@@ -20,11 +20,11 @@ Developer-facing documentation for Agents API, a WordPress-shaped substrate for 
 ### Security, Context, And Operations
 
 - [Auth, Consent, Context, and Memory](auth-consent-context-memory.md) - bearer-token auth, access grants, execution principals, consent decisions, memory/context registries, and guideline boundaries.
-- [Channels, Workflows, and Operations](channels-workflows-operations.md) - direct channels, canonical chat payloads, bridge queues, workflows, routines, transcripts, approvals, and scheduling.
+- [Connectors, Workflows, and Operations](connectors-workflows-operations.md) - direct connectors, canonical chat payloads, bridge queues, workflows, routines, transcripts, approvals, and scheduling.
 
 ### Focused Design Notes
 
-- [External Clients, Channels, And Bridges](external-clients.md) - external conversation surfaces and bridge/channel integration shapes.
+- [External Clients, Connectors, And Bridges](external-clients.md) - external conversation surfaces and bridge/connector integration shapes.
 - [Bridge Authorization And Onboarding](bridge-authorization.md) - connector identity, bridge authorization dimensions, and onboarding boundary.
 - [Remote Bridge Protocol](remote-bridge-protocol.md) - queue-first remote bridge flow, storage, pending items, and acknowledgement semantics.
 - [Default Stores Companion Proposal](default-stores-companion.md) - companion package boundary for guideline-backed memory, markdown memory, and transcript stores.
@@ -41,7 +41,7 @@ docs/
 +-- registry-and-packages.md          # Agent and package registration contracts
 +-- runtime-and-tools.md              # Runtime loop and tool mediation contracts
 +-- auth-consent-context-memory.md    # Auth, consent, context, and memory contracts
-+-- channels-workflows-operations.md  # Channels, workflows, routines, transcripts, approvals
++-- connectors-workflows-operations.md  # Connectors, workflows, routines, transcripts, approvals
 +-- external-clients.md               # Existing external client architecture note
 +-- bridge-authorization.md           # Existing bridge authorization note
 +-- remote-bridge-protocol.md         # Existing remote bridge protocol note
@@ -60,9 +60,9 @@ Primary source areas covered by this documentation:
 - `composer.json`
 - `src/Registry/`, `src/Packages/`, `src/Runtime/`, `src/Tools/`
 - `src/Auth/`, `src/Consent/`, `src/Context/`, `src/Memory/`, `src/Guidelines/`
-- `src/Channels/`, `src/Workflows/`, `src/Routines/`, `src/Transcripts/`, `src/Approvals/`
+- `src/Connectors/`, `src/Workflows/`, `src/Routines/`, `src/Transcripts/`, `src/Approvals/`
 
-Representative smoke tests in `composer.json` cover registry, subagents, authorization, caller context, consent, context registry/authority, memory metadata, workspace scope, guidelines substrate, conversation loop, compaction, budgets, events, tool execution, policies, channels, remote bridge, webhook safety, workflows, routines, approvals, transcript locks, and product-boundary behavior.
+Representative smoke tests in `composer.json` cover registry, subagents, authorization, caller context, consent, context registry/authority, memory metadata, workspace scope, guidelines substrate, conversation loop, compaction, budgets, events, tool execution, policies, connectors, remote bridge, webhook safety, workflows, routines, approvals, transcript locks, and product-boundary behavior.
 
 ## Future Coverage
 

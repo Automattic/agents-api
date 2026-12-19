@@ -1,16 +1,16 @@
 <?php
 /**
- * Option-backed channel session mapping store.
+ * Option-backed connector session mapping store.
  *
  * @package AgentsAPI
  * @since   0.103.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 defined( 'ABSPATH' ) || exit;
 
-final class WP_Agent_Option_Channel_Session_Store implements WP_Agent_Channel_Session_Store {
+final class WP_Agent_Option_Connector_Session_Store implements WP_Agent_Connector_Session_Store {
 
 	public function get( string $connector_id, string $external_conversation_id, string $agent_slug = '' ): ?string {
 		$value = get_option( $this->storage_key( $connector_id, $external_conversation_id, $agent_slug ), '' );

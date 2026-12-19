@@ -182,7 +182,7 @@ $ability  = new class( $captured ) {
 	}
 
 	public function execute( array $input ) {
-		if ( ! AgentsAPI\AI\Channels\agents_chat_permission( $input ) ) {
+		if ( ! AgentsAPI\AI\Connectors\agents_chat_permission( $input ) ) {
 			return new WP_Error( 'ability_invalid_permissions', 'Ability permission denied.' );
 		}
 		$this->captured = $input;
@@ -197,7 +197,7 @@ $ability  = new class( $captured ) {
 	}
 };
 
-$GLOBALS['__agents_api_smoke_abilities'][ AgentsAPI\AI\Channels\AGENTS_CHAT_ABILITY ] = $ability;
+$GLOBALS['__agents_api_smoke_abilities'][ AgentsAPI\AI\Connectors\AGENTS_CHAT_ABILITY ] = $ability;
 
 add_filter(
 	'wp_agent_chat_handler',
@@ -230,10 +230,10 @@ $request = agents_api_smoke_rest_request(
 	)
 );
 
-$permission = AgentsAPI\AI\Channels\agents_frontend_chat_rest_permission( $request );
+$permission = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_permission( $request );
 agents_api_smoke_assert_equals( true, $permission, 'permission allows operator grant', $failures, $passes );
 
-$response = AgentsAPI\AI\Channels\agents_frontend_chat_rest_dispatch( $request );
+$response = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_dispatch( $request );
 $response_data = $response instanceof WP_REST_Response && method_exists( $response, 'get_data' ) ? $response->get_data() : ( $response->data ?? null );
 agents_api_smoke_assert_equals( true, $response instanceof WP_REST_Response, 'dispatch returns REST response', $failures, $passes );
 agents_api_smoke_assert_equals( 'hello from adapter', $response_data['reply'] ?? null, 'dispatch returns ability reply', $failures, $passes );
@@ -248,11 +248,11 @@ agents_api_smoke_assert_equals( 'block-chat', $captured['client_context']['clien
 agents_api_smoke_assert_equals( 'selected-material-123', $captured['client_context']['host_context']['opaque_id'] ?? null, 'dispatch preserves caller-owned context metadata', $failures, $passes );
 	agents_api_smoke_assert_equals( array( 'current-item' ), $captured['client_context']['host_context']['hints'] ?? null, 'dispatch preserves nested caller-owned context metadata', $failures, $passes );
 	agents_api_smoke_assert_equals( false, isset( $captured['client_context']['runtime_tool_declarations'] ), 'dispatch strips request-supplied runtime tool declarations', $failures, $passes );
-$rest_access_scope = AgentsAPI\AI\Channels\agents_frontend_chat_rest_scope( $request );
+$rest_access_scope = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_scope( $request );
 agents_api_smoke_assert_equals( 'selected-material-123', $rest_access_scope['client_context']['host_context']['opaque_id'] ?? null, 'access scope receives caller-owned context metadata', $failures, $passes );
 agents_api_smoke_assert_equals( array( 'current-item' ), $rest_access_scope['request_metadata']['client_context']['host_context']['hints'] ?? null, 'access metadata receives nested caller-owned context metadata', $failures, $passes );
 
-$blocked = AgentsAPI\AI\Channels\agents_frontend_chat_rest_permission(
+$blocked = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_permission(
 	agents_api_smoke_rest_request(
 		array(
 			'agent'        => 'other-agent',
@@ -265,18 +265,18 @@ agents_api_smoke_assert_equals( true, $blocked instanceof WP_Error, 'permission 
 agents_api_smoke_assert_equals( 'agents_frontend_chat_forbidden', $blocked->get_error_code(), 'permission returns forbidden code', $failures, $passes );
 
 add_filter( 'agents_frontend_chat_rest_permission', static fn() => true );
-$filtered = AgentsAPI\AI\Channels\agents_frontend_chat_rest_permission(
+$filtered = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_permission(
 	agents_api_smoke_rest_request( array( 'agent' => 'other-agent', 'message' => 'Allowed by host' ) )
 );
 agents_api_smoke_assert_equals( true, $filtered instanceof WP_Error, 'transport filter cannot widen canonical permission', $failures, $passes );
 $GLOBALS['__agents_api_smoke_allow_chat'] = true;
-$filtered = AgentsAPI\AI\Channels\agents_frontend_chat_rest_permission(
+$filtered = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_permission(
 	agents_api_smoke_rest_request( array( 'agent' => 'other-agent', 'message' => 'Allowed by canonical host policy' ) )
 );
 $GLOBALS['__agents_api_smoke_allow_chat'] = false;
 agents_api_smoke_assert_equals( true, $filtered, 'canonical permission filter remains host extension seam', $failures, $passes );
 
-$invalid = AgentsAPI\AI\Channels\agents_frontend_chat_rest_dispatch( agents_api_smoke_rest_request( array( 'agent' => '', 'message' => '' ) ) );
+$invalid = AgentsAPI\AI\Connectors\agents_frontend_chat_rest_dispatch( agents_api_smoke_rest_request( array( 'agent' => '', 'message' => '' ) ) );
 agents_api_smoke_assert_equals( true, $invalid instanceof WP_Error, 'dispatch rejects empty input', $failures, $passes );
 agents_api_smoke_assert_equals( 'agents_frontend_chat_invalid_input', $invalid->get_error_code(), 'dispatch rejects empty input code', $failures, $passes );
 
