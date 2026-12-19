@@ -3,7 +3,7 @@
  * Canonical chat ability registration.
  *
  * Registers `agents/chat` as the stable, runtime-agnostic entry point for any
- * caller (channel, bridge, REST surface, block) that wants to send one user
+ * caller (connector, bridge, REST surface, block) that wants to send one user
  * message to a registered agent and receive an assistant reply. The ability
  * itself is a dispatcher: it validates the canonical input/output shape from
  * https://github.com/Automattic/agents-api/issues/100 and routes execution
@@ -39,7 +39,7 @@
  * @since   0.103.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
@@ -49,7 +49,7 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * The slug under which this ability is registered. Stable. Consumers and
-	 * channels should target this string rather than a runtime-specific slug.
+	 * connectors should target this string rather than a runtime-specific slug.
  *
  * @since 0.103.0
  */
@@ -66,7 +66,7 @@ add_action(
 			'agents-api',
 			array(
 				'label'       => 'Agents API',
-				'description' => 'Cross-cutting abilities provided by the Agents API substrate (channel dispatch, canonical chat contract, and workflow dispatch).',
+				'description' => 'Cross-cutting abilities provided by the Agents API substrate (connector dispatch, canonical chat contract, and workflow dispatch).',
 			)
 		);
 	}
@@ -568,7 +568,7 @@ function agents_chat_input_schema(): array {
 			'session_owner'         => agents_chat_session_owner_schema(),
 			'attachments'           => array(
 				'type'        => 'array',
-				'description' => 'Channel-side attachments (images, voice notes, files, link previews). Shape is runtime-defined; runtimes ignore unknown attachment types.',
+				'description' => 'Connector-side attachments (images, voice notes, files, link previews). Shape is runtime-defined; runtimes ignore unknown attachment types.',
 				'default'     => array(),
 				'items'       => array( 'type' => 'object' ),
 			),
@@ -608,7 +608,7 @@ function agents_chat_input_schema(): array {
 				'properties'  => array(
 					'source'                   => array(
 						'type'        => 'string',
-						'enum'        => array( 'channel', 'bridge', 'rest', 'block', 'peer-agent', 'jsonrpc' ),
+						'enum'        => array( 'connector', 'bridge', 'rest', 'block', 'peer-agent', 'jsonrpc' ),
 						'description' => 'How the request reached this dispatcher.',
 					),
 					'client_name'              => array(
@@ -617,7 +617,7 @@ function agents_chat_input_schema(): array {
 					),
 					'connector_id'             => array(
 						'type'        => 'string',
-						'description' => 'Stable connector or channel instance id used for settings, attribution, and external conversation session mapping.',
+						'description' => 'Stable connector instance id used for settings, attribution, and external conversation session mapping.',
 					),
 					'external_provider'        => array(
 						'type'        => array( 'string', 'null' ),
@@ -715,7 +715,7 @@ function agents_chat_principal_schema(): array {
 			'owner_key'          => array( 'type' => array( 'string', 'null' ) ),
 			'actor_type'         => array(
 				'type'        => array( 'string', 'null' ),
-				'description' => 'Optional opaque current-turn actor type supplied by a trusted channel integration. It is distinct from conversation ownership and audience.',
+				'description' => 'Optional opaque current-turn actor type supplied by a trusted connector integration. It is distinct from conversation ownership and audience.',
 			),
 			'actor_key'          => array(
 				'type'        => array( 'string', 'null' ),
@@ -732,7 +732,7 @@ function agents_chat_principal_schema(): array {
  * Session owners isolate persisted transcripts. They are intentionally separate
  * from access principals: `audience:public` can authorize a request, but a
  * stored transcript needs an owner such as `user:<id>`, `browser:<opaque id>`,
- * or a channel-specific conversation key.
+ * or a connector-specific conversation key.
  *
  * @since 0.103.0
  *
@@ -742,7 +742,7 @@ function agents_chat_principal_schema(): array {
 function agents_chat_session_owner_schema(): array {
 	return array(
 		'type'        => array( 'object', 'null' ),
-		'description' => 'Opaque, isolating owner for persisted conversation sessions. Use for anonymous browser or external-channel chats when no logged-in user owns the transcript. Do not use a shared public audience as a session owner.',
+		'description' => 'Opaque, isolating owner for persisted conversation sessions. Use for anonymous browser chats or chats through an external connector when no logged-in user owns the transcript. Do not use a shared public audience as a session owner.',
 		'properties'  => array(
 			'type'  => array(
 				'type'        => 'string',

@@ -427,7 +427,7 @@ final class WP_Agent_Execution_Principal {
 	/**
 	 * Return the entity responsible for the current turn.
 	 *
-	 * Trusted channel integrations supply external actor references explicitly.
+	 * Trusted connector integrations supply external actor references explicitly.
 	 * The reference is audit/context data only: it does not grant WordPress
 	 * capabilities, own a conversation, join an audience, or control a run.
 	 * Existing WordPress-user principals derive a user actor when no explicit

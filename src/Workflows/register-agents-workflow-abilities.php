@@ -40,7 +40,7 @@ add_action(
 			'agents-api',
 			array(
 				'label'       => 'Agents API',
-				'description' => 'Cross-cutting abilities provided by the Agents API substrate (channel dispatch, canonical chat contract, and workflow dispatch).',
+				'description' => 'Cross-cutting abilities provided by the Agents API substrate (connector dispatch, canonical chat contract, and workflow dispatch).',
 			)
 		);
 	}

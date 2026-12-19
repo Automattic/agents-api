@@ -127,7 +127,7 @@
       "php tests/run-control-atomic-mutations-smoke.php",
       "php tests/run-control-option-store-failures-smoke.php",
       "php tests/canonical-run-lifecycle-smoke.php",
-      "php tests/channels-smoke.php",
+      "php tests/connectors-smoke.php",
       "php tests/chat-run-control-smoke.php",
       "php tests/chat-run-control-multisite-smoke.php",
       "php tests/chat-run-write-smoke.php",

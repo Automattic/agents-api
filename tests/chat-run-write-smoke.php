@@ -190,11 +190,11 @@ $GLOBALS['__agents_api_smoke_caps']    = array( 'read' => true );
 $GLOBALS['__agents_api_smoke_user_id'] = 123;
 
 // --- Registration -----------------------------------------------------------
-agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Channels\AGENTS_APPEND_CHAT_RUN_MESSAGES_ABILITY ), 'append-messages ability registers', $failures, $passes );
-agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Channels\AGENTS_UPDATE_CHAT_RUN_MESSAGE_ABILITY ), 'update-message ability registers', $failures, $passes );
-agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Channels\AGENTS_APPEND_CHAT_RUN_EVENTS_ABILITY ), 'append-events ability registers', $failures, $passes );
-agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Channels\AGENTS_SET_CHAT_RUN_STATUS_ABILITY ), 'set-status ability registers', $failures, $passes );
-agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Channels\AGENTS_CLAIM_CHAT_RUN_INPUT_ABILITY ), 'claim-input ability registers', $failures, $passes );
+agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Connectors\AGENTS_APPEND_CHAT_RUN_MESSAGES_ABILITY ), 'append-messages ability registers', $failures, $passes );
+agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Connectors\AGENTS_UPDATE_CHAT_RUN_MESSAGE_ABILITY ), 'update-message ability registers', $failures, $passes );
+agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Connectors\AGENTS_APPEND_CHAT_RUN_EVENTS_ABILITY ), 'append-events ability registers', $failures, $passes );
+agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Connectors\AGENTS_SET_CHAT_RUN_STATUS_ABILITY ), 'set-status ability registers', $failures, $passes );
+agents_api_smoke_assert_equals( true, wp_has_ability( AgentsAPI\AI\Connectors\AGENTS_CLAIM_CHAT_RUN_INPUT_ABILITY ), 'claim-input ability registers', $failures, $passes );
 agents_api_smoke_assert_equals( true, in_array( 'pending', AgentsAPI\AI\WP_Agent_Run_Outcome::statuses(), true ), 'run outcome vocabulary includes accepted-pending', $failures, $passes );
 
 // --- agents/chat returns immediately with an accepted-pending run -----------
@@ -220,7 +220,7 @@ add_filter(
 	2
 );
 
-$pending = AgentsAPI\AI\Channels\agents_chat_dispatch(
+$pending = AgentsAPI\AI\Connectors\agents_chat_dispatch(
 	array(
 		'agent'      => 'demo-agent',
 		'message'    => 'Start work',
@@ -234,11 +234,11 @@ agents_api_smoke_assert_equals( true, '' !== $captured_claim_token, 'handler rec
 $run_id = (string) ( $pending['run_id'] ?? '' );
 
 $GLOBALS['__agents_api_smoke_caps']['manage_options'] = true;
-$observed = AgentsAPI\AI\Channels\agents_get_chat_run( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
+$observed = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
 agents_api_smoke_assert_equals( 'running', $observed['status'] ?? null, 'accepted-pending run stays open (not terminalized by dispatch)', $failures, $passes );
 
 // --- Claim-bound authorization ----------------------------------------------
-$permission = 'AgentsAPI\AI\Channels\agents_chat_run_write_claim_permission';
+$permission = 'AgentsAPI\AI\Connectors\agents_chat_run_write_claim_permission';
 
 agents_api_smoke_assert_equals( true, call_user_func( $permission, array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token ) ), 'valid run claim grants write permission', $failures, $passes );
 agents_api_smoke_assert_equals( false, call_user_func( $permission, array( 'run_id' => $run_id, 'claim_token' => 'claim_wrong' ) ), 'wrong claim token is rejected even for managers', $failures, $passes );
@@ -266,7 +266,7 @@ agents_api_smoke_assert_equals(
 $conversation_store->seed( 'session-foreign' );
 AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run( 'run-foreign', 'session-foreign', array( '_claim_token' => 'claim_foreign' ), null, array( 'type' => 'user', 'key' => '123' ) );
 agents_api_smoke_assert_equals( false, call_user_func( $permission, array( 'run_id' => $run_id, 'claim_token' => 'claim_foreign' ) ), 'another run\'s claim token cannot write a foreign run', $failures, $passes );
-$foreign_write = AgentsAPI\AI\Channels\agents_append_chat_run_messages(
+$foreign_write = AgentsAPI\AI\Connectors\agents_append_chat_run_messages(
 	array(
 		'run_id'      => $run_id,
 		'claim_token' => 'claim_foreign',
@@ -275,11 +275,11 @@ $foreign_write = AgentsAPI\AI\Channels\agents_append_chat_run_messages(
 );
 agents_api_smoke_assert_equals( true, $foreign_write instanceof WP_Error, 'execute path re-verifies the claim', $failures, $passes );
 agents_api_smoke_assert_equals( 'agents_chat_run_claim_forbidden', $foreign_write instanceof WP_Error ? $foreign_write->get_error_code() : null, 'foreign run write fails closed with claim_forbidden', $failures, $passes );
-$missing_write = AgentsAPI\AI\Channels\agents_set_chat_run_status( array( 'run_id' => 'run-missing', 'claim_token' => $captured_claim_token, 'status' => 'completed' ) );
+$missing_write = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => 'run-missing', 'claim_token' => $captured_claim_token, 'status' => 'completed' ) );
 agents_api_smoke_assert_equals( 'agents_chat_run_not_found', $missing_write instanceof WP_Error ? $missing_write->get_error_code() : null, 'unknown run_id reports not found', $failures, $passes );
 
 // --- Message append ----------------------------------------------------------
-$appended = AgentsAPI\AI\Channels\agents_append_chat_run_messages(
+$appended = AgentsAPI\AI\Connectors\agents_append_chat_run_messages(
 	array(
 		'run_id'      => $run_id,
 		'claim_token' => $captured_claim_token,
@@ -304,11 +304,11 @@ agents_api_smoke_assert_equals( 2, count( $conversation_store->sessions['session
 agents_api_smoke_assert_equals( 'Working on it…', $conversation_store->sessions['session-ext']['messages'][0]['content'] ?? null, 'transcript stores appended content', $failures, $passes );
 agents_api_smoke_assert_equals( 'test-provider', $conversation_store->sessions['session-ext']['provider'] ?? null, 'append preserves session provider continuity', $failures, $passes );
 
-$bad_append = AgentsAPI\AI\Channels\agents_append_chat_run_messages( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'messages' => array() ) );
+$bad_append = AgentsAPI\AI\Connectors\agents_append_chat_run_messages( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'messages' => array() ) );
 agents_api_smoke_assert_equals( 'agents_chat_run_invalid_message', $bad_append instanceof WP_Error ? $bad_append->get_error_code() : null, 'empty message list is rejected', $failures, $passes );
 
 // --- Message update (streamed text edited in place) ---------------------------
-$updated = AgentsAPI\AI\Channels\agents_update_chat_run_message(
+$updated = AgentsAPI\AI\Connectors\agents_update_chat_run_message(
 	array(
 		'run_id'      => $run_id,
 		'claim_token' => $captured_claim_token,
@@ -321,7 +321,7 @@ agents_api_smoke_assert_equals( 'Done. Here is the summary.', $conversation_stor
 agents_api_smoke_assert_equals( 'Ran a tool.', $conversation_store->sessions['session-ext']['messages'][1]['content'] ?? null, 'update leaves other messages untouched', $failures, $passes );
 agents_api_smoke_assert_equals( 2, count( $conversation_store->sessions['session-ext']['messages'] ), 'update does not append', $failures, $passes );
 
-$missing_update = AgentsAPI\AI\Channels\agents_update_chat_run_message(
+$missing_update = AgentsAPI\AI\Connectors\agents_update_chat_run_message(
 	array(
 		'run_id'      => $run_id,
 		'claim_token' => $captured_claim_token,
@@ -332,7 +332,7 @@ $missing_update = AgentsAPI\AI\Channels\agents_update_chat_run_message(
 agents_api_smoke_assert_equals( 'agents_chat_run_message_not_found', $missing_update instanceof WP_Error ? $missing_update->get_error_code() : null, 'unknown message_id reports not found', $failures, $passes );
 
 // --- Event append -------------------------------------------------------------
-$event_result = AgentsAPI\AI\Channels\agents_append_chat_run_events(
+$event_result = AgentsAPI\AI\Connectors\agents_append_chat_run_events(
 	array(
 		'run_id'      => $run_id,
 		'claim_token' => $captured_claim_token,
@@ -343,17 +343,17 @@ $event_result = AgentsAPI\AI\Channels\agents_append_chat_run_events(
 	)
 );
 agents_api_smoke_assert_equals( 2, $event_result['count'] ?? null, 'event append writes both events', $failures, $passes );
-$event_page  = AgentsAPI\AI\Channels\agents_list_chat_run_events( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
+$event_page  = AgentsAPI\AI\Connectors\agents_list_chat_run_events( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
 $event_types = array_map( static fn( array $event ): string => (string) ( $event['type'] ?? '' ), is_array( $event_page['events'] ?? null ) ? $event_page['events'] : array() );
 agents_api_smoke_assert_equals( true, in_array( 'tool_call', $event_types, true ), 'appended events are observable via list-chat-run-events', $failures, $passes );
 agents_api_smoke_assert_equals( true, in_array( 'progress', $event_types, true ), 'all appended events page through', $failures, $passes );
 agents_api_smoke_assert_equals( true, in_array( 'run_started', $event_types, true ), 'runtime events share the canonical event stream', $failures, $passes );
 
-$bad_event = AgentsAPI\AI\Channels\agents_append_chat_run_events( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'events' => array( array( 'metadata' => array() ) ) ) );
+$bad_event = AgentsAPI\AI\Connectors\agents_append_chat_run_events( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'events' => array( array( 'metadata' => array() ) ) ) );
 agents_api_smoke_assert_equals( 'agents_chat_run_invalid_event', $bad_event instanceof WP_Error ? $bad_event->get_error_code() : null, 'events require a type', $failures, $passes );
 
 // --- input_required round trip -------------------------------------------------
-$question = AgentsAPI\AI\Channels\agents_append_chat_run_messages(
+$question = AgentsAPI\AI\Connectors\agents_append_chat_run_messages(
 	array(
 		'run_id'      => $run_id,
 		'claim_token' => $captured_claim_token,
@@ -369,7 +369,7 @@ $question = AgentsAPI\AI\Channels\agents_append_chat_run_messages(
 agents_api_smoke_assert_equals( 'input_required', $question['messages'][0]['type'] ?? null, 'runtime can emit canonical input_required', $failures, $passes );
 agents_api_smoke_assert_equals( 'input_required', $conversation_store->sessions['session-ext']['messages'][2]['type'] ?? null, 'input_required lands in the transcript', $failures, $passes );
 
-$queued = AgentsAPI\AI\Channels\agents_queue_chat_message(
+$queued = AgentsAPI\AI\Connectors\agents_queue_chat_message(
 	array(
 		'agent'      => 'demo-agent',
 		'session_id' => 'session-ext',
@@ -379,29 +379,29 @@ $queued = AgentsAPI\AI\Channels\agents_queue_chat_message(
 );
 agents_api_smoke_assert_equals( 'queued', $queued['status'] ?? null, 'user answer queues against the pending run', $failures, $passes );
 
-$foreign_claim_input = AgentsAPI\AI\Channels\agents_claim_chat_run_input( array( 'run_id' => $run_id, 'claim_token' => 'claim_foreign' ) );
+$foreign_claim_input = AgentsAPI\AI\Connectors\agents_claim_chat_run_input( array( 'run_id' => $run_id, 'claim_token' => 'claim_foreign' ) );
 agents_api_smoke_assert_equals( 'agents_chat_run_claim_forbidden', $foreign_claim_input instanceof WP_Error ? $foreign_claim_input->get_error_code() : null, 'foreign claim cannot drain queued input', $failures, $passes );
 
-$claimed_input = AgentsAPI\AI\Channels\agents_claim_chat_run_input( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token ) );
+$claimed_input = AgentsAPI\AI\Connectors\agents_claim_chat_run_input( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token ) );
 agents_api_smoke_assert_equals( 1, $claimed_input['count'] ?? null, 'runtime claims the queued answer', $failures, $passes );
 agents_api_smoke_assert_equals( 'Use the trunk branch.', $claimed_input['messages'][0]['message'] ?? null, 'claimed answer carries the user text', $failures, $passes );
 agents_api_smoke_assert_equals( false, isset( $claimed_input['messages'][0]['_owner'] ), 'claimed answer redacts internal owner state', $failures, $passes );
-$drained = AgentsAPI\AI\Channels\agents_claim_chat_run_input( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token ) );
+$drained = AgentsAPI\AI\Connectors\agents_claim_chat_run_input( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token ) );
 agents_api_smoke_assert_equals( 0, $drained['count'] ?? null, 'claimed input is drained exactly once', $failures, $passes );
 
 // --- Status transitions ---------------------------------------------------------
-$invalid_status = AgentsAPI\AI\Channels\agents_set_chat_run_status( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'status' => 'bogus' ) );
+$invalid_status = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'status' => 'bogus' ) );
 agents_api_smoke_assert_equals( 'agents_chat_run_invalid_status', $invalid_status instanceof WP_Error ? $invalid_status->get_error_code() : null, 'status vocabulary is bounded', $failures, $passes );
 
-$suspended = AgentsAPI\AI\Channels\agents_set_chat_run_status( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'status' => 'approval_required' ) );
+$suspended = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'status' => 'approval_required' ) );
 agents_api_smoke_assert_equals( 'approval_required', $suspended['status'] ?? null, 'runtime can suspend a run as approval_required', $failures, $passes );
 
-$completed = AgentsAPI\AI\Channels\agents_set_chat_run_status( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'status' => 'completed' ) );
+$completed = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'status' => 'completed' ) );
 agents_api_smoke_assert_equals( 'completed', $completed['status'] ?? null, 'runtime finalizes its run as completed', $failures, $passes );
-$observed_final = AgentsAPI\AI\Channels\agents_get_chat_run( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
+$observed_final = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
 agents_api_smoke_assert_equals( 'completed', $observed_final['status'] ?? null, 'clients observe the terminal status', $failures, $passes );
 
-$after_terminal = AgentsAPI\AI\Channels\agents_append_chat_run_messages(
+$after_terminal = AgentsAPI\AI\Connectors\agents_append_chat_run_messages(
 	array(
 		'run_id'      => $run_id,
 		'claim_token' => $captured_claim_token,
@@ -409,34 +409,34 @@ $after_terminal = AgentsAPI\AI\Channels\agents_append_chat_run_messages(
 	)
 );
 agents_api_smoke_assert_equals( 'agents_chat_run_already_finished', $after_terminal instanceof WP_Error ? $after_terminal->get_error_code() : null, 'terminal runs reject transcript writes', $failures, $passes );
-$terminal_events = AgentsAPI\AI\Channels\agents_append_chat_run_events( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'events' => array( array( 'type' => 'late' ) ) ) );
+$terminal_events = AgentsAPI\AI\Connectors\agents_append_chat_run_events( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'events' => array( array( 'type' => 'late' ) ) ) );
 agents_api_smoke_assert_equals( 'agents_chat_run_already_finished', $terminal_events instanceof WP_Error ? $terminal_events->get_error_code() : null, 'terminal runs reject event writes', $failures, $passes );
-$idempotent_terminal = AgentsAPI\AI\Channels\agents_set_chat_run_status( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'status' => 'failed' ) );
+$idempotent_terminal = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'status' => 'failed' ) );
 agents_api_smoke_assert_equals( 'completed', $idempotent_terminal['status'] ?? null, 'terminal status is sticky (idempotent reads back)', $failures, $passes );
 
 // --- Failure transition ----------------------------------------------------------
 $conversation_store->seed( 'session-fail' );
 AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run( 'run-fail', 'session-fail', array( '_claim_token' => 'claim_fail' ), null, array( 'type' => 'user', 'key' => '123' ) );
-$failed = AgentsAPI\AI\Channels\agents_set_chat_run_status( array( 'run_id' => 'run-fail', 'claim_token' => 'claim_fail', 'status' => 'failed' ) );
+$failed = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => 'run-fail', 'claim_token' => 'claim_fail', 'status' => 'failed' ) );
 agents_api_smoke_assert_equals( 'failed', $failed['status'] ?? null, 'runtime finalizes its run as failed', $failures, $passes );
 
 // --- Cancellation visibility ------------------------------------------------------
 $conversation_store->seed( 'session-cancel' );
 AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run( 'run-cancel', 'session-cancel', array( '_claim_token' => 'claim_cancel' ), null, array( 'type' => 'user', 'key' => '123' ) );
-$cancel_requested = AgentsAPI\AI\Channels\agents_cancel_chat_run( array( 'session_id' => 'session-cancel', 'run_id' => 'run-cancel' ) );
+$cancel_requested = AgentsAPI\AI\Connectors\agents_cancel_chat_run( array( 'session_id' => 'session-cancel', 'run_id' => 'run-cancel' ) );
 agents_api_smoke_assert_equals( 'cancelling', $cancel_requested['status'] ?? null, 'owner-side cancel marks the run cancelling', $failures, $passes );
 
-$heartbeat = AgentsAPI\AI\Channels\agents_set_chat_run_status( array( 'run_id' => 'run-cancel', 'claim_token' => 'claim_cancel', 'status' => 'running' ) );
+$heartbeat = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => 'run-cancel', 'claim_token' => 'claim_cancel', 'status' => 'running' ) );
 agents_api_smoke_assert_equals( 'cancelling', $heartbeat['status'] ?? null, 'runtime heartbeat observes cancellation requested', $failures, $passes );
 agents_api_smoke_assert_equals( true, $heartbeat['cancelled'] ?? null, 'runtime heartbeat sees the cancelled flag', $failures, $passes );
 
-$cancel_won = AgentsAPI\AI\Channels\agents_set_chat_run_status( array( 'run_id' => 'run-cancel', 'claim_token' => 'claim_cancel', 'status' => 'completed' ) );
+$cancel_won = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => 'run-cancel', 'claim_token' => 'claim_cancel', 'status' => 'completed' ) );
 agents_api_smoke_assert_equals( 'cancelled', $cancel_won['status'] ?? null, 'committed cancellation wins over a success claim', $failures, $passes );
 
 $conversation_store->seed( 'session-cancel-honor' );
 AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run( 'run-cancel-honor', 'session-cancel-honor', array( '_claim_token' => 'claim_cancel_honor' ), null, array( 'type' => 'user', 'key' => '123' ) );
-AgentsAPI\AI\Channels\agents_cancel_chat_run( array( 'session_id' => 'session-cancel-honor', 'run_id' => 'run-cancel-honor' ) );
-$honored = AgentsAPI\AI\Channels\agents_set_chat_run_status( array( 'run_id' => 'run-cancel-honor', 'claim_token' => 'claim_cancel_honor', 'status' => 'cancelled' ) );
+AgentsAPI\AI\Connectors\agents_cancel_chat_run( array( 'session_id' => 'session-cancel-honor', 'run_id' => 'run-cancel-honor' ) );
+$honored = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => 'run-cancel-honor', 'claim_token' => 'claim_cancel_honor', 'status' => 'cancelled' ) );
 agents_api_smoke_assert_equals( 'cancelled', $honored['status'] ?? null, 'runtime honors cancellation with an explicit cancelled terminal', $failures, $passes );
 
 agents_api_smoke_finish( 'chat run write', $failures, $passes );

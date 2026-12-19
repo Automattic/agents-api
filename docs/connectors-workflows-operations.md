@@ -1,14 +1,14 @@
-# Channels, Workflows, and Operations
+# Connectors, Workflows, and Operations
 
 This page documents the external-client, workflow, routine, transcript, approval, and operational contracts that let consumers connect Agents API to real transports and background execution while keeping product behavior outside the substrate.
 
-Source evidence: `src/Channels/*`, `src/Workflows/*`, `src/Routines/*`, `src/Transcripts/*`, `src/Approvals/*`, existing docs in `docs/external-clients.md`, `docs/bridge-authorization.md`, `docs/remote-bridge-protocol.md`, `tests/channels-smoke.php`, `tests/remote-bridge-smoke.php`, `tests/webhook-safety-smoke.php`, `tests/workflow-*.php`, `tests/agents-workflow-ability-smoke.php`, `tests/routine-smoke.php`, `tests/approval-*.php`, and `tests/conversation-transcript-lock-smoke.php`.
+Source evidence: `src/Connectors/*`, `src/Workflows/*`, `src/Routines/*`, `src/Transcripts/*`, `src/Approvals/*`, existing docs in `docs/external-clients.md`, `docs/bridge-authorization.md`, `docs/remote-bridge-protocol.md`, `tests/connectors-smoke.php`, `tests/remote-bridge-smoke.php`, `tests/webhook-safety-smoke.php`, `tests/workflow-*.php`, `tests/agents-workflow-ability-smoke.php`, `tests/routine-smoke.php`, `tests/approval-*.php`, and `tests/conversation-transcript-lock-smoke.php`.
 
-## External clients and direct channels
+## External clients and direct connectors
 
-`AgentsAPI\AI\Channels\WP_Agent_Channel` is the abstract base class for WordPress-hosted messaging channel plugins. It maps external surfaces such as Slack, Telegram, Discord, WhatsApp, email, or local relays onto the canonical chat ability contract.
+`AgentsAPI\AI\Connectors\WP_Agent_Connector` is the abstract base class for WordPress-hosted messaging connector plugins. It maps external surfaces such as Slack, Telegram, Discord, WhatsApp, email, or local relays onto the canonical chat ability contract.
 
-The job-side channel pipeline is:
+The job-side connector pipeline is:
 
 ```text
 validate inbound payload
@@ -26,7 +26,7 @@ Subclasses provide transport identity and I/O:
 
 | Method | Responsibility |
 | --- | --- |
-| `get_external_id_provider()` | Stable provider/channel id such as `slack` or `telegram_bot`. |
+| `get_external_id_provider()` | Stable provider/connector id such as `slack` or `telegram_bot`. |
 | `get_external_id()` | External conversation/thread id, or `null` when isolation is unavailable. |
 | `get_client_name()` | Human-readable lowercase client name for context. |
 | `extract_message( array $data )` | Convert transport payload into user text. |
@@ -36,13 +36,13 @@ Subclasses provide transport identity and I/O:
 
 Optional overrides include `validate()`, `on_processing_start()`, `on_processing_end()`, `on_complete()`, `extract_attachments()`, `extract_external_message_id()`, `get_room_kind()`, `get_connector_id()`, `client_context_source()`, and `send_notification()`.
 
-`handle()` runs the agent under the channel's explicit identity instead of the ambient WordPress user: it switches to no user (or to the acting user of the principal returned by the overridable `get_execution_principal()`, which is also passed to the chat ability as `principal`) and restores the previous user afterwards. This applies to both the scheduled job and the inline path used when `get_job_action()` is empty. Hosts authorize channel turns through the `agents_chat_permission` filters or a channel principal.
+`handle()` runs the agent under the connector's explicit identity instead of the ambient WordPress user: it switches to no user (or to the acting user of the principal returned by the overridable `get_execution_principal()`, which is also passed to the chat ability as `principal`) and restores the previous user afterwards. This applies to both the scheduled job and the inline path used when `get_job_action()` is empty. Hosts authorize connector turns through the `agents_chat_permission` filters or a connector principal.
 
-`WP_Agent_Channel::SILENT_SKIP_CODE` lets validation drop well-formed but intentionally ignored events, such as self messages or allow-list misses, without sending a user-facing error.
+`WP_Agent_Connector::SILENT_SKIP_CODE` lets validation drop well-formed but intentionally ignored events, such as self messages or allow-list misses, without sending a user-facing error.
 
 ## Canonical chat payload
 
-`build_chat_payload()` dispatches to the ability selected by the `wp_agent_channel_chat_ability` filter, defaulting to `AGENTS_CHAT_ABILITY` / `agents/chat`.
+`build_chat_payload()` dispatches to the ability selected by the `wp_agent_connector_chat_ability` filter, defaulting to `AGENTS_CHAT_ABILITY` / `agents/chat`.
 
 Representative input:
 
@@ -53,7 +53,7 @@ array(
 	'session_id'     => 'previous-session-id-or-null',
 	'attachments'    => array(),
 	'client_context' => array(
-		'source'                       => 'channel',
+		'source'                       => 'connector',
 		'connector_id'                 => 'slack',
 		'client_name'                  => 'slack',
 		'external_provider'            => 'slack',
@@ -64,7 +64,7 @@ array(
 )
 ```
 
-The channel can consume either a single `reply` or assistant `messages` from the ability result. It stores a returned `session_id` before sending replies so delivery failures do not lose session continuity. `agents/chat` also exposes a canonical `run_id`; runtimes receive a generated `run_id` in the input when callers omit one, and responses include that same ID unless the runtime returns its own.
+The connector can consume either a single `reply` or assistant `messages` from the ability result. It stores a returned `session_id` before sending replies so delivery failures do not lose session continuity. `agents/chat` also exposes a canonical `run_id`; runtimes receive a generated `run_id` in the input when callers omit one, and responses include that same ID unless the runtime returns its own.
 
 Agents API registers a default `agents/chat` runtime as a fallback at `wp_agent_chat_handler` priority 1000. The fallback resolves provider and model from the chat input first, then from the registered agent's default config, and returns a validation error when either value is missing. Consumer runtimes normally register their own handler at the default priority 10, so they win before the fallback runs.
 
@@ -206,13 +206,17 @@ Authorization is bound to the run claim: the presented `claim_token` must match 
 
 To return immediately with an accepted-pending run, an external handler returns the canonical output with `status => 'pending'` and `completed => false`. The dispatcher then leaves the stored run open (`running`) instead of terminalizing it, and the runtime finalizes status later through `agents/set-chat-run-status`. A committed cancellation request still wins over a late success claim, exactly like the in-process finish path.
 
+## Outbound message dispatch
+
+`agents/dispatch-message` requires `connector`, `recipient`, and `message`. The `connector` is an opaque, product-defined outbound identifier and is also required in the result. The host supplies the sender through `wp_agent_dispatch_message_handler`.
+
 ## Session, webhook, and idempotency helpers
 
-Shared channel primitives include:
+Shared connector primitives include:
 
 - `WP_Agent_External_Message`: normalized external message value object for text, connector, provider, conversation id, message id, sender, room kind, attachments, and raw payload.
-- `WP_Agent_Channel_Session_Map`: maps `(connector_id, external_conversation_id, agent)` to a session id.
-- `WP_Agent_Channel_Session_Store` and `WP_Agent_Option_Channel_Session_Store`: replaceable/default session storage.
+- `WP_Agent_Connector_Session_Map`: maps `(connector_id, external_conversation_id, agent)` to a session id.
+- `WP_Agent_Connector_Session_Store` and `WP_Agent_Option_Connector_Session_Store`: replaceable/default session storage.
 - `WP_Agent_Webhook_Signature`: HMAC SHA-256 signature verification helper.
 - `WP_Agent_Message_Idempotency`, `WP_Agent_Message_Idempotency_Store`, and `WP_Agent_Transient_Message_Idempotency_Store`: TTL-backed duplicate suppression.
 
@@ -495,7 +499,7 @@ Transcript contracts live in `src/Transcripts/` and runtime persister contracts 
 
 ### Canonical conversation sessions
 
-Agents API owns the canonical conversation-session ability surface for agent chat channels:
+Agents API owns the canonical conversation-session ability surface for agent chat connectors:
 
 | Ability | Purpose |
 | --- | --- |
@@ -512,13 +516,13 @@ Canonical session rows should expose stable generic fields when available: `sess
 
 These abilities resolve the caller from server-side state only: the `agents_api_execution_principal` resolver chain and the current WordPress user. A `principal` key in ability input is ignored unless it is an in-process `WP_Agent_Execution_Principal` instance passed by PHP to the execute callbacks; serialized (array) principals never establish identity. Run-control abilities (`WP_Agent_Chat_Run_Control::context_from_input()`) follow the same rule, and tool calls never forward a model-supplied `principal` argument.
 
-Principal-aware stores should implement `WP_Agent_Principal_Conversation_Store` for non-user owners such as browser sessions, external channels, tokens, or system principals. Stores that hash or hide owner keys should also implement `WP_Agent_Principal_Conversation_Session_Reader` so `get`, `update-title`, and `delete` can verify ownership without exposing raw owner keys in generic rows.
+Principal-aware stores should implement `WP_Agent_Principal_Conversation_Store` for non-user owners such as browser sessions, external conversation identities, tokens, or system principals. Stores that hash or hide owner keys should also implement `WP_Agent_Principal_Conversation_Session_Reader` so `get`, `update-title`, and `delete` can verify ownership without exposing raw owner keys in generic rows.
 
 Search is optional: user-owned stores can implement `WP_Agent_Searchable_Conversation_Store`; stores and wrappers that preserve opaque owner keys can implement `WP_Agent_Principal_Searchable_Conversation_Store`. The built-in table store supports both. It searches migrated message rows using MySQL/MariaDB natural-language FULLTEXT when available and literal substring matching otherwise. Title matches return hits for messages in the matching session, with the title as the snippet if the message content did not match. A session without message rows cannot produce hits.
 
 Pass `query` and, optionally, `agent`, `context`, inclusive message timestamps `since`/`until` (GMT, `Y-m-d H:i:s`), `limit` (default 20, max 100) and `offset`. Each hit includes a `session_id` and a one-based `sequence`; subtract one from `sequence` to read starting at the matching message. From WP-CLI, `wp agents sessions search 'release planning' --user=alice` prints JSON hits for the selected user on the current site.
 
-Product-specific state belongs in `metadata` under namespaced keys. For example, a consumer plugin can keep read/progress/reporting fields under `metadata['example_vendor']` while exposing the canonical Agents API fields to channel clients. Consumer-specific abilities, REST routes, and CLI commands can then become compatibility/product aliases over its adapter instead of a parallel generic contract.
+Product-specific state belongs in `metadata` under namespaced keys. For example, a consumer plugin can keep read/progress/reporting fields under `metadata['example_vendor']` while exposing the canonical Agents API fields to connector clients. Consumer-specific abilities, REST routes, and CLI commands can then become compatibility/product aliases over its adapter instead of a parallel generic contract.
 
 Writers can register exact top-level string keys with `agents_conversation_session_private_metadata_keys` (empty by default) to omit them from session metadata in ability responses. Writers can still read those keys directly from the store.
 
@@ -574,8 +578,8 @@ The ability removes top-level actor fields and the reserved keys `actor`, `resol
 
 ## Operational failure behavior
 
-- Channel validation can silent-skip or return user-facing errors.
-- Missing Abilities API or missing ability registrations return `WP_Error` from channel and workflow handlers.
+- Connector validation can silent-skip or return user-facing errors.
+- Missing Abilities API or missing ability registrations return `WP_Error` from connector and workflow handlers.
 - Bridge pending items are not deleted by best-effort delivery; `ack()` is the removal boundary.
 - Workflow recorder-start failure prevents step execution; per-step failures short-circuit unless `continue_on_error` is enabled.
 - Absent Action Scheduler means scheduled bridges no-op rather than hard-failing the substrate.

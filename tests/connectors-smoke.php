@@ -1,8 +1,8 @@
 <?php
 /**
- * Pure-PHP smoke test for WP_Agent_Channel.
+ * Pure-PHP smoke test for WP_Agent_Connector.
  *
- * Run with: php tests/channels-smoke.php
+ * Run with: php tests/connectors-smoke.php
  *
  * Covers the full pipeline (validate → extract → run_agent → deliver →
  * lifecycle hooks → session persistence) using a fake chat ability and
@@ -16,7 +16,7 @@ defined( 'ABSPATH' ) || define( 'ABSPATH', __DIR__ . '/' );
 $failures = array();
 $passes   = 0;
 
-echo "agents-api-channels-smoke\n";
+echo "agents-api-connectors-smoke\n";
 
 // ─── Minimal WP stubs (this test does not load the full bootstrap) ──
 
@@ -37,36 +37,36 @@ if ( ! function_exists( 'is_wp_error' ) ) {
 	}
 }
 
-$GLOBALS['__channel_smoke_options']              = array();
-$GLOBALS['__channel_smoke_scheduled']            = array();
-$GLOBALS['__channel_smoke_abilities']            = array();
-$GLOBALS['__channel_smoke_filters']              = array();
-$GLOBALS['__channel_smoke_current_ability_slug'] = 'smoke/channel-chat';
+$GLOBALS['__connector_smoke_options']              = array();
+$GLOBALS['__connector_smoke_scheduled']            = array();
+$GLOBALS['__connector_smoke_abilities']            = array();
+$GLOBALS['__connector_smoke_filters']              = array();
+$GLOBALS['__connector_smoke_current_ability_slug'] = 'smoke/connector-chat';
 
 if ( ! function_exists( 'get_option' ) ) {
 	function get_option( string $key, $default = '' ) {
-		return $GLOBALS['__channel_smoke_options'][ $key ] ?? $default;
+		return $GLOBALS['__connector_smoke_options'][ $key ] ?? $default;
 	}
 }
 
 if ( ! function_exists( 'update_option' ) ) {
 	function update_option( string $key, $value, $autoload = null ): bool {
 		unset( $autoload );
-		$GLOBALS['__channel_smoke_options'][ $key ] = $value;
+		$GLOBALS['__connector_smoke_options'][ $key ] = $value;
 		return true;
 	}
 }
 
 if ( ! function_exists( 'delete_option' ) ) {
 	function delete_option( string $key ): bool {
-		unset( $GLOBALS['__channel_smoke_options'][ $key ] );
+		unset( $GLOBALS['__connector_smoke_options'][ $key ] );
 		return true;
 	}
 }
 
 if ( ! function_exists( 'wp_schedule_single_event' ) ) {
 	function wp_schedule_single_event( int $timestamp, string $hook, array $args = array() ): bool {
-		$GLOBALS['__channel_smoke_scheduled'][] = array(
+		$GLOBALS['__connector_smoke_scheduled'][] = array(
 			'timestamp' => $timestamp,
 			'hook'      => $hook,
 			'args'      => $args,
@@ -77,20 +77,20 @@ if ( ! function_exists( 'wp_schedule_single_event' ) ) {
 
 if ( ! function_exists( 'wp_get_ability' ) ) {
 	function wp_get_ability( string $name ) {
-		return $GLOBALS['__channel_smoke_abilities'][ $name ] ?? null;
+		return $GLOBALS['__connector_smoke_abilities'][ $name ] ?? null;
 	}
 }
 
 if ( ! function_exists( 'add_filter' ) ) {
 	function add_filter( string $hook, callable $cb, int $priority = 10, int $accepted_args = 1 ): void {
 		unset( $accepted_args );
-		$GLOBALS['__channel_smoke_filters'][ $hook ][ $priority ][] = $cb;
+		$GLOBALS['__connector_smoke_filters'][ $hook ][ $priority ][] = $cb;
 	}
 }
 
 if ( ! function_exists( 'apply_filters' ) ) {
 	function apply_filters( string $hook, $value, ...$args ) {
-		$callbacks = $GLOBALS['__channel_smoke_filters'][ $hook ] ?? array();
+		$callbacks = $GLOBALS['__connector_smoke_filters'][ $hook ] ?? array();
 		ksort( $callbacks );
 		foreach ( $callbacks as $priority_callbacks ) {
 			foreach ( $priority_callbacks as $cb ) {
@@ -109,14 +109,14 @@ if ( ! function_exists( 'add_action' ) ) {
 
 if ( ! function_exists( 'get_current_user_id' ) ) {
 	function get_current_user_id(): int {
-		return (int) ( $GLOBALS['__channel_smoke_user_id'] ?? 0 );
+		return (int) ( $GLOBALS['__connector_smoke_user_id'] ?? 0 );
 	}
 }
 
 if ( ! function_exists( 'wp_set_current_user' ) ) {
 	function wp_set_current_user( $id, $name = '' ) {
 		unset( $name );
-		$GLOBALS['__channel_smoke_user_id'] = (int) $id;
+		$GLOBALS['__connector_smoke_user_id'] = (int) $id;
 		return null;
 	}
 }
@@ -133,30 +133,30 @@ function smoke_assert( $expected, $actual, string $name, array &$failures, int &
 	echo '    actual:   ' . var_export( $actual, true ) . "\n";
 }
 
-require_once __DIR__ . '/../src/Channels/register-agents-chat-ability.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-external-message.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-channel-session-store.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-option-channel-session-store.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-channel-session-map.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-channel.php';
+require_once __DIR__ . '/../src/Connectors/register-agents-chat-ability.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-external-message.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-connector-session-store.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-option-connector-session-store.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-connector-session-map.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-connector.php';
 
-// Under the real backend, channel session mappings persist as options. Clear
+// Under the real backend, connector session mappings persist as options. Clear
 // any left over from a previous run so session-isolation assertions start from
 // a clean slate.
 if ( isset( $GLOBALS['wpdb'] ) && is_object( $GLOBALS['wpdb'] ) ) {
-	$channel_smoke_wpdb = $GLOBALS['wpdb'];
-	$channel_smoke_keys = $channel_smoke_wpdb->get_col(
-		"SELECT option_name FROM {$channel_smoke_wpdb->options} WHERE option_name LIKE 'wp_agent_channel_session_%'"
+	$connector_smoke_wpdb = $GLOBALS['wpdb'];
+	$connector_smoke_keys = $connector_smoke_wpdb->get_col(
+		"SELECT option_name FROM {$connector_smoke_wpdb->options} WHERE option_name LIKE 'wp_agent_channel_session_%'"
 	);
-	foreach ( (array) $channel_smoke_keys as $channel_smoke_key ) {
-		delete_option( $channel_smoke_key );
+	foreach ( (array) $connector_smoke_keys as $connector_smoke_key ) {
+		delete_option( $connector_smoke_key );
 	}
 }
 
 add_filter(
-	'wp_agent_channel_chat_ability',
+	'wp_agent_connector_chat_ability',
 	static function (): string {
-		return (string) $GLOBALS['__channel_smoke_current_ability_slug'];
+		return (string) $GLOBALS['__connector_smoke_current_ability_slug'];
 	},
 	1
 );
@@ -164,8 +164,8 @@ add_filter(
 add_filter(
 	'pre_schedule_event',
 	static function ( $pre, $event ) {
-		if ( is_object( $event ) && 'test_channel_handle' === ( $event->hook ?? '' ) ) {
-			$GLOBALS['__channel_smoke_scheduled'][] = array(
+		if ( is_object( $event ) && 'test_connector_handle' === ( $event->hook ?? '' ) ) {
+			$GLOBALS['__connector_smoke_scheduled'][] = array(
 				'timestamp' => (int) ( $event->timestamp ?? 0 ),
 				'hook'      => (string) $event->hook,
 				'args'      => (array) ( $event->args ?? array() ),
@@ -198,7 +198,7 @@ if ( function_exists( 'wp_register_ability_category' ) && function_exists( 'wp_r
 	add_action(
 		'wp_abilities_api_init',
 		static function (): void {
-			foreach ( array( 'smoke/channel-chat', 'my-plugin/custom-chat' ) as $slug ) {
+			foreach ( array( 'smoke/connector-chat', 'my-plugin/custom-chat' ) as $slug ) {
 				if ( function_exists( 'wp_has_ability' ) && wp_has_ability( $slug ) ) {
 					continue;
 				}
@@ -206,13 +206,13 @@ if ( function_exists( 'wp_register_ability_category' ) && function_exists( 'wp_r
 				wp_register_ability(
 					$slug,
 					array(
-						'label'               => 'Channel Smoke Chat',
-						'description'         => 'Delegates channel smoke runs to the current fake ability.',
+						'label'               => 'Connector Smoke Chat',
+						'description'         => 'Delegates connector smoke runs to the current fake ability.',
 						'category'            => 'smoke',
 						'input_schema'        => array( 'type' => 'object' ),
 						'execute_callback'    => static function ( array $input ) use ( $slug ) {
-							$ability = $GLOBALS['__channel_smoke_abilities'][ $slug ] ?? null;
-							return $ability ? $ability->execute( $input ) : new WP_Error( 'missing_smoke_ability', 'Missing channel smoke ability.' );
+							$ability = $GLOBALS['__connector_smoke_abilities'][ $slug ] ?? null;
+							return $ability ? $ability->execute( $input ) : new WP_Error( 'missing_smoke_ability', 'Missing connector smoke ability.' );
 						},
 						'permission_callback' => static function (): bool {
 							return true;
@@ -238,7 +238,7 @@ class Fake_Ability {
 	}
 }
 
-class Test_Channel extends \AgentsAPI\AI\Channels\WP_Agent_Channel {
+class Test_Connector extends \AgentsAPI\AI\Connectors\WP_Agent_Connector {
 
 	public string $external_id;
 	public array $sent      = array();
@@ -250,10 +250,10 @@ class Test_Channel extends \AgentsAPI\AI\Channels\WP_Agent_Channel {
 		$this->external_id = $external_id;
 	}
 
-	public function get_external_id_provider(): string { return 'test-channel'; }
+	public function get_external_id_provider(): string { return 'test-connector'; }
 	public function get_external_id(): ?string { return $this->external_id; }
-	public function get_client_name(): string { return 'test-channel'; }
-	protected function get_job_action(): string { return 'test_channel_handle'; }
+	public function get_client_name(): string { return 'test-connector'; }
+	protected function get_job_action(): string { return 'test_connector_handle'; }
 
 	protected function extract_message( array $data ): string {
 		return (string) ( $data['text'] ?? '' );
@@ -278,9 +278,9 @@ class Test_Channel extends \AgentsAPI\AI\Channels\WP_Agent_Channel {
 $happy_ability = new Fake_Ability(
 	array( 'reply' => 'Hello from the agent', 'session_id' => 'sess-123', 'completed' => true )
 );
-$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat'] = $happy_ability;
+$GLOBALS['__connector_smoke_abilities']['smoke/connector-chat'] = $happy_ability;
 
-$ch = new Test_Channel( 'chat-A' );
+$ch = new Test_Connector( 'chat-A' );
 $ch->handle( array( 'text' => 'hi there' ) );
 
 smoke_assert( array( 'Hello from the agent' ), $ch->sent, 'happy_path_send_response', $failures, $passes );
@@ -293,10 +293,10 @@ $expected_first_call = array(
 		'session_id'     => null,
 		'attachments'    => array(),
 		'client_context' => array(
-			'source'                   => 'channel',
-			'connector_id'             => 'test-channel',
-			'client_name'              => 'test-channel',
-			'external_provider'        => 'test-channel',
+			'source'                   => 'connector',
+			'connector_id'             => 'test-connector',
+			'client_name'              => 'test-connector',
+			'external_provider'        => 'test-connector',
 			'external_conversation_id' => 'chat-A',
 			'external_message_id'      => null,
 			'sender_id'                => null,
@@ -307,12 +307,13 @@ $expected_first_call = array(
 smoke_assert( $expected_first_call, $happy_ability->calls, 'happy_path_canonical_chat_payload', $failures, $passes );
 
 $external_message = $ch->build_external_message( 'hi there', array( 'text' => 'hi there' ) );
-smoke_assert( true, $external_message instanceof \AgentsAPI\AI\Channels\WP_Agent_External_Message, 'external_message_value_object_created', $failures, $passes );
+smoke_assert( true, $external_message instanceof \AgentsAPI\AI\Connectors\WP_Agent_External_Message, 'external_message_value_object_created', $failures, $passes );
+smoke_assert( 'connector', $external_message->client_context()['source'], 'external_message_defaults_to_connector_source', $failures, $passes );
 smoke_assert(
 	array(
 		'text'                     => 'hi there',
-		'connector_id'             => 'test-channel',
-		'external_provider'        => 'test-channel',
+		'connector_id'             => 'test-connector',
+		'external_provider'        => 'test-connector',
 		'external_conversation_id' => 'chat-A',
 		'external_message_id'      => null,
 		'sender_id'                => null,
@@ -327,32 +328,34 @@ smoke_assert(
 	$passes
 );
 
-\AgentsAPI\AI\Channels\WP_Agent_Channel_Session_Map::set( 'test-channel', 'manual-chat', 'sess-manual', 'test-agent' );
+\AgentsAPI\AI\Connectors\WP_Agent_Connector_Session_Map::set( 'test-connector', 'manual-chat', 'sess-manual', 'test-agent' );
+$stored_option_key = 'wp_agent_channel_session_' . md5( 'test-connector:manual-chat:test-agent' );
+smoke_assert( 'sess-manual', get_option( $stored_option_key ), 'session_map_preserves_stored_option_key', $failures, $passes );
 smoke_assert(
 	'sess-manual',
-	\AgentsAPI\AI\Channels\WP_Agent_Channel_Session_Map::get( 'test-channel', 'manual-chat', 'test-agent' ),
+	\AgentsAPI\AI\Connectors\WP_Agent_Connector_Session_Map::get( 'test-connector', 'manual-chat', 'test-agent' ),
 	'session_map_static_get_set',
 	$failures,
 	$passes
 );
 smoke_assert(
 	null,
-	\AgentsAPI\AI\Channels\WP_Agent_Channel_Session_Map::get( 'test-channel', 'manual-chat', 'other-agent' ),
+	\AgentsAPI\AI\Connectors\WP_Agent_Connector_Session_Map::get( 'test-connector', 'manual-chat', 'other-agent' ),
 	'session_map_scopes_by_agent',
 	$failures,
 	$passes
 );
-\AgentsAPI\AI\Channels\WP_Agent_Channel_Session_Map::delete( 'test-channel', 'manual-chat', 'test-agent' );
+\AgentsAPI\AI\Connectors\WP_Agent_Connector_Session_Map::delete( 'test-connector', 'manual-chat', 'test-agent' );
 smoke_assert(
 	null,
-	\AgentsAPI\AI\Channels\WP_Agent_Channel_Session_Map::get( 'test-channel', 'manual-chat', 'test-agent' ),
+	\AgentsAPI\AI\Connectors\WP_Agent_Connector_Session_Map::get( 'test-connector', 'manual-chat', 'test-agent' ),
 	'session_map_static_delete',
 	$failures,
 	$passes
 );
 
 // 1b. Override hooks for attachments / external_message_id / room_kind / source.
-class Rich_Channel extends Test_Channel {
+class Rich_Connector extends Test_Connector {
 	protected function extract_attachments( array $data ): array {
 		return array_map( static fn( $a ) => array( 'url' => $a ), (array) ( $data['attachments'] ?? array() ) );
 	}
@@ -367,12 +370,12 @@ class Rich_Channel extends Test_Channel {
 	}
 }
 $rich_ability = new Fake_Ability( array( 'reply' => 'rich response' ) );
-$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat'] = $rich_ability;
-$rich = new Rich_Channel( 'chat-rich' );
+$GLOBALS['__connector_smoke_abilities']['smoke/connector-chat'] = $rich_ability;
+$rich = new Rich_Connector( 'chat-rich' );
 $rich->handle( array(
 	'text'        => 'check this out',
 	'msg_id'      => 'wamid.123',
-	'room_kind'   => 'group',
+	'room_kind'   => 'channel',
 	'attachments' => array( 'https://example.com/img.jpg' ),
 ) );
 smoke_assert(
@@ -383,19 +386,19 @@ smoke_assert(
 	$passes
 );
 smoke_assert( 'wamid.123', $rich_ability->calls[0]['client_context']['external_message_id'] ?? null, 'rich_payload_external_message_id', $failures, $passes );
-smoke_assert( 'group', $rich_ability->calls[0]['client_context']['room_kind'] ?? null, 'rich_payload_room_kind', $failures, $passes );
+smoke_assert( 'channel', $rich_ability->calls[0]['client_context']['room_kind'] ?? null, 'rich_payload_room_kind', $failures, $passes );
 smoke_assert( 'bridge', $rich_ability->calls[0]['client_context']['source'] ?? null, 'rich_payload_source_overridden', $failures, $passes );
-smoke_assert( 'test-channel', $rich_ability->calls[0]['client_context']['connector_id'] ?? null, 'rich_payload_connector_id', $failures, $passes );
+smoke_assert( 'test-connector', $rich_ability->calls[0]['client_context']['connector_id'] ?? null, 'rich_payload_connector_id', $failures, $passes );
 
-// 1c. Channels with custom session keys keep that override path.
-class Custom_Key_Channel extends Test_Channel {
+// 1c. Connectors with custom session keys keep that override path.
+class Custom_Key_Connector extends Test_Connector {
 	protected function session_storage_key(): string {
 		return 'custom_session_key_' . $this->external_id;
 	}
 }
 $custom_key_ability = new Fake_Ability( array( 'reply' => 'custom key', 'session_id' => 'sess-custom' ) );
-$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat'] = $custom_key_ability;
-$custom_key = new Custom_Key_Channel( 'chat-custom' );
+$GLOBALS['__connector_smoke_abilities']['smoke/connector-chat'] = $custom_key_ability;
+$custom_key = new Custom_Key_Connector( 'chat-custom' );
 $custom_key->handle( array( 'text' => 'use custom key' ) );
 smoke_assert( 'sess-custom', get_option( 'custom_session_key_chat-custom' ), 'custom_session_key_override_is_preserved', $failures, $passes );
 
@@ -403,9 +406,9 @@ smoke_assert( 'sess-custom', get_option( 'custom_session_key_chat-custom' ), 'cu
 $happy_ability2 = new Fake_Ability(
 	array( 'reply' => 'second reply', 'session_id' => 'sess-123', 'completed' => true )
 );
-$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat'] = $happy_ability2;
+$GLOBALS['__connector_smoke_abilities']['smoke/connector-chat'] = $happy_ability2;
 
-$ch2 = new Test_Channel( 'chat-A' );
+$ch2 = new Test_Connector( 'chat-A' );
 $ch2->handle( array( 'text' => 'follow-up' ) );
 
 smoke_assert( 'sess-123', $happy_ability2->calls[0]['session_id'] ?? 'missing', 'second_turn_passes_stored_session_id', $failures, $passes );
@@ -415,9 +418,9 @@ smoke_assert( 'follow-up', $happy_ability2->calls[0]['message'] ?? 'missing', 's
 $other_ability = new Fake_Ability(
 	array( 'reply' => 'reply for B', 'session_id' => 'sess-B-456', 'completed' => true )
 );
-$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat'] = $other_ability;
+$GLOBALS['__connector_smoke_abilities']['smoke/connector-chat'] = $other_ability;
 
-$ch3 = new Test_Channel( 'chat-B' );
+$ch3 = new Test_Connector( 'chat-B' );
 $ch3->handle( array( 'text' => 'hi' ) );
 
 smoke_assert(
@@ -430,9 +433,9 @@ smoke_assert(
 
 // 4. Empty message short-circuits with WP_Error, no agent call.
 $null_ability = new Fake_Ability( array( 'reply' => 'should not be called' ) );
-$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat'] = $null_ability;
+$GLOBALS['__connector_smoke_abilities']['smoke/connector-chat'] = $null_ability;
 
-$ch4    = new Test_Channel( 'chat-empty' );
+$ch4    = new Test_Connector( 'chat-empty' );
 $result = $ch4->handle( array( 'text' => '   ' ) );
 
 smoke_assert( true, $result instanceof WP_Error, 'empty_message_returns_wp_error', $failures, $passes );
@@ -441,22 +444,22 @@ smoke_assert( array(), $null_ability->calls, 'empty_message_skips_agent', $failu
 
 // 5. Ability returns WP_Error → send_error fires.
 $error_ability = new Fake_Ability( new WP_Error( 'agent_blew_up', 'something exploded' ) );
-$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat'] = $error_ability;
+$GLOBALS['__connector_smoke_abilities']['smoke/connector-chat'] = $error_ability;
 
-$ch5 = new Test_Channel( 'chat-err' );
+$ch5 = new Test_Connector( 'chat-err' );
 $ch5->handle( array( 'text' => 'try this' ) );
 
 smoke_assert( array( 'something exploded' ), $ch5->errors, 'agent_error_routed_to_send_error', $failures, $passes );
 smoke_assert( array(), $ch5->sent, 'agent_error_no_response', $failures, $passes );
 
 // 6. Filter overrides the chat ability slug.
-$GLOBALS['__channel_smoke_abilities']['my-plugin/custom-chat'] = new Fake_Ability(
+$GLOBALS['__connector_smoke_abilities']['my-plugin/custom-chat'] = new Fake_Ability(
 	array( 'reply' => 'from custom ability' )
 );
 $override_filter = static fn( $slug ) => 'my-plugin/custom-chat';
-add_filter( 'wp_agent_channel_chat_ability', $override_filter );
+add_filter( 'wp_agent_connector_chat_ability', $override_filter );
 
-$ch6 = new Test_Channel( 'chat-custom' );
+$ch6 = new Test_Connector( 'chat-custom' );
 $ch6->handle( array( 'text' => 'route me elsewhere' ) );
 
 smoke_assert(
@@ -468,18 +471,18 @@ smoke_assert(
 );
 
 // 7. validate() returning 'silent_skip' WP_Error drops the message — no send_error, no agent call.
-class Silent_Skip_Channel extends Test_Channel {
+class Silent_Skip_Connector extends Test_Connector {
 	protected function validate( array $data ): ?WP_Error {
 		if ( ! empty( $data['from_me'] ) ) {
-			return new WP_Error( \AgentsAPI\AI\Channels\WP_Agent_Channel::SILENT_SKIP_CODE, 'self_message' );
+			return new WP_Error( \AgentsAPI\AI\Connectors\WP_Agent_Connector::SILENT_SKIP_CODE, 'self_message' );
 		}
 		return null;
 	}
 }
 $silent_ability = new Fake_Ability( array( 'reply' => 'should not be called' ) );
-$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat'] = $silent_ability;
+$GLOBALS['__connector_smoke_abilities']['smoke/connector-chat'] = $silent_ability;
 
-$ch_silent = new Silent_Skip_Channel( 'chat-silent' );
+$ch_silent = new Silent_Skip_Connector( 'chat-silent' );
 $result    = $ch_silent->handle( array( 'text' => 'echo of own reply', 'from_me' => true ) );
 
 smoke_assert( true, $result instanceof WP_Error, 'silent_skip_returns_wp_error', $failures, $passes );
@@ -488,15 +491,15 @@ smoke_assert( array(), $ch_silent->sent, 'silent_skip_no_send_response', $failur
 smoke_assert( array(), $silent_ability->calls, 'silent_skip_no_agent_call', $failures, $passes );
 
 // 8. receive() schedules an async event by default.
-$GLOBALS['__channel_smoke_scheduled'] = array();
-$ch7 = new Test_Channel( 'chat-async' );
+$GLOBALS['__connector_smoke_scheduled'] = array();
+$ch7 = new Test_Connector( 'chat-async' );
 $ch7->receive( array( 'text' => 'queue me' ) );
 
-smoke_assert( 1, count( $GLOBALS['__channel_smoke_scheduled'] ), 'receive_schedules_one_event', $failures, $passes );
-smoke_assert( 'test_channel_handle', $GLOBALS['__channel_smoke_scheduled'][0]['hook'], 'receive_uses_job_action', $failures, $passes );
-smoke_assert( array( array( 'text' => 'queue me' ) ), $GLOBALS['__channel_smoke_scheduled'][0]['args'], 'receive_passes_payload', $failures, $passes );
+smoke_assert( 1, count( $GLOBALS['__connector_smoke_scheduled'] ), 'receive_schedules_one_event', $failures, $passes );
+smoke_assert( 'test_connector_handle', $GLOBALS['__connector_smoke_scheduled'][0]['hook'], 'receive_uses_job_action', $failures, $passes );
+smoke_assert( array( array( 'text' => 'queue me' ) ), $GLOBALS['__connector_smoke_scheduled'][0]['args'], 'receive_passes_payload', $failures, $passes );
 
-// 9. Channel jobs run under the channel's explicit identity, never the
+// 9. Connector jobs run under the connector's explicit identity, never the
 // ambient logged-in user, and the previous user is restored afterwards.
 $identity_ability = new class() {
 	public array $user_ids = array();
@@ -507,23 +510,23 @@ $identity_ability = new class() {
 		return array( 'reply' => 'ok' );
 	}
 };
-$GLOBALS['__channel_smoke_abilities']['smoke/channel-chat']    = $identity_ability;
-$GLOBALS['__channel_smoke_abilities']['my-plugin/custom-chat'] = $identity_ability;
-$ch_identity = new Test_Channel( 'chat-identity' );
+$GLOBALS['__connector_smoke_abilities']['smoke/connector-chat']    = $identity_ability;
+$GLOBALS['__connector_smoke_abilities']['my-plugin/custom-chat'] = $identity_ability;
+$ch_identity = new Test_Connector( 'chat-identity' );
 wp_set_current_user( 0 );
 $ch_identity->handle( array( 'text' => 'no ambient user' ) );
 wp_set_current_user( 1 );
 $ch_identity->handle( array( 'text' => 'ambient administrator' ) );
-smoke_assert( array( 0, 0 ), $identity_ability->user_ids, 'channel_job_ignores_ambient_user', $failures, $passes );
-smoke_assert( false, array_key_exists( 'principal', $identity_ability->calls[1] ?? array() ), 'channel_job_payload_carries_no_ambient_principal', $failures, $passes );
-smoke_assert( 1, get_current_user_id(), 'channel_job_restores_previous_user', $failures, $passes );
+smoke_assert( array( 0, 0 ), $identity_ability->user_ids, 'connector_job_ignores_ambient_user', $failures, $passes );
+smoke_assert( false, array_key_exists( 'principal', $identity_ability->calls[1] ?? array() ), 'connector_job_payload_carries_no_ambient_principal', $failures, $passes );
+smoke_assert( 1, get_current_user_id(), 'connector_job_restores_previous_user', $failures, $passes );
 wp_set_current_user( 0 );
 
 // ─── Done ───────────────────────────────────────────────────────────
 
 if ( $failures ) {
-	echo "\nFAILED: " . count( $failures ) . " channel assertions failed.\n";
+	echo "\nFAILED: " . count( $failures ) . " connector assertions failed.\n";
 	exit( 1 );
 }
 
-echo "\nAll {$passes} channel assertions passed.\n";
+echo "\nAll {$passes} connector assertions passed.\n";

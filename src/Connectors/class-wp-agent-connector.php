@@ -1,10 +1,10 @@
 <?php
 /**
- * Abstract base class for agent messaging channels.
+ * Abstract base class for agent messaging connectors.
  *
- * A "channel" is a transport adapter, registered by a consuming product,
+ * A "connector" is a transport adapter, registered by a consuming product,
  * that connects an external messaging surface to a chat ability registered
- * through the WordPress Abilities API. The channel handles transport-specific I/O
+ * through the WordPress Abilities API. The connector handles transport-specific I/O
  * (how to extract a user message from a webhook payload, how to send a reply
  * back) while delegating the actual agent run to the configured chat ability.
  *
@@ -17,7 +17,7 @@
  *
  * This base class is intentionally agnostic about the agent runtime. The
  * default `run_agent()` calls the chat ability registered under the slug
- * returned by the `wp_agent_channel_chat_ability` filter (default
+ * returned by the `wp_agent_connector_chat_ability` filter (default
  * `agents/chat`); override `run_agent()` to plug in a different runtime.
  *
  * Mirrors a similar pattern used internally at WordPress.com to drive
@@ -25,20 +25,20 @@
  * (multi-tenant user resolution, blog switching, internal agent runtime) is
  * intentionally not part of this contract — implementations that need those
  * concerns should add their own subclass layer between this base class and
- * the concrete channel.
+ * the concrete connector.
  *
  * @package AgentsAPI
  * @since   0.103.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use WP_Error;
 
 defined( 'ABSPATH' ) || exit;
 
-abstract class WP_Agent_Channel {
+abstract class WP_Agent_Connector {
 
 	/**
 	 * Sentinel error code that {@see validate()} can return to drop a
@@ -50,7 +50,7 @@ abstract class WP_Agent_Channel {
 	public const SILENT_SKIP_CODE = 'silent_skip';
 
 	/**
-	 * The agent slug this channel forwards messages to. Resolved against
+	 * The agent slug this connector forwards messages to. Resolved against
 	 * the agent registry (`wp_register_agent`) by the chat ability.
 	 *
 	 * @var string
@@ -81,22 +81,22 @@ abstract class WP_Agent_Channel {
 		$this->agent_slug = $agent_slug;
 	}
 
-	// ─── Channel identity (abstract) ───────────────────────────────────
+	// ─── Connector identity (abstract) ───────────────────────────────────
 
 	/**
-	 * Stable identifier for the channel type and instance. Used together with
+	 * Stable identifier for the connector type and instance. Used together with
 	 * the per-conversation `external_id` to scope sessions across redeploys.
 	 *
-	 * Convention: `<channel-type>` for single-instance channels;
-	 * `<channel-type>_<instance>` when one site runs multiple instances
-	 * of the same channel (e.g. `<channel-type>_<bot-or-account>`).
+	 * Convention: `<connector-type>` for single-instance connectors;
+	 * `<connector-type>_<instance>` when one site runs multiple instances
+	 * of the same connector (e.g. `<connector-type>_<bot-or-account>`).
 	 *
 	 * @return string
 	 */
 	abstract public function get_external_id_provider(): string;
 
 	/**
-	 * The channel-side ID of the conversation — whatever the channel uses
+	 * The connector-side ID of the conversation — whatever the connector uses
 	 * to address a single thread (a conversation id, channel id, or
 	 * address). Returning null disables per-conversation isolation.
 	 *
@@ -106,7 +106,7 @@ abstract class WP_Agent_Channel {
 
 	/**
 	 * Human-readable client name used for tracing, attribution, and any
-	 * agent-side behavior that varies per channel. Lowercase, hyphenated.
+	 * agent-side behavior that varies per connector. Lowercase, hyphenated.
 	 *
 	 * @return string
 	 */
@@ -115,7 +115,7 @@ abstract class WP_Agent_Channel {
 	// ─── I/O (abstract) ────────────────────────────────────────────────
 
 	/**
-	 * Convert the channel-specific webhook payload into the user message
+	 * Convert the connector-specific webhook payload into the user message
 	 * string that gets handed to the agent. Override to extract text from
 	 * non-text messages (download images, transcribe voice, follow links).
 	 *
@@ -125,11 +125,11 @@ abstract class WP_Agent_Channel {
 	abstract protected function extract_message( array $data ): string;
 
 	/**
-	 * Send one assistant response back through the channel. Called once per
+	 * Send one assistant response back through the connector. Called once per
 	 * assistant message in the agent result (most chat abilities return a
 	 * single `reply`, but the contract supports multiple).
 	 *
-	 * Implementations should throw or log on send failure; the channel will
+	 * Implementations should throw or log on send failure; the connector will
 	 * mark `response_status = 'failed'` if you set it explicitly.
 	 *
 	 * @param string $text The assistant's response text.
@@ -137,7 +137,7 @@ abstract class WP_Agent_Channel {
 	abstract protected function send_response( string $text ): void;
 
 	/**
-	 * Send an error message back through the channel. Called by the pipeline
+	 * Send an error message back through the connector. Called by the pipeline
 	 * when validation, agent execution, or response generation fails.
 	 *
 	 * @param string $text Error message text.
@@ -145,9 +145,9 @@ abstract class WP_Agent_Channel {
 	abstract protected function send_error( string $text ): void;
 
 	/**
-	 * Send a one-shot notification through the channel. Used for completion
+	 * Send a one-shot notification through the connector. Used for completion
 	 * pings from long-running tasks (deep research, scheduled jobs) that
-	 * already finished outside this channel's normal request/response loop
+	 * already finished outside this connector's normal request/response loop
 	 * and need to deliver a result back to the user.
 	 *
 	 * Distinct from {@see send_response()} / {@see send_error()} because
@@ -172,7 +172,7 @@ abstract class WP_Agent_Channel {
 	 * subclass must register a handler for this hook that calls `handle()`
 	 * with the same payload, e.g.:
 	 *
-	 *     add_action( 'wp_agent_channel_my_channel', [ $this, 'handle' ] );
+	 *     add_action( 'wp_agent_connector_my_connector', [ $this, 'handle' ] );
 	 *
 	 * @return string
 	 */
@@ -181,7 +181,7 @@ abstract class WP_Agent_Channel {
 	// ─── Lifecycle hooks (overridable, default no-ops) ─────────────────
 
 	/**
-	 * Validate the channel-specific webhook payload before processing.
+	 * Validate the connector-specific webhook payload before processing.
 	 * Return a WP_Error to short-circuit; null to continue.
 	 *
 	 * @param array<mixed> $data Per-message data from receive() / handle().
@@ -209,7 +209,7 @@ abstract class WP_Agent_Channel {
 	 * for concurrency control (per-conversation lock + pending queue,
 	 * debounced drain, durable persistence).
 	 *
-	 * @param array<mixed> $data Channel-specific message data passed to the job.
+	 * @param array<mixed> $data Connector-specific message data passed to the job.
 	 */
 	public function receive( array $data ): void {
 		$action = $this->get_job_action();
@@ -236,7 +236,7 @@ abstract class WP_Agent_Channel {
 	 *     → deliver_result (send_response / send_error)
 	 *     → on_complete
 	 *
-	 * @param array<mixed> $data Channel-specific per-message data.
+	 * @param array<mixed> $data Connector-specific per-message data.
 	 * @return array<string,mixed>|WP_Error Agent result or error.
 	 */
 	public function handle( array $data ): array|WP_Error {
@@ -261,7 +261,7 @@ abstract class WP_Agent_Channel {
 
 		$this->on_processing_start();
 
-		// Run under the channel's explicit identity rather than whichever
+		// Run under the connector's explicit identity rather than whichever
 		// WordPress user happens to be logged in for the request or cron
 		// process that delivers the message.
 		$previous_user_id = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
@@ -290,7 +290,7 @@ abstract class WP_Agent_Channel {
 	 * Run the agent for one user message and return its result.
 	 *
 	 * Default implementation calls the chat ability registered under the slug
-	 * returned by the `wp_agent_channel_chat_ability` filter (default
+	 * returned by the `wp_agent_connector_chat_ability` filter (default
 	 * `agents/chat`). Override to plug in a different runtime — a
 	 * direct `wp_ai_client_prompt()` call, an external HTTP service, or a
 	 * host-specific agent factory.
@@ -311,7 +311,7 @@ abstract class WP_Agent_Channel {
 	 *
 	 * Runtimes that don't read the richer fields ignore them; runtimes that do
 	 * get the full transport context without
-	 * having to know about WP_Agent_Channel.
+	 * having to know about WP_Agent_Connector.
 	 *
 	 * @param string $message_text The user-message string from extract_message().
 	 * @param array<mixed>  $data         The original webhook payload, in case the runner
@@ -324,18 +324,18 @@ abstract class WP_Agent_Channel {
 		}
 
 		/**
-		 * Filter the chat ability slug used by channels by default.
+		 * Filter the chat ability slug used by connectors by default.
 		 *
 		 * Default is `agents/chat` (the canonical dispatcher registered by
-		 * agents-api itself). Override per-channel only when you need to
+		 * agents-api itself). Override per-connector only when you need to
 		 * pin a specific runtime ability.
 		 *
 		 * @param string $slug       Ability slug. Default 'agents/chat'.
 		 * @param string $agent_slug The agent slug being targeted.
-		 * @param string $channel    Concrete channel class name.
+		 * @param string $connector    Concrete connector class name.
 		 */
 		$slug = (string) apply_filters(
-			'wp_agent_channel_chat_ability',
+			'wp_agent_connector_chat_ability',
 			AGENTS_CHAT_ABILITY,
 			$this->agent_slug,
 			static::class
@@ -398,9 +398,9 @@ abstract class WP_Agent_Channel {
 	}
 
 	/**
-	 * Explicit execution principal for runs handled by this channel.
+	 * Explicit execution principal for runs handled by this connector.
 	 *
-	 * Channel runs never inherit the ambient WordPress user. By default they
+	 * Connector runs never inherit the ambient WordPress user. By default they
 	 * run with no user (the host authorizes the turn through the
 	 * `agents_chat_permission` filters). Override to return a host-configured
 	 * principal with its own capability ceiling; its acting user becomes the
@@ -449,9 +449,9 @@ abstract class WP_Agent_Channel {
 	// ─── Pluggable: client_context fields (overridable, default sensible) ─
 
 	/**
-	 * Channel attachments lifted from the inbound payload, ready for the
+	 * Connector attachments lifted from the inbound payload, ready for the
 	 * agent runtime. Default is an empty array. Override to pluck images,
-	 * voice notes, files, link previews, etc., from the channel-specific
+	 * voice notes, files, link previews, etc., from the connector-specific
 	 * payload shape.
 	 *
 	 * @param array<mixed> $data
@@ -463,8 +463,8 @@ abstract class WP_Agent_Channel {
 	}
 
 	/**
-	 * Connector or channel instance id used for client context and session maps.
-	 * Defaults to `get_client_name()`; override when a channel needs a stable
+	 * Connector instance id used for client context and session maps.
+	 * Defaults to `get_client_name()`; override when a connector needs a stable
 	 * connector id that differs from the human-readable client label.
 	 *
 	 * @return string
@@ -501,7 +501,7 @@ abstract class WP_Agent_Channel {
 	/**
 	 * Conversation kind: `dm`, `group`, `channel`, or null when unknown.
 	 * Override per transport — derive it from whatever metadata the
-	 * channel exposes about the conversation (e.g. an address suffix or a
+	 * connector exposes about the conversation (e.g. an address suffix or a
 	 * channel/chat type field).
 	 *
 	 * @param array<mixed> $data
@@ -513,7 +513,7 @@ abstract class WP_Agent_Channel {
 	}
 
 	/**
-	 * `client_context.source` value. Defaults to `'channel'` for direct
+	 * `client_context.source` value. Defaults to `'connector'` for direct
 	 * webhook-style transports. Bridge consumers (e.g. an MCP bridge or a
 	 * remote-driven A2A flow) override to `'bridge'` so the runtime can
 	 * tell apart inbound traffic styles.
@@ -521,14 +521,14 @@ abstract class WP_Agent_Channel {
 	 * @return string
 	 */
 	protected function client_context_source(): string {
-		return 'channel';
+		return 'connector';
 	}
 
 	// ─── Result delivery ───────────────────────────────────────────────
 
 	/**
 	 * Extract assistant text from the agent result and dispatch it through
-	 * the channel via send_response() / send_error(). Persists any new
+	 * the connector via send_response() / send_error(). Persists any new
 	 * session_id returned in the result so the next inbound message
 	 * continues the same conversation.
 	 *
@@ -614,7 +614,7 @@ abstract class WP_Agent_Channel {
 	}
 
 	/**
-	 * Read the persisted session_id for this channel + external_id.
+	 * Read the persisted session_id for this connector + external_id.
 	 *
 	 * @return string|null
 	 */
@@ -625,7 +625,7 @@ abstract class WP_Agent_Channel {
 		}
 
 		if ( ! $this->uses_custom_session_storage_key() ) {
-			return WP_Agent_Channel_Session_Map::get( $this->get_connector_id(), $external_id, $this->agent_slug );
+			return WP_Agent_Connector_Session_Map::get( $this->get_connector_id(), $external_id, $this->agent_slug );
 		}
 
 		$value = get_option( $this->session_storage_key(), '' );
@@ -633,7 +633,7 @@ abstract class WP_Agent_Channel {
 	}
 
 	/**
-	 * Persist the session_id for this channel + external_id.
+	 * Persist the session_id for this connector + external_id.
 	 *
 	 * @param string $session_id
 	 */
@@ -644,7 +644,7 @@ abstract class WP_Agent_Channel {
 		}
 
 		if ( ! $this->uses_custom_session_storage_key() ) {
-			WP_Agent_Channel_Session_Map::set( $this->get_connector_id(), $external_id, $session_id, $this->agent_slug );
+			WP_Agent_Connector_Session_Map::set( $this->get_connector_id(), $external_id, $session_id, $this->agent_slug );
 			return;
 		}
 

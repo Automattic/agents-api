@@ -27,7 +27,7 @@ The source tree is organized by contract area:
 - `Context/` and `Memory/`: memory/context source registry, composable context, authority/conflict vocabulary, memory scope/query/metadata/store contracts.
 - `Guidelines/`: `wp_guideline` substrate polyfill and capabilities for memory/guidance storage.
 - `Identity/` and `Workspace/`: materialized identity and workspace scope values used by memory, transcripts, and runtime requests.
-- `Channels/`: direct channel base class, normalized external messages, webhook/idempotency helpers, channel-session map, and remote bridge queue facade.
+- `Connectors/`: direct connector base class, normalized external messages, webhook/idempotency helpers, connector-session map, and remote bridge queue facade.
 - `Workflows/`: workflow spec, validator, registry, runner, store/recorder contracts, Action Scheduler bridge, and canonical workflow abilities.
 - `Routines/`: persistent scheduled agent invocations that reuse a session across wakes.
 - `Transcripts/` and `Approvals/`: transcript store/lock contracts and pending-action approval primitives.
@@ -40,7 +40,7 @@ The standalone loader's `bootstrap/classmap.php` is generated from Composer's cl
 
 - `WP_Agents_Registry::init()` runs on `init` priority `10` and fires `wp_agents_api_init` for agent registration.
 - `WP_Guidelines_Substrate::register()` runs on `init` priority `9` so the guideline substrate is available before higher-level consumers need it.
-- Abilities, workflow ability categories, workflow abilities, routine listeners, channel chat ability, and Action Scheduler listeners register from their module files through WordPress hooks.
+- Abilities, workflow ability categories, workflow abilities, routine listeners, connector chat ability, and Action Scheduler listeners register from their module files through WordPress hooks.
 
 ## Public extension principles
 
@@ -55,7 +55,7 @@ Agents API follows several design constraints that show up across the source and
 
 ## Operational and test workflow
 
-The package requires PHP `>=8.1` and declares WordPress plugin metadata requiring WordPress `7.0` or higher. `composer.json` defines `composer test`, a smoke-test suite that exercises each major contract family: registry, authorization, caller context, consent, tool policies/runtime, approvals, identity, memory metadata, workspace scope, compaction, context registry, conversation loop, channels, bridge/webhook safety, workflows, routines, subagents, and product-boundary checks.
+The package requires PHP `>=8.1` and declares WordPress plugin metadata requiring WordPress `7.0` or higher. `composer.json` defines `composer test`, a smoke-test suite that exercises each major contract family: registry, authorization, caller context, consent, tool policies/runtime, approvals, identity, memory metadata, workspace scope, compaction, context registry, conversation loop, connectors, bridge/webhook safety, workflows, routines, subagents, and product-boundary checks.
 
 ## Future coverage
 

@@ -6,7 +6,7 @@
  * recurring/cron actions under the `wp_agent_workflow_run_scheduled` hook
  * with `args = [ 'workflow_id' => '...' ]`. This file closes the loop by
  * hooking into that action and dispatching the canonical `agents/run-workflow`
- * ability — same code path admins / channels use to trigger an on-demand run.
+ * ability — same code path admins / connectors use to trigger an on-demand run.
  *
  * Without this listener, schedules would land in Action Scheduler's queue
  * but never fire a workflow run.

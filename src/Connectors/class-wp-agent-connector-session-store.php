@@ -1,21 +1,21 @@
 <?php
 /**
- * Channel session mapping store contract.
+ * Connector session mapping store contract.
  *
  * @package AgentsAPI
  * @since   0.103.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 defined( 'ABSPATH' ) || exit;
 
-interface WP_Agent_Channel_Session_Store {
+interface WP_Agent_Connector_Session_Store {
 
 	/**
 	 * Read the mapped agent session id for an external conversation.
 	 *
-	 * @param string $connector_id             Connector or channel instance id.
+	 * @param string $connector_id             Connector instance id.
 	 * @param string $external_conversation_id Opaque external conversation id.
 	 * @param string $agent_slug               Agent slug or empty string for runtime-resolved agents.
 	 * @return string|null Session id, or null when no mapping exists.
@@ -25,7 +25,7 @@ interface WP_Agent_Channel_Session_Store {
 	/**
 	 * Store the mapped agent session id for an external conversation.
 	 *
-	 * @param string $connector_id             Connector or channel instance id.
+	 * @param string $connector_id             Connector instance id.
 	 * @param string $external_conversation_id Opaque external conversation id.
 	 * @param string $session_id               Agent session id.
 	 * @param string $agent_slug               Agent slug or empty string for runtime-resolved agents.
@@ -35,7 +35,7 @@ interface WP_Agent_Channel_Session_Store {
 	/**
 	 * Delete the mapped session id for an external conversation.
 	 *
-	 * @param string $connector_id             Connector or channel instance id.
+	 * @param string $connector_id             Connector instance id.
 	 * @param string $external_conversation_id Opaque external conversation id.
 	 * @param string $agent_slug               Agent slug or empty string for runtime-resolved agents.
 	 */

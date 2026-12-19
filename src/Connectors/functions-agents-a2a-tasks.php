@@ -5,7 +5,7 @@
  * @package AgentsAPI
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;

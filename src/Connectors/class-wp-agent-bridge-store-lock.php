@@ -6,7 +6,7 @@
  * @since   0.104.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 defined( 'ABSPATH' ) || exit;
 

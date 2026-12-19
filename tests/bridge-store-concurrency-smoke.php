@@ -127,14 +127,14 @@ function bridge_assert( $expected, $actual, string $name, array &$failures, int 
 	echo '    actual:   ' . var_export( $actual, true ) . "\n";
 }
 
-require_once __DIR__ . '/../src/Channels/class-wp-agent-bridge-client.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-bridge-queue-item.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-bridge-store.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-bridge-store-lock.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-option-bridge-store.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-bridge-client.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-bridge-queue-item.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-bridge-store.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-bridge-store-lock.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-option-bridge-store.php';
 
-use AgentsAPI\AI\Channels\WP_Agent_Bridge_Queue_Item;
-use AgentsAPI\AI\Channels\WP_Agent_Option_Bridge_Store;
+use AgentsAPI\AI\Connectors\WP_Agent_Bridge_Queue_Item;
+use AgentsAPI\AI\Connectors\WP_Agent_Option_Bridge_Store;
 
 /** Freeze the queue read to the current committed snapshot. */
 function bridge_freeze_reads(): void {

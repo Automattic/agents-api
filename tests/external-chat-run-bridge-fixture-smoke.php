@@ -255,7 +255,7 @@ add_filter(
 	2
 );
 
-$status = AgentsAPI\AI\Channels\agents_get_chat_run(
+$status = AgentsAPI\AI\Connectors\agents_get_chat_run(
 	array(
 		'session_id' => 'session-external-1',
 		'run_id'     => 'run-chat-1',
@@ -273,7 +273,7 @@ agents_api_smoke_assert_equals( 'provider-cursor-2', $status['metadata']['orches
 agents_api_smoke_assert_equals( 2, $status['metadata']['orchestration']['totals']['events'] ?? null, 'external orchestration bridge maps totals metadata', $failures, $passes );
 agents_api_smoke_assert_equals( 'artifact-bundle', $status['metadata']['orchestration']['artifact_refs'][1]['id'] ?? null, 'external orchestration bridge maps artifact refs metadata', $failures, $passes );
 
-$events = AgentsAPI\AI\Channels\agents_list_chat_run_events(
+$events = AgentsAPI\AI\Connectors\agents_list_chat_run_events(
 	array(
 		'session_id' => 'session-external-1',
 		'run_id'     => 'run-chat-1',
@@ -290,7 +290,7 @@ agents_api_smoke_assert_equals( 'artifact.recorded', $events['events'][1]['metad
 agents_api_smoke_assert_equals( 'provider-cursor-2', $events['events'][1]['metadata']['orchestration']['event_cursor'] ?? null, 'external orchestrator event metadata maps event cursor', $failures, $passes );
 agents_api_smoke_assert_equals( 'artifact-transcript', $events['metadata']['orchestration']['artifact_refs'][0]['id'] ?? null, 'external orchestrator event page maps artifact refs metadata', $failures, $passes );
 
-$cancelled = AgentsAPI\AI\Channels\agents_cancel_chat_run(
+$cancelled = AgentsAPI\AI\Connectors\agents_cancel_chat_run(
 	array(
 		'session_id' => 'session-external-1',
 		'run_id'     => 'run-chat-1',

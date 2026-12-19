@@ -15,7 +15,7 @@ Use Core Connectors as the default external-service registry/settings layer when
 Connectors owns:
 
 - connector ID, display name, description, logo, and type
-- connector type names such as `agent_channel` and `agent_bridge`
+- connector type names such as `agent_connector` and `agent_bridge`
 - credential setting names for simple `api_key` and `none` authentication methods
 - environment variable / constant / database setting metadata
 - plugin install/activation metadata
@@ -37,16 +37,16 @@ Do not create a second connector registry in Agents API. Reference Core Connecto
 Recommended connector types:
 
 ```text
-agent_channel
+agent_connector
 agent_bridge
 messaging_provider
 ```
 
-Use `agent_channel` for in-process WordPress plugins that receive webhooks directly and subclass `WP_Agent_Channel`.
+Use `agent_connector` for in-process WordPress plugins that receive webhooks directly and subclass `WP_Agent_Connector`.
 
 Use `agent_bridge` for out-of-process clients that use `WP_Agent_Bridge` queue/pending/ack semantics.
 
-Use `messaging_provider` only when the connector represents the provider rather than a concrete channel or bridge client.
+Use `messaging_provider` only when the connector represents the provider rather than a concrete connector or bridge client.
 
 Example connector metadata:
 

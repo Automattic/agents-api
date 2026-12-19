@@ -65,14 +65,14 @@ function webhook_safety_assert( $expected, $actual, string $name, array &$failur
 	echo '    actual:   ' . var_export( $actual, true ) . "\n";
 }
 
-require_once __DIR__ . '/../src/Channels/class-wp-agent-webhook-signature.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-message-idempotency-store.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-transient-message-idempotency-store.php';
-require_once __DIR__ . '/../src/Channels/class-wp-agent-message-idempotency.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-webhook-signature.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-message-idempotency-store.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-transient-message-idempotency-store.php';
+require_once __DIR__ . '/../src/Connectors/class-wp-agent-message-idempotency.php';
 
-use AgentsAPI\AI\Channels\WP_Agent_Message_Idempotency;
-use AgentsAPI\AI\Channels\WP_Agent_Message_Idempotency_Store;
-use AgentsAPI\AI\Channels\WP_Agent_Webhook_Signature;
+use AgentsAPI\AI\Connectors\WP_Agent_Message_Idempotency;
+use AgentsAPI\AI\Connectors\WP_Agent_Message_Idempotency_Store;
+use AgentsAPI\AI\Connectors\WP_Agent_Webhook_Signature;
 
 $body      = '{"event":"message","text":"hello"}';
 $secret    = 'super-secret';
@@ -90,7 +90,7 @@ webhook_safety_assert( false, WP_Agent_Webhook_Signature::verify_hmac_sha256( $b
 // Clear any markers left over from a prior run so real-transient persistence
 // does not leak state between runs.
 if ( $webhook_safety_real_transients ) {
-	$reset_store = new AgentsAPI\AI\Channels\WP_Agent_Transient_Message_Idempotency_Store();
+	$reset_store = new AgentsAPI\AI\Connectors\WP_Agent_Transient_Message_Idempotency_Store();
 	foreach ( array( array( 'whatsapp', 'wamid.1' ), array( 'whatsapp', 'wamid.2' ), array( 'whatsapp', 'wamid.3' ) ) as $reset_target ) {
 		$reset_store->forget( $reset_target[0], $reset_target[1] );
 	}
@@ -107,7 +107,7 @@ WP_Agent_Message_Idempotency::mark_seen( 'whatsapp', 'wamid.2', 10 );
 if ( $webhook_safety_real_transients ) {
 	// Real transients: simulate TTL expiry by removing the underlying transient
 	// rather than waiting out the clock.
-	$expiry_store = new AgentsAPI\AI\Channels\WP_Agent_Transient_Message_Idempotency_Store();
+	$expiry_store = new AgentsAPI\AI\Connectors\WP_Agent_Transient_Message_Idempotency_Store();
 	$expiry_key   = $expiry_store->storage_key( 'whatsapp', 'wamid.2' );
 	if ( null !== $expiry_key ) {
 		delete_transient( $expiry_key );

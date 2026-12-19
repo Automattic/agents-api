@@ -111,11 +111,11 @@ use AgentsAPI\AI\WP_Agent_Run_Control;
 use AgentsAPI\AI\WP_Agent_Run_Control_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
-use function AgentsAPI\AI\Channels\agents_cancel_chat_run;
-use function AgentsAPI\AI\Channels\agents_chat_dispatch;
-use function AgentsAPI\AI\Channels\agents_get_chat_run;
-use function AgentsAPI\AI\Channels\agents_list_chat_run_events;
-use function AgentsAPI\AI\Channels\agents_queue_chat_message;
+use function AgentsAPI\AI\Connectors\agents_cancel_chat_run;
+use function AgentsAPI\AI\Connectors\agents_chat_dispatch;
+use function AgentsAPI\AI\Connectors\agents_get_chat_run;
+use function AgentsAPI\AI\Connectors\agents_list_chat_run_events;
+use function AgentsAPI\AI\Connectors\agents_queue_chat_message;
 
 WP_Agent_Run_Control::set_store( new Agents_API_Memory_Atomic_Run_Control_Store() );
 
@@ -289,7 +289,7 @@ $foreign_input = array(
 	'session_owner' => $other_owner,
 );
 $GLOBALS['__agents_api_multisite_user'] = 456;
-$foreign_allowed = AgentsAPI\AI\Channels\agents_chat_run_enqueue_permission( $foreign_input );
+$foreign_allowed = AgentsAPI\AI\Connectors\agents_chat_run_enqueue_permission( $foreign_input );
 $foreign_queued  = agents_queue_chat_message( $foreign_input );
 agents_api_smoke_assert_equals( false, $foreign_allowed, 'foreign principal cannot pass enqueue permission with a known session id', $failures, $passes );
 agents_api_smoke_assert_equals( 'agents_chat_run_not_found', $foreign_queued instanceof WP_Error ? $foreign_queued->get_error_code() : '', 'foreign principal cannot enqueue with its own owner claim', $failures, $passes );

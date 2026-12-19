@@ -6,7 +6,7 @@
  * @since   0.103.0
  */
 
-namespace AgentsAPI\AI\Channels;
+namespace AgentsAPI\AI\Connectors;
 
 use InvalidArgumentException;
 

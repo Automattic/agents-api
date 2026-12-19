@@ -120,26 +120,26 @@ if ( ! function_exists( 'wp_get_ability' ) ) {
 
 agents_api_smoke_require_module();
 
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_input_from_params;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_task_from_output;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_dispatch;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_result_frame;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_error_frame;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_extract_text;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_client_context;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_history;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_method_sends;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_method_streams;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_request_input;
-use function AgentsAPI\AI\Channels\agents_chat_input_schema;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_input_from_params;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_task_from_output;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_dispatch;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_result_frame;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_error_frame;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_extract_text;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_client_context;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_history;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_method_sends;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_method_streams;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_request_input;
+use function AgentsAPI\AI\Connectors\agents_chat_input_schema;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Run_Control;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
-use function AgentsAPI\AI\Channels\agents_a2a_prepare_turn;
-use function AgentsAPI\AI\Channels\agents_chat_jsonrpc_stream_turn;
-use function AgentsAPI\AI\Channels\register_chat_handler;
-use function AgentsAPI\AI\Channels\register_chat_stream_handler;
+use function AgentsAPI\AI\Connectors\agents_a2a_prepare_turn;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_stream_turn;
+use function AgentsAPI\AI\Connectors\register_chat_handler;
+use function AgentsAPI\AI\Connectors\register_chat_stream_handler;
 
 do_action( 'rest_api_init' );
 
@@ -297,7 +297,7 @@ $invalid_version_request = new WP_REST_Request(
 	array( 'agent_id' => 'support-agent' ),
 	array( 'jsonrpc' => '1.0', 'id' => 'invalid-version', 'method' => 'message/send', 'params' => array() )
 );
-agents_api_smoke_assert_equals( true, AgentsAPI\AI\Channels\agents_chat_jsonrpc_permission( $invalid_version_request ), 'authorized malformed request reaches JSON-RPC dispatcher', $failures, $passes );
+agents_api_smoke_assert_equals( true, AgentsAPI\AI\Connectors\agents_chat_jsonrpc_permission( $invalid_version_request ), 'authorized malformed request reaches JSON-RPC dispatcher', $failures, $passes );
 $invalid_version_response = agents_chat_jsonrpc_dispatch( $invalid_version_request );
 agents_api_smoke_assert_equals( -32600, $invalid_version_response->data['error']['code'] ?? null, 'malformed request retains JSON-RPC invalid-request frame', $failures, $passes );
 
@@ -411,7 +411,7 @@ $request = static fn( string $method, array $params, string $agent = 'support-ag
 );
 $GLOBALS['__agents_api_smoke_abilities']['agents/chat'] = new class() {
 	public function execute( array $input ) {
-		return AgentsAPI\AI\Channels\agents_chat_dispatch( $input );
+		return AgentsAPI\AI\Connectors\agents_chat_dispatch( $input );
 	}
 };
 $claim = '';
