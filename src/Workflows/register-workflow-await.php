@@ -210,7 +210,7 @@ function agents_workflow_complete_wait_locked( WP_Agent_Workflow_Run_Recorder $r
 	if ( 'await' !== agents_workflow_string( $suspension['kind'] ?? '' ) ) {
 		return new \WP_Error( 'agents_workflow_complete_wait_not_awaiting', sprintf( 'Run `%s` is not suspended on an `await` wait.', $run_id ) );
 	}
-	if ( $wait_id !== agents_workflow_string( $suspension['wait_id'] ?? '' ) ) {
+	if ( agents_workflow_string( $suspension['wait_id'] ?? '' ) !== $wait_id ) {
 		return new \WP_Error( 'agents_workflow_complete_wait_unknown_wait', sprintf( 'wait_id `%s` does not match the suspended wait for run `%s`.', $wait_id, $run_id ) );
 	}
 	if ( null !== $generation && ! hash_equals( $generation, agents_workflow_string( $suspension['generation'] ?? '' ) ) ) {
