@@ -252,7 +252,7 @@ function agents_queue_chat_message( array $input ) {
 	} else {
 		try {
 			$result = WP_Agent_Chat_Run_Control::queue_message( $input, $context['workspace'], $context['owner'], $context['conversation_store'] );
-		} catch ( \InvalidArgumentException|\RuntimeException $error ) {
+		} catch ( \InvalidArgumentException | \RuntimeException $error ) {
 			return new \WP_Error( 'agents_chat_message_queue_invalid_result', $error->getMessage() );
 		}
 	}
