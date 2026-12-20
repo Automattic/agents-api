@@ -58,11 +58,23 @@ $passes = 0;
 $assert = static function ( $expected, $actual, string $label ) use ( &$failures, &$passes ): void {
 	agents_api_smoke_assert_equals( $expected, $actual instanceof WP_Error ? $actual->get_error_code() : $actual, $label, $failures, $passes );
 };
-$channel_input = array( 'connector' => 'discord', 'external_id' => 'room-7', 'name' => 'General', 'parent' => array( 'external_id' => 'server-1' ) );
+$channel_identity = array( 'connector' => 'discord', 'external_id' => 'room-7' );
+$metadata = array( 'topic' => 'Announcements' );
+$channel_input = $channel_identity + array( 'name' => 'General', 'parent' => array( 'external_id' => 'server-1' ), 'metadata' => $metadata );
 $channel = $run( 'record-channel', $channel_input )['channel'];
 $parent = $run( 'get-channel', array( 'id' => $channel['parent_id'] ) )['channel'];
 $assert( 'server-1', $parent['external_id'], 'record creates a bare parent on the same connector' );
-$assert( $channel['id'], $run( 'record-channel', array_replace( $channel_input, array( 'name' => 'Renamed' ) ) )['channel']['id'], 'record upserts by external identity' );
+foreach ( array(
+	'bare re-record preserves channel details' => array( '', 'General' ),
+	're-record with a name replaces only the name' => array( 'Renamed', 'Renamed' ),
+) as $label => list( $input_name, $expected_name ) ) {
+	$result = $run( 'record-channel', $channel_identity + array( 'name' => $input_name ) );
+	$assert(
+		array( $channel['id'], $expected_name, $parent['id'], $metadata ),
+		is_array( $result ) ? array( $result['channel']['id'], $result['channel']['name'], $result['channel']['parent_id'], $result['channel']['metadata'] ) : $result,
+		$label
+	);
+}
 $owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $channel['id'] ) );
 $session = $run( 'create-conversation-session', $owner )['session'];
 $assert( 'channel', $session['owner_type'], 'bridge creates a channel-owned session' );

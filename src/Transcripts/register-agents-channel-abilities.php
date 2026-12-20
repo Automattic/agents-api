@@ -63,13 +63,20 @@ add_action(
 					array(
 						'connector'   => $string + array( 'maxLength' => 64 ),
 						'external_id' => $external,
-						'name'        => $string + array( 'maxLength' => 255 ),
+						'name'        => $string + array(
+							'maxLength'   => 255,
+							'description' => 'Display name. An empty name keeps the existing name when re-recording a channel; a non-empty name replaces it.',
+						),
 						'kind'        => $string + array(
 							'enum'    => array( 'channel', 'direct' ),
 							'default' => 'channel',
 						),
-						'parent'      => agents_channel_object_schema( array( 'external_id' => $external + array( 'minLength' => 1 ) ), array( 'external_id' ) ),
-						'metadata'    => $metadata,
+						'parent'      => agents_channel_object_schema( array( 'external_id' => $external + array( 'minLength' => 1 ) ), array( 'external_id' ) ) + array(
+							'description' => 'Parent channel on the same connector. Omitting it keeps the existing parent when re-recording a channel; supplying it replaces the parent.',
+						),
+						'metadata'    => $metadata + array(
+							'description' => 'Channel metadata. Omitted or empty metadata keeps the existing metadata when re-recording a channel; non-empty metadata replaces it.',
+						),
 					),
 					array( 'connector', 'external_id', 'name' )
 				),
