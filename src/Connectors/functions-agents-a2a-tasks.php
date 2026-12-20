@@ -22,6 +22,7 @@ use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_array_val
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_context;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_owned_session;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_permission;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_row_owner;
 use function AgentsAPI\Core\Database\Chat\agents_get_conversation_session;
 use function AgentsAPI\Core\Database\Chat\agents_list_channels;
 use function AgentsAPI\Core\Database\Chat\agents_list_conversation_sessions;
@@ -168,6 +169,7 @@ function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_siz
 		return $context;
 	}
 	$input['principal'] = $context['principal'];
+	$channels           = array();
 
 	if ( null !== $context_id ) {
 		$session = agents_conversation_sessions_owned_session( $context_id, $context );
@@ -176,7 +178,7 @@ function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_siz
 		}
 		$sessions = array( agents_conversation_session_summary( $session ) );
 	} else {
-		$sessions = agents_a2a_list_task_sessions( $input );
+		$sessions = agents_a2a_list_task_sessions( $input, $channels );
 		if ( is_wp_error( $sessions ) ) {
 			return $sessions;
 		}
@@ -193,6 +195,11 @@ function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_siz
 			'source'       => $metadata['platform'] ?? null,
 			'messageCount' => agents_api_numeric_to_int( $session['message_count'] ?? null ),
 		);
+
+		$channel = agents_a2a_task_channel( $session, $channels );
+		if ( null !== $channel ) {
+			$task['metadata']['channel'] = $channel;
+		}
 		if ( $history_length > 0 ) {
 			// Only the built-in stores guarantee that their message cursor is an index.
 			$store           = $context['store'];
@@ -222,10 +229,11 @@ function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_siz
  * Collect summaries in the principal's own scope and in their readable channels.
  * The session list has no count query; scan its summary pages for exact totalSize.
  *
- * @param array<string,mixed> $input Canonical session ability input.
+ * @param array<string,mixed>                $input    Canonical session ability input.
+ * @param array<int,array<string,mixed>|null> $channels Request-local channel rows, populated during discovery.
  * @return list<array<string,mixed>>|\WP_Error
  */
-function agents_a2a_list_task_sessions( array $input ): array|\WP_Error {
+function agents_a2a_list_task_sessions( array $input, array &$channels ): array|\WP_Error {
 	$scopes = array( $input );
 	if ( null !== WP_Agent_Channel_Owner_Access::store() && agents_channel_read_permission( $input ) ) {
 		$cursor = 0;
@@ -238,11 +246,14 @@ function agents_a2a_list_task_sessions( array $input ): array|\WP_Error {
 				return $page;
 			}
 			foreach ( is_array( $page['channels'] ?? null ) ? $page['channels'] : array() as $row ) {
-				$channel  = agents_conversation_sessions_array_value( $row );
-				$scopes[] = $input + array(
+				$channel = agents_conversation_sessions_array_value( $row );
+				$id      = agents_api_numeric_to_int( $channel['id'] ?? null );
+
+				$channels[ $id ] = $channel;
+				$scopes[]        = $input + array(
 					'session_owner' => array(
 						'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
-						'key'  => agents_api_scalar_to_string( $channel['id'] ?? null ),
+						'key'  => (string) $id,
 					),
 				);
 			}
@@ -288,6 +299,60 @@ function agents_a2a_list_task_sessions( array $input ): array|\WP_Error {
 		return 0 !== $order ? $order : strcmp( agents_api_scalar_to_string( $b['session_id'] ), agents_api_scalar_to_string( $a['session_id'] ) );
 	} );
 	return $sessions;
+}
+
+/**
+ * Project display fields for the channel of an already-authorized session.
+ *
+ * @param array<string,mixed>                $session  Canonical session summary.
+ * @param array<int,array<string,mixed>|null> $channels Request-local channel rows.
+ * @return array<string,mixed>|null
+ */
+function agents_a2a_task_channel( array $session, array &$channels ): ?array {
+	$owner = agents_conversation_sessions_row_owner( $session );
+	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE !== ( $owner['type'] ?? null ) ) {
+		return null;
+	}
+
+	$channel = agents_a2a_task_channel_row( (int) $owner['key'], $channels );
+	if ( null === $channel ) {
+		return null;
+	}
+
+	$parent = agents_a2a_task_channel_row( agents_api_numeric_to_int( $channel['parent_id'] ?? null ), $channels );
+	return agents_a2a_task_channel_identity( $channel ) + array(
+		'kind'   => agents_api_scalar_to_string( $channel['kind'] ),
+		'parent' => null === $parent ? null : agents_a2a_task_channel_identity( $parent ),
+	);
+}
+
+/**
+ * @param int                                $id       Channel ID.
+ * @param array<int,array<string,mixed>|null> $channels Request-local channel rows, including misses.
+ * @return array<string,mixed>|null
+ */
+function agents_a2a_task_channel_row( int $id, array &$channels ): ?array {
+	if ( $id < 1 ) {
+		return null;
+	}
+	if ( ! array_key_exists( $id, $channels ) ) {
+		$channels[ $id ] = WP_Agent_Channel_Owner_Access::store()?->get_channel( $id );
+	}
+	return $channels[ $id ];
+}
+
+/**
+ * @param array<string,mixed> $channel Channel store row.
+ * @return array{id:string,connector:string,externalId:string,name:?string}
+ */
+function agents_a2a_task_channel_identity( array $channel ): array {
+	$name = agents_api_scalar_to_string( $channel['name'] );
+	return array(
+		'id'         => agents_api_scalar_to_string( $channel['id'] ),
+		'connector'  => agents_api_scalar_to_string( $channel['connector'] ),
+		'externalId' => agents_api_scalar_to_string( $channel['external_id'] ),
+		'name'       => '' === $name ? null : $name,
+	);
 }
 
 /** @param array<string,mixed> $session Canonical session summary. */

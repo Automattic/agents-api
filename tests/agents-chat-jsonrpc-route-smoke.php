@@ -20,6 +20,10 @@ echo "agents-chat-jsonrpc-route-smoke\n";
 
 require_once __DIR__ . '/agents-api-smoke-helpers.php';
 
+if ( extension_loaded( 'pdo_sqlite' ) ) {
+	require_once __DIR__ . '/fixtures/conversation-sqlite.php';
+}
+
 $GLOBALS['__agents_api_smoke_current_user_id'] = 7;
 $GLOBALS['__agents_api_smoke_routes']          = array();
 $GLOBALS['__agents_api_smoke_abilities']       = array();
@@ -64,6 +68,12 @@ if ( ! function_exists( 'rest_ensure_response' ) ) {
 if ( ! function_exists( 'register_rest_route' ) ) {
 	function register_rest_route( string $namespace, string $route, array $args ): void {
 		$GLOBALS['__agents_api_smoke_routes'][ $namespace . $route ] = $args;
+	}
+}
+
+if ( ! function_exists( 'sanitize_key' ) ) {
+	function sanitize_key( string $key ): string {
+		return preg_replace( '/[^a-z0-9_-]/', '', strtolower( $key ) );
 	}
 }
 
@@ -134,7 +144,9 @@ use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_request_input;
 use function AgentsAPI\AI\Connectors\agents_chat_input_schema;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Run_Control;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_prepare_turn;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_stream_turn;
@@ -467,6 +479,46 @@ foreach ( array( 'other-user', 'wrong-agent', 'missing' ) as $hidden_context ) {
 }
 foreach ( array( array( 'pageSize' => 0 ), array( 'historyLength' => -1 ), array( 'contextId' => null ), array( 'pageToken' => 'invalid' ) ) as $invalid_params ) {
 	agents_api_smoke_assert_equals( -32602, $list( $invalid_params )['error']['code'] ?? null, 'ListTasks rejects invalid ' . array_key_first( $invalid_params ), $failures, $passes );
+}
+
+if ( extension_loaded( 'pdo_sqlite' ) ) {
+	$GLOBALS['wpdb'] = new wpdb();
+	( new WP_Agent_Table_Conversation_Store() )->install_schema();
+	$channels = new WP_Agent_Channel_Store();
+	$channels->install_schema();
+	add_filter( 'agents_api_enable_default_conversation_store', static fn() => 'table' );
+	add_filter( 'agents_api_identity_links', static fn() => array( array( 'connector' => 'discord', 'external_user_id' => 'member-7' ) ) );
+	$server  = $channels->upsert_channel( 'discord', '9001', 'Community', 'channel', null, array( 'private' => 'server metadata' ) );
+	$channel = $channels->upsert_channel( 'discord', '9002', '', 'channel', $server['id'], array( 'private' => 'channel metadata' ) );
+	$channels->record_participant( $channel['id'], 'member-7' );
+	$channel_owner = array( 'type' => 'channel', 'key' => (string) $channel['id'] );
+	$store->create_named_session( 'discord-thread', $workspace, $channel_owner, 'support-agent' );
+	$store->create_named_session( 'another-discord-thread', $workspace, $channel_owner, 'support-agent' );
+
+	$expected_channel = array(
+		'id'         => (string) $channel['id'],
+		'connector'  => 'discord',
+		'externalId' => '9002',
+		'name'       => null,
+		'kind'       => 'channel',
+		'parent'     => array(
+			'id'         => (string) $server['id'],
+			'connector'  => 'discord',
+			'externalId' => '9001',
+			'name'       => 'Community',
+		),
+	);
+	$GLOBALS['wpdb']->reads = array();
+	$tasks = array_column( $list( array() )['result']['tasks'], null, 'id' );
+	agents_api_smoke_assert_equals( $expected_channel, $tasks['discord-thread']['metadata']['channel'] ?? null, 'ListTasks projects only display fields for the channel and its parent', $failures, $passes );
+	agents_api_smoke_assert_equals( $expected_channel, $tasks['another-discord-thread']['metadata']['channel'] ?? null, 'ListTasks projects the same channel for another thread', $failures, $passes );
+	$parent_reads = array_filter( $GLOBALS['wpdb']->reads, static fn( string $sql ): bool => str_contains( $sql, 'WHERE c.id IN (' . $server['id'] . ')' ) );
+	agents_api_smoke_assert_equals( 1, count( $parent_reads ), 'ListTasks resolves a shared parent only once per request', $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'title' => null, 'source' => 'studio', 'messageCount' => 4 ), $tasks['latest']['metadata'] ?? null, 'ListTasks leaves user-owned task metadata unchanged', $failures, $passes );
+	$thread = $list( array( 'contextId' => 'discord-thread' ) )['result']['tasks'][0] ?? null;
+	agents_api_smoke_assert_equals( $expected_channel, $thread['metadata']['channel'] ?? null, 'ListTasks projects channel metadata when filtering by context ID', $failures, $passes );
+} else {
+	echo "  SKIP ListTasks channel metadata: pdo_sqlite is not available.\n";
 }
 
 $queued = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'queued-run' ) ), 'support-agent' ) );
