@@ -400,7 +400,12 @@ $store = new class() implements WP_Agent_Named_Conversation_Store {
 	}
 
 	public function append_messages( string $session_id, array $messages ): bool {
-		return false;
+		if ( ! isset( $this->sessions[ $session_id ] ) ) {
+			return false;
+		}
+		$this->sessions[ $session_id ]['messages']      = array_merge( $this->sessions[ $session_id ]['messages'], $messages );
+		$this->sessions[ $session_id ]['message_count'] = count( $this->sessions[ $session_id ]['messages'] );
+		return true;
 	}
 
 	public function get_session( string $session_id, bool $include_messages = true ): ?array {

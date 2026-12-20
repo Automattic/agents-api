@@ -506,6 +506,29 @@ class WP_Agent_Message {
 		return $type;
 	}
 
+	/**
+	 * Stamp a turn message with its server-resolved author.
+	 *
+	 * @param array<string,mixed> $message Canonical message.
+	 * @param string              $agent_slug Answering agent.
+	 * @param int                 $user_id Acting WordPress user, or zero.
+	 * @return array<string,mixed>
+	 */
+	public static function with_turn_author( array $message, string $agent_slug, int $user_id ): array {
+		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+		unset( $metadata['agent_slug'], $metadata['author_id'], $metadata['author_display_name'], $metadata['author_is_bot'] );
+		if ( 'user' === ( $message['role'] ?? null ) && self::TYPE_TOOL_RESULT !== self::type( $message ) ) {
+			$user                            = $user_id > 0 && function_exists( 'get_userdata' ) ? get_userdata( $user_id ) : false;
+			$metadata['author_id']           = (string) $user_id;
+			$metadata['author_display_name'] = $user instanceof \WP_User ? $user->display_name : '';
+			$metadata['author_is_bot']       = false;
+		} elseif ( '' !== $agent_slug ) {
+			$metadata['agent_slug'] = $agent_slug;
+		}
+		$message['metadata'] = $metadata;
+		return $message;
+	}
+
 	private static function string_value( mixed $value ): string {
 		return is_int( $value ) || is_float( $value ) || is_string( $value ) || is_bool( $value ) ? (string) $value : '';
 	}

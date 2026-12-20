@@ -121,6 +121,7 @@ require_once __DIR__ . '/../src/Transcripts/class-wp-agent-named-conversation-st
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-lock.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-searchable-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-principal-searchable-conversation-store.php';
+require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-summary-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-cpt-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-table-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-store-migrator.php';

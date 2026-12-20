@@ -29,7 +29,7 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		}
 		if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 			$slug = self::principal_agent_slug( $principal );
-			return null !== $slug && ( null === $session || ( $session['agent_slug'] ?? null ) === $slug );
+			return null !== $slug && ( null === $session || in_array( $slug, WP_Agent_Conversation_Sessions::participating_agents( $session ), true ) );
 		}
 		$connector = agents_conversation_sessions_string_value( $channel['connector'] );
 		return $store->has_participant( $id, self::identities( $principal )[ $connector ] ?? array() );
@@ -37,6 +37,10 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 
 	/** @inheritDoc */
 	public function can_append( WP_Agent_Execution_Principal $principal, array $owner, ?array $session = null ): bool {
+		if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source && null !== $session ) {
+			$slug = self::principal_agent_slug( $principal );
+			return null !== $slug && ( $session['agent_slug'] ?? null ) === $slug && $this->can_read( $principal, $owner );
+		}
 		return $this->can_read( $principal, $owner, $session );
 	}
 

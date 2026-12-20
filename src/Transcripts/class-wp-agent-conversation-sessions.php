@@ -74,6 +74,24 @@ final class WP_Agent_Conversation_Sessions {
 		return 'user' === $owner['type'] && is_scalar( $user_id ) && (int) $user_id === (int) $owner['key'];
 	}
 
+	/**
+	 * Return the starting agent and distinct agents attributed in a loaded transcript.
+	 *
+	 * @param array<string,mixed> $session Session with its messages included.
+	 * @return list<string>
+	 */
+	public static function participating_agents( array $session ): array {
+		$starter = self::string_value( $session['agent_slug'] ?? '' );
+		$slugs   = '' === $starter ? array() : array( $starter );
+		foreach ( is_array( $session['messages'] ?? null ) ? $session['messages'] : array() as $message ) {
+			$slug = is_array( $message ) && is_array( $message['metadata'] ?? null ) ? $message['metadata']['agent_slug'] ?? null : null;
+			if ( is_string( $slug ) && '' !== $slug && ! in_array( $slug, $slugs, true ) ) {
+				$slugs[] = $slug;
+			}
+		}
+		return $slugs;
+	}
+
 	private static function string_value( mixed $value ): string {
 		return is_scalar( $value ) ? (string) $value : '';
 	}

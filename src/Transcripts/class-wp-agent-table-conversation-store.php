@@ -31,7 +31,7 @@ defined( 'ABSPATH' ) || exit;
  * those queries use stays short regardless of identifier lengths. The lock is
  * a single conditional UPDATE on the session row.
  */
-final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversation_Store, WP_Agent_Principal_Searchable_Conversation_Store, WP_Agent_Conversation_Lock {
+final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversation_Store, WP_Agent_Principal_Searchable_Conversation_Store, WP_Agent_Conversation_Lock, WP_Agent_Conversation_Summary_Store {
 
 	public const TABLE_SUFFIX = 'agents_api_sessions';
 
@@ -408,16 +408,24 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		);
 	}
 
-	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool {
+	/**
+	 * Update session summary fields without touching the transcript.
+	 *
+	 * @param array<mixed> $metadata Session metadata.
+	 */
+	public function update_session_summary( string $session_id, array $metadata, string $provider, string $model ): bool {
+		return $this->write_session_summary( $session_id, $metadata, $provider, $model, null, self::now() );
+	}
+
+	/** @param array<mixed> $metadata Session metadata. */
+	private function write_session_summary( string $session_id, array $metadata, string $provider, string $model, ?string $provider_response_id, string $now ): bool {
 		$metadata_json = wp_json_encode( $metadata );
 		if ( ! is_string( $metadata_json ) ) {
 			return false;
 		}
 
-		$messages = array_values( $messages );
-		$now      = self::now();
-		$sql      = 'UPDATE %i SET metadata = %s, updated_gmt = %s, last_activity_gmt = %s';
-		$values   = array( $this->table_name(), $metadata_json, $now, $now );
+		$sql    = 'UPDATE %i SET metadata = %s, updated_gmt = %s, last_activity_gmt = %s';
+		$values = array( $this->table_name(), $metadata_json, $now, $now );
 		if ( '' !== $provider ) {
 			$sql     .= ', provider = %s';
 			$values[] = $provider;
@@ -432,10 +440,15 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		}
 		$sql     .= ' WHERE session_id = %s';
 		$values[] = $session_id;
+		return false !== $this->execute( $this->db()->prepare( $sql, ...$values ) );
+	}
 
+	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool {
+		$messages = array_values( $messages );
+		$now      = self::now();
 		return $this->transaction(
-			function () use ( $session_id, $sql, $values, $messages, $now ): bool {
-				if ( false === $this->execute( $this->db()->prepare( $sql, ...$values ) ) ) {
+			function () use ( $session_id, $messages, $metadata, $provider, $model, $provider_response_id, $now ): bool {
+				if ( ! $this->write_session_summary( $session_id, $metadata, $provider, $model, $provider_response_id, $now ) ) {
 					return false;
 				}
 				// The summary update holds the session row lock. Replace a

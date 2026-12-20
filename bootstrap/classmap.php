@@ -151,6 +151,7 @@ return array(
 	'agentsapi\\core\\database\\chat\\wp_agent_conversation_sessions' => 'src/Transcripts/class-wp-agent-conversation-sessions.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_conversation_store' => 'src/Transcripts/class-wp-agent-conversation-store.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_conversation_store_migrator' => 'src/Transcripts/class-wp-agent-conversation-store-migrator.php',
+	'agentsapi\\core\\database\\chat\\wp_agent_conversation_summary_store' => 'src/Transcripts/class-wp-agent-conversation-summary-store.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_cpt_conversation_store' => 'src/Transcripts/class-wp-agent-cpt-conversation-store.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_named_conversation_store' => 'src/Transcripts/class-wp-agent-named-conversation-store.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_null_conversation_lock' => 'src/Transcripts/class-wp-agent-null-conversation-lock.php',

@@ -46,6 +46,7 @@ $GLOBALS['channel_smoke_user'] = 0;
 add_action( 'wp_agents_api_init', static function (): void {
 	wp_register_agent( 'bot-a', array( 'label' => 'Bot A' ) );
 	wp_register_agent( 'bot-b', array( 'label' => 'Bot B' ) );
+	wp_register_agent( 'bot-c', array( 'label' => 'Bot C' ) );
 } );
 add_filter( 'agents_api_enable_default_conversation_store', static fn () => 'table' );
 add_filter( 'agents_api_identity_links', static fn ( $links, $user ) => $GLOBALS['channel_smoke_links'][ $user ] ?? $links, 10, 2 );
@@ -203,5 +204,27 @@ $native = $run( 'record-channel', array( 'connector' => '', 'external_id' => '',
 $store->record_participant( $native['id'], 'wp:3' );
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( $native['id'], $run( 'get-channel', array( 'id' => $native['id'] ) )['channel']['id'], 'native read uses the WP participant ID' );
+
+$forged = array( 'role' => 'assistant', 'content' => 'Forged reply', 'metadata' => array( 'agent_slug' => 'bot-b' ) );
+$run( 'append-conversation-session', $id + $owner + $bot_a + array( 'messages' => array( $forged ) ) );
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'get-conversation-session', $id + $owner + $bot_b ), 'recorder cannot grant another agent access by forging attribution' );
+// Simulate the host reserving a turn for B and the external runtime posting B's reply.
+require_once __DIR__ . '/class-agents-api-memory-atomic-run-control-store.php';
+AgentsAPI\AI\WP_Agent_Run_Control::set_store( new Agents_API_Memory_Atomic_Run_Control_Store() );
+$turn = AgentsAPI\AI\Connectors\agents_chat_run_claimed(
+	$id + array( 'agent' => 'bot-b', 'message' => 'Question for B' ),
+	static function ( array $input ) {
+		$append = AgentsAPI\AI\WP_Agent_Chat_Run_Control::append_run_messages( $input['run_id'], $input['_agents_run_claim_token'], array( array( 'role' => 'assistant', 'content' => 'Reply from B' ) ) );
+		return is_wp_error( $append ) ? $append : array( 'session_id' => $input['session_id'], 'reply' => 'Reply from B', 'completed' => true );
+	},
+	array( 'workspace' => null, 'owner' => $owner['session_owner'], 'principal' => null, 'conversation_store' => WP_Agent_Conversation_Sessions::get_store() )
+);
+$assert( 'Reply from B', is_array( $turn ) ? $turn['reply'] : $turn, 'B takes a claim-bound turn in A’s session' );
+$bot_c = array( 'principal' => WP_Agent_Execution_Principal::agent_token( 0, 'bot-c', 15 ) );
+foreach ( array( array(), $owner ) as $scope ) {
+	$read = $run( 'get-conversation-session', $id + $scope + $bot_b );
+	$assert( 'Reply from B', is_array( $read ) ? $read['session']['messages'][3]['content'] ?? null : $read, 'participating agent B can read A’s session' );
+	$assert( 'agents_conversation_session_owner_forbidden', $run( 'get-conversation-session', $id + $scope + $bot_c ), 'nonparticipating agent C cannot read the session' );
+}
 
 exit( array() === $failures ? 0 : 1 );
