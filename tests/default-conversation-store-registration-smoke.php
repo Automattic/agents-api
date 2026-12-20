@@ -127,10 +127,13 @@ require_once __DIR__ . '/../src/Transcripts/class-wp-agent-table-conversation-st
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-store-migrator.php';
 require_once __DIR__ . '/../src/Transcripts/class-wp-agent-channel-store.php';
 require_once __DIR__ . '/../src/Transcripts/register-default-conversation-store.php';
+require_once __DIR__ . '/../src/Transcripts/class-wp-agent-response-policy.php';
+require_once __DIR__ . '/../src/Transcripts/class-wp-agent-conversation-member-store.php';
 
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Cpt_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 function smoke_assert( $expected, $actual, string $name, array &$failures, int &$passes ): void {
@@ -178,6 +181,11 @@ foreach ( array( "'posts'" => 'posts' ) as $label => $selection ) {
 	smoke_assert( WP_Agent_Cpt_Conversation_Store::class, is_object( $resolved['store'] ) ? get_class( $resolved['store'] ) : null, "{$label} resolves the CPT store", $failures, $passes );
 	smoke_assert( true, $resolved['post_type'], "{$label} registers the post type", $failures, $passes );
 }
+remove_all_filters( 'agents_api_enable_default_conversation_store' );
+add_filter( 'agents_api_enable_default_conversation_store', static fn () => 'posts' );
+$members = new WP_Agent_Conversation_Member_Store( $GLOBALS['wpdb'] );
+smoke_assert( false, WP_Agent_Conversation_Member_Store::enabled(), 'the member store stays dormant without the table backend', $failures, $passes );
+smoke_assert( 'always', $members->resolve( array( array( 'type' => 'session', 'id' => 's1' ) ), 'bot' )[0]['policy']['respond'] ?? null, 'a dormant member store still resolves the 1:1 default', $failures, $passes );
 smoke_assert( array(), $GLOBALS['__dbdelta'], 'no schema is installed for false or posts', $failures, $passes );
 
 echo "\n[3] 'table' selects the table store and installs its schema:\n";

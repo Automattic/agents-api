@@ -10,7 +10,7 @@ namespace AgentsAPI\Core\Database\Chat;
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Agents API owns this table.
 final class WP_Agent_Conversation_Member_Store {
 	public const TABLE_SUFFIX          = 'agents_api_conversation_members';
-	public const SCHEMA_VERSION        = '1';
+	public const SCHEMA_VERSION        = '2';
 	public const SCHEMA_VERSION_OPTION = 'agents_api_conversation_members_schema_version';
 	public const DEFAULT_POLICY_OPTION = 'agents_api_default_response_policy';
 
@@ -20,6 +20,14 @@ final class WP_Agent_Conversation_Member_Store {
 		/** @var \wpdb $wpdb */
 		global $wpdb;
 		$this->db = $database ?? $wpdb;
+	}
+
+	/**
+	 * The member store ships dormant, like the default conversation and channel
+	 * stores: it exists only on sites that opted into the table backend.
+	 */
+	public static function enabled(): bool {
+		return 'table' === agents_api_default_conversation_store_backend();
 	}
 
 	public function table_name(): string {
@@ -48,7 +56,8 @@ final class WP_Agent_Conversation_Member_Store {
  member varbinary(191) NOT NULL,
  policy longtext NOT NULL,
  PRIMARY KEY  (id),
- UNIQUE KEY scope_member (scope_type,scope_id,member)
+ UNIQUE KEY scope_member (scope_type,scope_id,member),
+ KEY member (member)
 ) {$collate};"
 		);
 		if ( $table !== $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $this->db->esc_like( $table ) ) ) ) {
@@ -102,6 +111,9 @@ final class WP_Agent_Conversation_Member_Store {
 
 	/** @return array<string,array<string,mixed>>|null Ordered policies keyed by member, or null on read failure. */
 	private function local_members( string $type, string $id ): ?array {
+		if ( ! self::enabled() ) {
+			return array();
+		}
 		$rows = $this->db->get_results( $this->db->prepare( 'SELECT member, policy FROM %i WHERE scope_type = %s AND scope_id = %s ORDER BY id ASC', $this->table_name(), $type, $id ), ARRAY_A );
 		if ( '' !== $this->db->last_error ) {
 			return null;
