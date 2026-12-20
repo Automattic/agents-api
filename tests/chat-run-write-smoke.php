@@ -141,7 +141,11 @@ final class Agents_API_Memory_Conversation_Store implements AgentsAPI\Core\Datab
 	}
 
 	public function append_messages( string $session_id, array $messages ): bool {
-		return false;
+		if ( ! isset( $this->sessions[ $session_id ] ) || 'session-fail' === $session_id ) {
+			return false;
+		}
+		$this->sessions[ $session_id ]['messages'] = array_merge( $this->sessions[ $session_id ]['messages'], $messages );
+		return true;
 	}
 
 	public function get_session( string $session_id, bool $include_messages = true ): ?array {
@@ -236,6 +240,11 @@ $run_id = (string) ( $pending['run_id'] ?? '' );
 $GLOBALS['__agents_api_smoke_caps']['manage_options'] = true;
 $observed = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
 agents_api_smoke_assert_equals( 'running', $observed['status'] ?? null, 'accepted-pending run stays open (not terminalized by dispatch)', $failures, $passes );
+$contending_turn = AgentsAPI\AI\Connectors\agents_chat_run_claimed(
+	array( 'agent' => 'next-agent', 'session_id' => 'session-ext', 'message' => 'Wait for the previous turn' ),
+	static fn() => throw new LogicException( 'A second handler must not run before the pending turn finishes.' )
+);
+agents_api_smoke_assert_equals( 'agents_chat_run_session_busy', $contending_turn instanceof WP_Error ? $contending_turn->get_error_code() : null, 'a pending external turn keeps another agent from starting in the session', $failures, $passes );
 
 // --- Claim-bound authorization ----------------------------------------------
 $permission = 'AgentsAPI\AI\Connectors\agents_chat_run_write_claim_permission';
@@ -297,6 +306,7 @@ agents_api_smoke_assert_equals( 2, $appended['count'] ?? null, 'append writes bo
 agents_api_smoke_assert_equals( $run_id, $appended['run_id'] ?? null, 'append echoes run id', $failures, $passes );
 agents_api_smoke_assert_equals( 'session-ext', $appended['session_id'] ?? null, 'append echoes session id', $failures, $passes );
 agents_api_smoke_assert_equals( false, $appended['cancelled'] ?? null, 'append reports no cancellation requested', $failures, $passes );
+agents_api_smoke_assert_equals( 'demo-agent', $appended['messages'][0]['metadata']['agent_slug'] ?? null, 'claim-bound append attributes the answering agent', $failures, $passes );
 $first_message_id = (string) ( $appended['messages'][0]['id'] ?? '' );
 agents_api_smoke_assert_equals( true, '' !== $first_message_id, 'appended messages get stable ids', $failures, $passes );
 agents_api_smoke_assert_equals( 'tool_call', $appended['messages'][1]['type'] ?? null, 'append normalizes typed envelopes', $failures, $passes );
@@ -398,6 +408,11 @@ agents_api_smoke_assert_equals( 'approval_required', $suspended['status'] ?? nul
 
 $completed = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'status' => 'completed' ) );
 agents_api_smoke_assert_equals( 'completed', $completed['status'] ?? null, 'runtime finalizes its run as completed', $failures, $passes );
+$next_turn = AgentsAPI\AI\Connectors\agents_chat_run_claimed(
+	array( 'agent' => 'next-agent', 'session_id' => 'session-ext', 'message' => 'Continue the thread' ),
+	static fn() => array( 'session_id' => 'session-ext', 'reply' => 'Continuing.', 'completed' => true )
+);
+agents_api_smoke_assert_equals( 'Continuing.', is_array( $next_turn ) ? $next_turn['reply'] : null, 'a synchronous turn can start after the external turn completes', $failures, $passes );
 $observed_final = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
 agents_api_smoke_assert_equals( 'completed', $observed_final['status'] ?? null, 'clients observe the terminal status', $failures, $passes );
 

@@ -168,6 +168,17 @@ namespace {
 		}
 	}
 
+	if ( ! class_exists( 'WP_User' ) ) {
+		class WP_User {
+			public string $display_name = 'Chat User';
+		}
+	}
+	if ( ! function_exists( 'get_userdata' ) ) {
+		function get_userdata( int $id ): WP_User|false {
+			return 17 === $id ? new WP_User() : false;
+		}
+	}
+
 	// --- Minimal Abilities API doubles so the ability tool executor can dispatch. ---
 	if ( ! class_exists( 'WP_Ability' ) ) {
 		class WP_Ability {
@@ -447,7 +458,11 @@ namespace {
 		}
 
 		public function append_messages( string $session_id, array $messages ): bool {
-			return false;
+			if ( ! isset( $this->sessions[ $session_id ] ) ) {
+				return false;
+			}
+			$this->sessions[ $session_id ]['messages'] = array_merge( $this->sessions[ $session_id ]['messages'], $messages );
+			return true;
 		}
 
 		public function get_session( string $session_id, bool $include_messages = true ): ?array {
@@ -1024,6 +1039,7 @@ namespace {
 	add_filter( 'wp_agent_conversation_store', $store_filter );
 	$principal_store->sessions['stored-history-session'] = array(
 		'session_id' => 'stored-history-session',
+		'agent_slug' => 'history-brain',
 		'messages'   => array( \AgentsAPI\AI\WP_Agent_Message::text( 'assistant', 'Authoritative stored answer' ) ),
 	);
 	$stored_history_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
@@ -1036,6 +1052,7 @@ namespace {
 	);
 	agents_api_smoke_assert_equals( 'History received.', $stored_history_output['reply'] ?? '', 'stored history turn completes', $failures, $passes );
 	agents_api_smoke_assert_equals( array( 'Authoritative stored answer', 'Current stored question' ), array_column( $history_turns[1] ?? array(), 'content' ), 'authoritative store history replaces caller-supplied backscroll', $failures, $passes );
+	agents_api_smoke_assert_equals( 'assistant', $history_turns[1][0]['role'] ?? null, 'legacy unattributed replies remain assistant turns for the starting agent', $failures, $passes );
 	unset( $principal_store->sessions['stored-history-session'] );
 	$runtime_principal = \AgentsAPI\AI\WP_Agent_Execution_Principal::runtime(
 		'contained-runtime',
@@ -1067,6 +1084,61 @@ namespace {
 	$GLOBALS['__chat_handler_user_id'] = 0;
 	agents_api_smoke_assert_equals( false, $user_output instanceof WP_Error, 'user-owned dispatch remains compatible', $failures, $passes );
 	agents_api_smoke_assert_equals( 17, $principal_store->user_creations[0] ?? 0, 'user-owned dispatch retains the legacy integer-user store method', $failures, $passes );
+
+	echo "\n[2d] Agents share one attributed transcript:\n";
+	$GLOBALS['__chat_handler_user_id'] = 17;
+	$registry->register( 'second-brain', array( 'label' => 'Second Brain', 'default_config' => array( 'provider' => 'fake-provider', 'model' => 'fake-model' ) ) );
+	$second_history = array();
+	$interleave     = false;
+	add_filter( 'wp_agent_provider_turn_dispatch', static function ( $dispatcher, $request ) use ( $make_result, $principal_store, &$second_history, &$interleave ) {
+		if ( ! $request instanceof \AgentsAPI\AI\WP_Agent_Provider_Turn_Request || 'second-brain' !== ( $request->context()['agent_slug'] ?? '' ) ) {
+			return $dispatcher;
+		}
+		return static function () use ( $request, $make_result, $principal_store, &$second_history, &$interleave ) {
+			$second_history = $request->messages();
+			if ( $interleave ) {
+				$principal_store->append_messages( $request->context()['session_id'], array( \AgentsAPI\AI\WP_Agent_Message::text( 'user', 'Interleaved message' ) ) );
+			}
+			return $make_result( 'Second answer.', array(), array( 2, 2, 4 ) );
+		};
+	}, 10, 2 );
+	$first_turn = AgentsAPI\AI\Connectors\agents_chat_dispatch( array( 'agent' => 'history-brain', 'message' => 'First question' ) );
+	$shared_id  = is_array( $first_turn ) ? $first_turn['session_id'] : '';
+	AgentsAPI\AI\Connectors\agents_chat_dispatch( array( 'agent' => 'second-brain', 'message' => 'Second question', 'session_id' => $shared_id ) );
+	$shared = $principal_store->get_session( $shared_id ) ?? array();
+	$items  = $shared['messages'] ?? array();
+	agents_api_smoke_assert_equals( array( 'First question', 'History received.', 'Second question', 'Second answer.' ), array_column( $items, 'content' ), 'both agents append a complete turn in order', $failures, $passes );
+	agents_api_smoke_assert_equals( 'history-brain', $shared['agent_slug'] ?? null, 'session retains its starting agent', $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'history-brain', 'second-brain' ), array_column( array_column( $items, 'metadata' ), 'agent_slug' ), 'each assistant message identifies its own agent', $failures, $passes );
+	agents_api_smoke_assert_equals( array( '17', 'Chat User', false ), array( $items[0]['metadata']['author_id'] ?? null, $items[0]['metadata']['author_display_name'] ?? null, $items[0]['metadata']['author_is_bot'] ?? null ), 'first user message stores the recorded author fields', $failures, $passes );
+	agents_api_smoke_assert_equals( '17', $items[2]['metadata']['author_id'] ?? null, 'second user message identifies the acting user', $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'user', '[history-brain]: History received.' ), array( $second_history[1]['role'] ?? null, $second_history[1]['content'] ?? null ), 'second agent sees the first reply as attributed context', $failures, $passes );
+	$interleave = true;
+	AgentsAPI\AI\Connectors\agents_chat_dispatch( array( 'agent' => 'second-brain', 'message' => 'Third question', 'session_id' => $shared_id ) );
+	$items = $principal_store->get_session( $shared_id )['messages'] ?? array();
+	agents_api_smoke_assert_equals( array( 'Interleaved message', 'Third question', 'Second answer.' ), array_column( array_slice( $items, 4 ), 'content' ), 'writer appending during provider dispatch survives turn persistence', $failures, $passes );
+	agents_api_smoke_assert_equals( 'assistant', $second_history[3]['role'] ?? null, 'the answering agent still sees its own reply as assistant', $failures, $passes );
+
+	$async_claim = '';
+	$async_turn  = AgentsAPI\AI\Connectors\agents_chat_run_claimed(
+		array( 'agent' => 'history-brain', 'message' => 'Async question' ),
+		static function ( array $input ) use ( $principal_store, &$async_claim ): array {
+			$async_claim = $input['_agents_run_claim_token'];
+			$workspace   = \AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' );
+			return array( 'session_id' => $principal_store->create_session( $workspace, 17, 'history-brain' ), 'status' => 'pending', 'completed' => false );
+		}
+	);
+	if ( is_array( $async_turn ) ) {
+		$run_id = $async_turn['run_id'];
+		\AgentsAPI\AI\WP_Agent_Chat_Run_Control::append_run_messages( $run_id, $async_claim, array( array( 'role' => 'user', 'content' => 'Async question' ), array( 'role' => 'assistant', 'content' => 'Async answer' ) ) );
+		\AgentsAPI\AI\WP_Agent_Chat_Run_Control::set_run_status( $run_id, $async_claim, 'completed' );
+		$interleave = false;
+		AgentsAPI\AI\Connectors\agents_chat_dispatch( array( 'agent' => 'second-brain', 'message' => 'Sync follow-up', 'session_id' => $async_turn['session_id'] ) );
+	}
+	$items = is_array( $async_turn ) ? $principal_store->get_session( $async_turn['session_id'] )['messages'] ?? array() : array();
+	agents_api_smoke_assert_equals( array( 'Async question', 'Async answer', 'Sync follow-up', 'Second answer.' ), array_column( $items, 'content' ), 'a native turn preserves the preceding asynchronous turn', $failures, $passes );
+	agents_api_smoke_assert_equals( '[history-brain]: Async answer', $second_history[1]['content'] ?? null, 'the native turn sees the completed asynchronous reply', $failures, $passes );
+	$GLOBALS['__chat_handler_user_id'] = 0;
 
 	echo "\n[3] Error contracts: empty message, unknown agent, missing provider:\n";
 	$empty = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => '   ' ) );

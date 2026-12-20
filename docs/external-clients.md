@@ -319,6 +319,8 @@ array(
 )
 ```
 
+To switch agents, keep the returned `session_id` and change `agent` on the next turn. The caller still needs permission to chat with the new agent. A session keeps its starting agent; stored replies and tool messages identify the answering agent in `metadata.agent_slug`. The native handler gives the answering agent the whole thread and presents other agents' replies as attributed context rather than as its own words. If a turn is still running, wait for it to finish before starting another turn in the same session.
+
 The bridge-ready input preserves those fields and adds optional metadata:
 
 ```php

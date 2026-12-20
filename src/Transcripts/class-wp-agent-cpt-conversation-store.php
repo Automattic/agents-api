@@ -39,7 +39,7 @@ defined( 'ABSPATH' ) || exit;
  * an atomic `add_post_meta($unique=true)` fast path plus a compare-and-swap
  * `$wpdb->update()` slow path for expired-lock reclamation.
  */
-final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversation_Store, WP_Agent_Conversation_Lock {
+final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversation_Store, WP_Agent_Conversation_Lock, WP_Agent_Conversation_Summary_Store {
 
 	public const POST_TYPE = 'agents_api_session';
 
@@ -198,6 +198,21 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 		if ( null === $post || ! $this->write_messages( $post, array_values( $messages ) ) ) {
 			return false;
 		}
+		return $this->write_session_summary( $post, $metadata, $provider, $model, $provider_response_id );
+	}
+
+	/**
+	 * Update session summary fields without touching the transcript.
+	 *
+	 * @param array<mixed> $metadata Session metadata.
+	 */
+	public function update_session_summary( string $session_id, array $metadata, string $provider, string $model ): bool {
+		$post = $this->find_post_by_session_id( $session_id );
+		return null !== $post && $this->write_session_summary( $post, $metadata, $provider, $model, null );
+	}
+
+	/** @param array<mixed> $metadata Session metadata. */
+	private function write_session_summary( \WP_Post $post, array $metadata, string $provider, string $model, ?string $provider_response_id ): bool {
 		update_post_meta( $post->ID, self::META_METADATA, wp_json_encode( $metadata ) );
 		if ( '' !== $provider ) {
 			update_post_meta( $post->ID, self::META_PROVIDER, $provider );

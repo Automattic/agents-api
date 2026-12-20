@@ -316,15 +316,19 @@ function agents_append_conversation_session( array $input ) {
 	$owner      = agents_conversation_sessions_row_owner( $session ) ?? $context['owner'];
 	$slug       = WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] );
 	$trusted    = null !== $slug && ( $session['agent_slug'] ?? null ) === $slug;
-	if ( ! $trusted ) {
-		// Do not persist unverified author claims that a later move could backfill.
-		foreach ( $page as &$item ) {
-			if ( is_array( $item['metadata'] ?? null ) ) {
-				unset( $item['metadata']['author_id'], $item['metadata']['author_display_name'], $item['metadata']['author_is_bot'] );
-			}
+	foreach ( $page as &$item ) {
+		if ( ! is_array( $item['metadata'] ?? null ) ) {
+			continue;
 		}
-		unset( $item );
+		// Recorder author claims may backfill people, but never grant access to another agent.
+		if ( ! $trusted || ( $item['metadata']['agent_slug'] ?? null ) !== $slug ) {
+			unset( $item['metadata']['agent_slug'] );
+		}
+		if ( ! $trusted ) {
+			unset( $item['metadata']['author_id'], $item['metadata']['author_display_name'], $item['metadata']['author_is_bot'] );
+		}
 	}
+	unset( $item );
 	if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
 		$channels = $trusted && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Owner_Access::store() : null;
 		$appended = $store->append_messages_with_owner(
@@ -714,6 +718,15 @@ function agents_conversation_sessions_owned_session( string $session_id, array $
 	$matches_workspace = agents_conversation_sessions_session_matches_workspace( $session, $workspace );
 	$matches_owner     = agents_conversation_sessions_session_matches_owner( $session, $context['owner'] );
 	$actual_owner      = agents_conversation_sessions_row_owner( $session );
+	if ( $matches_workspace && WP_Agent_Channel_Owner_Access::OWNER_TYPE === ( $actual_owner['type'] ?? null ) && 'read' === $context['operation'] ) {
+		$slug = WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] );
+		if ( null !== $slug && ( $session['agent_slug'] ?? null ) !== $slug ) {
+			$transcript = $context['store']->get_session( $session_id );
+			if ( is_array( $transcript ) && agents_conversation_sessions_row_owner( $transcript ) === $actual_owner && agents_conversation_sessions_session_matches_workspace( $transcript, $workspace ) ) {
+				$session['messages'] = $transcript['messages'] ?? array();
+			}
+		}
+	}
 	if ( ! $matches_owner && null !== $actual_owner && WP_Agent_Execution_Principal::OWNER_TYPE_USER !== $actual_owner['type'] ) {
 		if ( $matches_workspace && $allow_shared_lookup && ! $context['explicit_owner'] && agents_conversation_session_owner_allowed( $context['principal'], $actual_owner, $context['operation'], $session ) ) {
 			return $session;

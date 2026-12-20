@@ -38,16 +38,19 @@
 namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Conversation_Loop;
+use AgentsAPI\AI\WP_Agent_Conversation_Request;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\AI\WP_Agent_Runtime_Profile;
 use AgentsAPI\AI\WP_Agent_Tool_Pair_Validator;
+use AgentsAPI\AI\WP_Agent_Transcript_Persister;
 use AgentsAPI\AI\Tools\WP_Agent_Ability_Tool_Executor;
 use AgentsAPI\AI\Tools\WP_Agent_Default_Chat_Tool_Executor;
 use AgentsAPI\AI\Tools\WP_Agent_Tool_Declaration;
 use AgentsAPI\AI\Tools\WP_Agent_Tool_Executor_Registry;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Summary_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
@@ -175,18 +178,25 @@ class WP_Agent_Default_Chat_Handler {
 			}
 		}
 
-		$store      = WP_Agent_Conversation_Sessions::get_store( $input );
-		$session_id = is_string( $input['session_id'] ?? null ) ? trim( $input['session_id'] ) : '';
-		$messages   = array();
+		$store           = WP_Agent_Conversation_Sessions::get_store( $input );
+		$session_id      = is_string( $input['session_id'] ?? null ) ? trim( $input['session_id'] ) : '';
+		$messages        = array();
+		$persist_session = false;
 
 		if ( $store instanceof WP_Agent_Conversation_Store ) {
 			$loaded = ( '' !== $session_id ) ? $store->get_session( $session_id ) : null;
-			if ( is_array( $loaded ) && is_array( $loaded['messages'] ?? null ) ) {
-				$messages = $loaded['messages'];
+			if ( is_array( $loaded ) ) {
+				if ( ! is_array( $loaded['messages'] ?? null ) ) {
+					return new \WP_Error( 'agents_chat_run_session_unreadable', 'The conversation transcript could not be read.' );
+				}
+				$starter         = is_string( $loaded['agent_slug'] ?? null ) ? $loaded['agent_slug'] : $agent_slug;
+				$messages        = self::history_for_agent( WP_Agent_Message::normalize_many( $loaded['messages'] ), $starter, $agent_slug );
+				$persist_session = true;
 			} else {
 				$created = self::create_session( $store, $agent_slug, $input );
 				if ( '' !== $created ) {
-					$session_id = $created;
+					$session_id      = $created;
+					$persist_session = true;
 				}
 			}
 		}
@@ -234,8 +244,8 @@ class WP_Agent_Default_Chat_Handler {
 			return new \WP_Error( 'agents_chat_structured_output_incompatible', 'Structured output requires a no-tools, non-streaming turn.', array( 'status' => 400 ) );
 		}
 
-		$messages = array_merge( $messages, $input_messages );
-		$messages = WP_Agent_Message::normalize_many( $messages );
+		$history_count = count( $messages );
+		$messages      = WP_Agent_Message::normalize_many( array_merge( $messages, $input_messages ) );
 
 		$loop_options = array(
 			'system_prompt' => $system_prompt,
@@ -278,26 +288,72 @@ class WP_Agent_Default_Chat_Handler {
 			$loop_options['on_provider_delta'] = $delta_sink;
 		}
 
-		$result = WP_Agent_Conversation_Loop::run_conversation(
-			$messages,
-			$tool_declarations,
-			$provider,
-			$model,
-			$loop_options
-		);
+		if ( $persist_session && $store instanceof WP_Agent_Conversation_Store ) {
+			$user_id = self::resolve_user_id( $input );
 
-		if ( $store instanceof WP_Agent_Conversation_Store ) {
-			$final_messages = is_array( $result['messages'] ?? null ) ? $result['messages'] : $messages;
-			$store->update_session(
-				$session_id,
-				$final_messages,
-				self::session_metadata( $result ),
-				$provider,
-				$model
-			);
+			// The loop persists before publishing terminal run status. Keep the
+			// session reserved until the turn tail is visible to the next agent.
+			$persist = static function ( array $final_messages, array $result, bool $append ) use ( $store, $session_id, $agent_slug, $user_id, $history_count, $provider, $model ): string {
+				if ( $append ) {
+					$turn_messages = array_map(
+						static fn( array $message ): array => WP_Agent_Message::with_turn_author( $message, $agent_slug, $user_id ),
+						WP_Agent_Message::normalize_many( array_slice( $final_messages, $history_count ) )
+					);
+					foreach ( array_chunk( $turn_messages, 100 ) as $page ) {
+						if ( ! $store->append_messages( $session_id, $page ) ) {
+							throw new \RuntimeException( 'The conversation store rejected the transcript write.' );
+						}
+					}
+				}
+				if ( $store instanceof WP_Agent_Conversation_Summary_Store ) {
+					$store->update_session_summary( $session_id, self::session_metadata( agents_chat_string_keyed_array( $result ) ), $provider, $model );
+				}
+				return $session_id;
+			};
+
+			$loop_options['transcript_persister'] = new class( $persist ) implements WP_Agent_Transcript_Persister {
+				private bool $appended = false;
+
+				/** @param \Closure(array<mixed>, array<mixed>, bool):string $persist Turn persistence callback. */
+				public function __construct( private \Closure $persist ) {}
+
+				public function persist( array $messages, WP_Agent_Conversation_Request $request, array $result ): string {
+					// A terminal cancellation correction must not append the tail again.
+					$id             = ( $this->persist )( $messages, $result, ! $this->appended );
+					$this->appended = true;
+					return $id;
+				}
+			};
 		}
 
+		$result = WP_Agent_Conversation_Loop::run_conversation( $messages, $tool_declarations, $provider, $model, $loop_options );
 		return self::to_canonical_output( $session_id, $result, $runtime_profile );
+	}
+
+	/**
+	 * Project other agents' replies and tool exchanges as context, without
+	 * changing the stored transcript or replaying their provider tool calls.
+	 *
+	 * @param array<int,array<string,mixed>> $messages Canonical history.
+	 * @return array<int,array<string,mixed>>
+	 */
+	private static function history_for_agent( array $messages, string $starter, string $agent_slug ): array {
+		foreach ( $messages as &$message ) {
+			$type = WP_Agent_Message::type( $message );
+			if ( ! in_array( $message['role'], array( 'assistant', 'model', 'tool' ), true ) && WP_Agent_Message::TYPE_TOOL_RESULT !== $type ) {
+				continue;
+			}
+			$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+			$author   = is_string( $metadata['agent_slug'] ?? null ) && '' !== $metadata['agent_slug'] ? $metadata['agent_slug'] : $starter;
+			if ( '' === $author || $author === $agent_slug ) {
+				continue;
+			}
+			$prefix  = '[' . $author . ']: ';
+			$content = $message['content'];
+			$message = WP_Agent_Message::text( 'user', is_array( $content ) ? array_merge( array( $prefix ), $content ) : $prefix . ( is_string( $content ) ? $content : '' ) );
+		}
+		unset( $message );
+		return $messages;
 	}
 
 	/**
@@ -787,17 +843,15 @@ class WP_Agent_Default_Chat_Handler {
 	 * @return int
 	 */
 	private static function resolve_user_id( array $input ): int {
-		$user_id = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
-		if ( $user_id > 0 ) {
-			return $user_id;
-		}
-
 		$principal = $input['principal'] ?? null;
+		if ( $principal instanceof WP_Agent_Execution_Principal ) {
+			return $principal->acting_user_id;
+		}
 		if ( is_array( $principal ) && is_numeric( $principal['acting_user_id'] ?? null ) ) {
 			return max( 0, (int) $principal['acting_user_id'] );
 		}
 
-		return 0;
+		return function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
 	}
 
 	/**
@@ -823,9 +877,8 @@ class WP_Agent_Default_Chat_Handler {
 		$completed = (bool) ( $result['completed'] ?? true );
 
 		return array(
-			'status'        => $completed ? 'completed' : 'processing',
-			'message_count' => is_array( $result['messages'] ?? null ) ? count( $result['messages'] ) : 0,
-			'current_turn'  => self::int_value( $result['turn_count'] ?? null ),
+			'status'       => $completed ? 'completed' : 'processing',
+			'current_turn' => self::int_value( $result['turn_count'] ?? null ),
 		);
 	}
 

@@ -274,8 +274,14 @@ class WP_Agent_Chat_Run_Control {
 						$stored_claim = self::string_value( $existing['_claim_token'] ?? '' );
 						if ( '' !== $claim_token && '' !== $stored_claim && hash_equals( $stored_claim, $claim_token ) ) {
 							if ( ! empty( $existing['_session_pending'] ) ) {
+								if ( self::has_active_session_claim( $state['runs'], $session_id, $run_id ) ) {
+									return array(
+										'state'  => $state,
+										'result' => self::session_busy(),
+									);
+								}
 								$existing['session_id'] = $session_id;
-								$existing['metadata']   = $metadata;
+								$existing['metadata']   = ( is_array( $existing['metadata'] ?? null ) ? $existing['metadata'] : array() ) + $metadata;
 								$existing['updated_at'] = self::now();
 								unset( $existing['_session_pending'] );
 								$state['runs'][ $run_id ] = $existing;
@@ -307,6 +313,12 @@ class WP_Agent_Chat_Run_Control {
 						);
 					}
 
+					if ( '' !== $claim_token && self::has_active_session_claim( $state['runs'], $session_id, $run_id ) ) {
+						return array(
+							'state'  => $state,
+							'result' => self::session_busy(),
+						);
+					}
 					$now                      = self::now();
 					$run                      = array(
 						'run_id'       => $run_id,
@@ -754,8 +766,8 @@ class WP_Agent_Chat_Run_Control {
 			}
 			unset( $message );
 		}
-		$transcript = array_merge( $target['messages'], $appended );
-		if ( ! self::persist_session_transcript( $target, $transcript ) ) {
+		$appended = array_map( static fn( array $message ): array => self::attribute_run_message( $message, $target ), $appended );
+		if ( ! $target['store']->append_messages( $target['session_id'], $appended ) ) {
 			return new \WP_Error( 'agents_chat_run_transcript_write_failed', 'The conversation store rejected the transcript write.' );
 		}
 
@@ -807,6 +819,17 @@ class WP_Agent_Chat_Run_Control {
 				}
 				$replacement['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $replacement['metadata'] ?? null ) ? $replacement['metadata'] : array() );
 			}
+			// An in-place edit is not a new contribution to the session.
+			$stored_metadata = is_array( $stored['metadata'] ?? null ) ? $stored['metadata'] : array();
+			$new_metadata    = is_array( $replacement['metadata'] ?? null ) ? $replacement['metadata'] : array();
+			foreach ( array( 'agent_slug', 'author_id', 'author_display_name', 'author_is_bot' ) as $field ) {
+				unset( $new_metadata[ $field ] );
+				if ( array_key_exists( $field, $stored_metadata ) ) {
+					$new_metadata[ $field ] = $stored_metadata[ $field ];
+				}
+			}
+			$replacement['metadata'] = $new_metadata;
+
 			$replacement['id'] = $message_id;
 			if ( ! isset( $replacement['created_at'] ) && is_string( $stored['created_at'] ?? null ) && '' !== $stored['created_at'] ) {
 				$replacement['created_at'] = $stored['created_at'];
@@ -821,7 +844,7 @@ class WP_Agent_Chat_Run_Control {
 			return new \WP_Error( 'agents_chat_run_message_not_found', 'No transcript message was found for the requested message_id.' );
 		}
 
-		if ( ! self::persist_session_transcript( $target, $transcript ) ) {
+		if ( ! self::replace_session_transcript( $target, $transcript ) ) {
 			return new \WP_Error( 'agents_chat_run_transcript_write_failed', 'The conversation store rejected the transcript write.' );
 		}
 
@@ -1120,7 +1143,7 @@ class WP_Agent_Chat_Run_Control {
 	 * Normalize appended envelopes and assign stable message identity.
 	 *
 	 * @param array<int,mixed> $messages Raw messages.
-	 * @return array<int,array<string,mixed>>|\WP_Error
+	 * @return list<array<string,mixed>>|\WP_Error
 	 */
 	private static function normalize_write_messages( array $messages ) {
 		if ( array() === $messages ) {
@@ -1150,12 +1173,12 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * Persist a replaced transcript while preserving session row continuity fields.
+	 * Explicit rewrite path for editing an existing streamed message in place.
 	 *
 	 * @param array{session:array<string,mixed>,session_id:string,store:WP_Agent_Conversation_Store} $target  Resolved session target.
 	 * @param array<int,mixed>                                                                      $messages Complete transcript.
 	 */
-	private static function persist_session_transcript( array $target, array $messages ): bool {
+	private static function replace_session_transcript( array $target, array $messages ): bool {
 		$session              = $target['session'];
 		$provider_response_id = is_string( $session['provider_response_id'] ?? null ) && '' !== $session['provider_response_id'] ? $session['provider_response_id'] : null;
 
@@ -1167,6 +1190,35 @@ class WP_Agent_Chat_Run_Control {
 			self::string_value( $session['model'] ?? '' ),
 			$provider_response_id
 		);
+	}
+
+	/**
+	 * @param array<string,mixed> $message Canonical message.
+	 * @param array{run:array<string,mixed>,session:array<string,mixed>} $target Claimed session.
+	 * @return array<string,mixed>
+	 */
+	private static function attribute_run_message( array $message, array $target ): array {
+		$metadata  = $target['run']['metadata'] ?? null;
+		$metadata  = is_array( $metadata ) ? $metadata : array();
+		$principal = $metadata['principal'] ?? null;
+		$user_id   = is_array( $principal ) ? self::int_value( $principal['acting_user_id'] ?? 0 ) : 0;
+		$agent     = self::string_value( $metadata['agent'] ?? '' );
+		return WP_Agent_Message::with_turn_author( $message, '' !== $agent ? $agent : self::string_value( $target['session']['agent_slug'] ?? '' ), $user_id );
+	}
+
+	/** @param array<string,array<string,mixed>> $runs Workspace runs. */
+	private static function has_active_session_claim( array $runs, string $session_id, string $run_id ): bool {
+		foreach ( $runs as $id => $run ) {
+			if ( $id !== $run_id && ( $run['session_id'] ?? null ) === $session_id && ! empty( $run['_claim_token'] )
+				&& in_array( $run['status'] ?? null, array( self::STATUS_RUNNING, self::STATUS_CANCELLING ), true ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static function session_busy(): \WP_Error {
+		return new \WP_Error( 'agents_chat_run_session_busy', 'Another turn is active in this conversation session.', array( 'status' => 409 ) );
 	}
 
 	/**
