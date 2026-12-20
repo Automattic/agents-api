@@ -503,6 +503,7 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 
 | Ability | Purpose |
 | --- | --- |
+| `agents/list-tasks` | List readable conversations for an agent in the A2A `ListTasks` format, including channel metadata. |
 | `agents/list-conversation-sessions` | List sessions for the resolved `(workspace, owner)` tuple. |
 | `agents/search-conversation-sessions` | Search messages and session titles for the resolved `(workspace, owner)` tuple. |
 | `agents/get-conversation-session` | Read one session owned by the current principal. |

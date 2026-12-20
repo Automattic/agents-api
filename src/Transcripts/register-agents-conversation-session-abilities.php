@@ -16,9 +16,14 @@ namespace AgentsAPI\Core\Database\Chat;
 
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks_from_params;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_permission;
+use const AgentsAPI\AI\Connectors\AGENTS_CHAT_JSONRPC_NAMESPACE;
+use const AgentsAPI\AI\Connectors\AGENTS_CHAT_JSONRPC_VERSION;
 
 defined( 'ABSPATH' ) || exit;
 
+const AGENTS_LIST_TASKS_ABILITY                        = 'agents/list-tasks';
 const AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY        = 'agents/list-conversation-sessions';
 const AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY      = 'agents/search-conversation-sessions';
 const AGENTS_GET_CONVERSATION_SESSION_ABILITY          = 'agents/get-conversation-session';
@@ -48,6 +53,61 @@ add_action(
 	'wp_abilities_api_init',
 	static function (): void {
 		$abilities = array(
+			AGENTS_LIST_TASKS_ABILITY                   => array(
+				'label'               => 'List Tasks',
+				'description'         => 'List readable conversations for an agent as A2A tasks, including channel information where available.',
+				'input_schema'        => array(
+					'type'                 => 'object',
+					'required'             => array( 'agent' ),
+					'additionalProperties' => false,
+					'properties'           => array(
+						'agent'         => array(
+							'type'    => 'string',
+							'pattern' => '^[A-Za-z0-9._-]+$',
+						),
+						'workspace_id'  => array(
+							'type'        => 'string',
+							'description' => 'Optional host access scope, not the conversation workspace.',
+						),
+						'client_id'     => array(
+							'type'        => 'string',
+							'description' => 'Optional client identifier for scoped agent access.',
+						),
+						'contextId'     => array( 'type' => 'string' ),
+						'pageSize'      => array(
+							'type'    => 'integer',
+							'minimum' => 1,
+							'maximum' => 100,
+						),
+						'pageToken'     => array( 'type' => 'string' ),
+						'historyLength' => array(
+							'type'        => 'integer',
+							'minimum'     => 0,
+							'description' => 'Number of recent messages to include, capped at 100.',
+						),
+					),
+				),
+				'output_schema'       => array(
+					'type'                 => 'object',
+					'required'             => array( 'tasks', 'nextPageToken', 'pageSize', 'totalSize' ),
+					'additionalProperties' => false,
+					'properties'           => array(
+						'tasks'         => array(
+							'type'  => 'array',
+							'items' => array( 'type' => 'object' ),
+						),
+						'nextPageToken' => array( 'type' => 'string' ),
+						'pageSize'      => array( 'type' => 'integer' ),
+						'totalSize'     => array( 'type' => 'integer' ),
+					),
+				),
+				'execute_callback'    => __NAMESPACE__ . '\\agents_list_tasks',
+				'permission_callback' => __NAMESPACE__ . '\\agents_list_tasks_permission',
+				'annotations'         => array(
+					'readonly'   => true,
+					'idempotent' => true,
+				),
+			),
 			AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY   => array(
 				'label'            => 'List Conversation Sessions',
 				'description'      => 'List conversation sessions for the current principal in a workspace.',
@@ -133,7 +193,7 @@ add_action(
 					'input_schema'        => $args['input_schema'],
 					'output_schema'       => $args['output_schema'],
 					'execute_callback'    => $args['execute_callback'],
-					'permission_callback' => __NAMESPACE__ . '\\agents_conversation_sessions_permission',
+					'permission_callback' => $args['permission_callback'] ?? __NAMESPACE__ . '\\agents_conversation_sessions_permission',
 					'meta'                => array(
 						'show_in_rest' => true,
 						'annotations'  => $args['annotations'],
@@ -143,6 +203,61 @@ add_action(
 		}
 	}
 );
+
+/**
+ * Adapt a ListTasks ability call to the JSON-RPC permission contract, including
+ * the route-specific filter and its request argument.
+ *
+ * @param array<string,mixed> $input Ability input.
+ */
+function agents_list_tasks_permission( array $input ): bool|\WP_Error {
+	$agent   = agents_conversation_sessions_string_value( $input['agent'] ?? null );
+	$request = new \WP_REST_Request( 'POST', '/' . AGENTS_CHAT_JSONRPC_NAMESPACE . '/agent/' . $agent );
+	$request->set_url_params( array( 'agent_id' => $agent ) );
+	$request->set_query_params( array_intersect_key( $input, array_flip( array( 'workspace_id', 'client_id' ) ) ) );
+	$request->set_header( 'Content-Type', 'application/json' );
+	$request->set_body( (string) wp_json_encode( array(
+		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
+		'method'  => 'ListTasks',
+		'params'  => (object) agents_list_tasks_ability_params( $input ),
+	) ) );
+	return agents_chat_jsonrpc_permission( $request );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_list_tasks( array $input ): array|\WP_Error {
+	$scope = array(
+		'agent'        => sanitize_title( agents_conversation_sessions_string_value( $input['agent'] ?? null ) ),
+		'workspace_id' => $input['workspace_id'] ?? null,
+		'client_id'    => $input['client_id'] ?? null,
+	);
+
+	$result = agents_a2a_list_tasks_from_params( agents_list_tasks_ability_params( $input ), $scope );
+	if ( is_wp_error( $result ) && 'agents_a2a_list_tasks_invalid_params' !== $result->get_error_code() ) {
+		return new \WP_Error( 'agents_a2a_list_tasks_failed', 'Could not list conversation tasks.', array( 'status' => 500 ) );
+	}
+	return $result;
+}
+
+/**
+ * Decode GET query strings before applying the shared A2A params validation.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>
+ */
+function agents_list_tasks_ability_params( array $input ): array {
+	unset( $input['agent'], $input['workspace_id'], $input['client_id'] );
+	foreach ( array( 'pageSize', 'historyLength' ) as $field ) {
+		$value = $input[ $field ] ?? null;
+		if ( is_string( $value ) && (string) (int) $value === $value ) {
+			$input[ $field ] = (int) $value;
+		}
+	}
+	return $input;
+}
 
 /**
  * @param array<string, mixed> $input Ability input.

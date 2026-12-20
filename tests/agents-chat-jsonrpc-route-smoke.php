@@ -40,9 +40,18 @@ if ( ! class_exists( 'WP_Error' ) ) {
 
 if ( ! class_exists( 'WP_REST_Request' ) ) {
 	class WP_REST_Request {
-		public function __construct( private array $params = array(), private array $json = array() ) {}
+		private array $params;
+		private array $query = array();
+
+		public function __construct( array|string $params = array(), private array|string $json = array() ) {
+			$this->params = is_array( $params ) ? $params : array();
+		}
+		public function set_url_params( array $params ): void { $this->params = $params; }
+		public function set_query_params( array $params ): void { $this->query = $params; }
+		public function set_header( string $key, string $value ): void {}
+		public function set_body( string $body ): void { $this->json = (array) json_decode( $body, true ); }
 		public function get_param( string $key ) {
-			return $this->params[ $key ] ?? null;
+			return $this->query[ $key ] ?? $this->params[ $key ] ?? null;
 		}
 		public function get_url_params(): array {
 			return $this->params;
@@ -482,9 +491,20 @@ agents_api_smoke_assert_equals( array( array( 'user', 'agent' ), array( '2', 'm-
 foreach ( array( 'other-user', 'wrong-agent', 'missing' ) as $hidden_context ) {
 	agents_api_smoke_assert_equals( array( 'tasks' => array(), 'nextPageToken' => '', 'pageSize' => 50, 'totalSize' => 0 ), $list( array( 'contextId' => $hidden_context, 'historyLength' => 1 ) )['result'], 'ListTasks hides out-of-scope or nonexistent contexts: ' . $hidden_context, $failures, $passes );
 }
+do_action( 'wp_abilities_api_init' );
+$list_tasks_ability = wp_get_ability( 'agents/list-tasks' );
+agents_api_smoke_assert_equals( array( true, true ), array( $list_tasks_ability['meta']['show_in_rest'] ?? null, $list_tasks_ability['meta']['annotations']['readonly'] ?? null ), 'ListTasks ability is exposed as read-only REST', $failures, $passes );
+
 foreach ( array( array( 'pageSize' => 0 ), array( 'historyLength' => -1 ), array( 'contextId' => null ), array( 'pageToken' => 'invalid' ) ) as $invalid_params ) {
-	agents_api_smoke_assert_equals( -32602, $list( $invalid_params )['error']['code'] ?? null, 'ListTasks rejects invalid ' . array_key_first( $invalid_params ), $failures, $passes );
+	$rpc_error     = $list( $invalid_params )['error'] ?? array();
+	$ability_error = $list_tasks_ability['execute_callback']( array( 'agent' => 'support-agent' ) + $invalid_params );
+	agents_api_smoke_assert_equals( -32602, $rpc_error['code'] ?? null, 'ListTasks rejects invalid ' . array_key_first( $invalid_params ), $failures, $passes );
+	agents_api_smoke_assert_equals( $rpc_error['message'] ?? null, is_wp_error( $ability_error ) ? $ability_error->get_error_message() : '', 'ListTasks ability applies the same validation for ' . array_key_first( $invalid_params ), $failures, $passes );
 }
+
+add_filter( 'agents_chat_jsonrpc_permission', static fn( bool $allowed, string $agent, WP_REST_Request $request ): bool => $allowed && 'denied' !== $request->get_param( 'client_id' ), 10, 3 );
+$denied = $list_tasks_ability['permission_callback']( array( 'agent' => 'support-agent', 'client_id' => 'denied' ) );
+agents_api_smoke_assert_equals( 'agents_chat_jsonrpc_forbidden', is_wp_error( $denied ) ? $denied->get_error_code() : null, 'ListTasks ability honors the JSON-RPC permission filter', $failures, $passes );
 
 if ( extension_loaded( 'pdo_sqlite' ) ) {
 	$GLOBALS['wpdb'] = new wpdb();
@@ -492,7 +512,7 @@ if ( extension_loaded( 'pdo_sqlite' ) ) {
 	$channels = new WP_Agent_Channel_Store();
 	$channels->install_schema();
 	add_filter( 'agents_api_enable_default_conversation_store', static fn() => 'table' );
-	add_filter( 'agents_api_identity_links', static fn() => array( array( 'connector' => 'discord', 'external_user_id' => 'member-7' ) ) );
+	add_filter( 'agents_api_identity_links', static fn( array $links, int $user_id ): array => 7 === $user_id ? array( array( 'connector' => 'discord', 'external_user_id' => 'member-7' ) ) : $links, 10, 2 );
 	$server  = $channels->upsert_channel( 'discord', '9001', 'Community', 'channel', null, array( 'private' => 'server metadata' ) );
 	$channel = $channels->upsert_channel( 'discord', '9002', '', 'channel', $server['id'], array( 'private' => 'channel metadata' ) );
 	$channels->record_participant( $channel['id'], 'member-7' );
@@ -522,8 +542,25 @@ if ( extension_loaded( 'pdo_sqlite' ) ) {
 	agents_api_smoke_assert_equals( array( 'title' => null, 'source' => 'studio', 'messageCount' => 4 ), $tasks['latest']['metadata'] ?? null, 'ListTasks leaves user-owned task metadata unchanged', $failures, $passes );
 	$thread = $list( array( 'contextId' => 'discord-thread' ) )['result']['tasks'][0] ?? null;
 	agents_api_smoke_assert_equals( $expected_channel, $thread['metadata']['channel'] ?? null, 'ListTasks projects channel metadata when filtering by context ID', $failures, $passes );
+
+	$list_params = array( 'pageSize' => 4, 'historyLength' => 2 );
+	foreach ( array( 7 => 4, 9 => 0 ) as $user_id => $expected_total ) {
+		$GLOBALS['__agents_api_smoke_current_user_id'] = $user_id;
+		// WordPress 7.0 passes GET query values to the ability as strings.
+		$ability_input = array( 'agent' => 'support-agent' ) + array_map( 'strval', $list_params );
+		$rpc_request   = $request( 'ListTasks', $list_params );
+		agents_api_smoke_assert_equals( true, AgentsAPI\AI\Connectors\agents_chat_jsonrpc_permission( $rpc_request ), 'ListTasks route permits user ' . $user_id, $failures, $passes );
+		agents_api_smoke_assert_equals( true, $list_tasks_ability['permission_callback']( $ability_input ), 'ListTasks ability permits user ' . $user_id, $failures, $passes );
+		$rpc_result     = agents_chat_jsonrpc_dispatch( $rpc_request )->data['result'];
+		$ability_result = $list_tasks_ability['execute_callback']( $ability_input );
+		agents_api_smoke_assert_equals( wp_json_encode( $rpc_result ), wp_json_encode( $ability_result ), 'ListTasks ability matches the route result for user ' . $user_id, $failures, $passes );
+		$ability_tasks = array_column( $ability_result['tasks'], null, 'id' );
+		agents_api_smoke_assert_equals( $expected_total, count( $ability_tasks ), 'ListTasks ability returns only readable tasks for user ' . $user_id, $failures, $passes );
+		agents_api_smoke_assert_equals( 7 === $user_id ? $expected_channel : null, $ability_tasks['discord-thread']['metadata']['channel'] ?? null, 'ListTasks ability returns channel metadata only to the participant', $failures, $passes );
+	}
+	$GLOBALS['__agents_api_smoke_current_user_id'] = 7;
 } else {
-	echo "  SKIP ListTasks channel metadata: pdo_sqlite is not available.\n";
+	echo "  SKIP ListTasks channel metadata and ability parity: pdo_sqlite is not available.\n";
 }
 
 $queued = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'queued-run' ) ), 'support-agent' ) );

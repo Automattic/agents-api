@@ -188,6 +188,13 @@ session ID. Use `contextId` to filter to one session, `pageSize` (1–100, defau
 50) and `pageToken` to paginate, and `historyLength` (default 0, capped at 100)
 to include recent messages.
 
+If your caller can only use the Abilities API, run `agents/list-tasks` with GET
+at `/wp-abilities/v1/abilities/agents/list-tasks/run`. Pass the agent slug as
+`agent` in the ability input along with any ListTasks params (for example,
+`?input[agent]=support-agent&input[pageSize]=20`, with the brackets URL-encoded).
+The response is exactly the JSON-RPC `result` object (`tasks`, `nextPageToken`,
+`pageSize`, `totalSize`), without the JSON-RPC envelope.
+
 For a channel-owned session, `metadata.channel` identifies the channel and its
 immediate parent (for example, a Discord server):
 
