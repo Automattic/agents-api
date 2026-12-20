@@ -1,0 +1,250 @@
+<?php
+/**
+ * Abilities for viewing and managing explicit conversation members.
+ *
+ * @package AgentsAPI
+ */
+
+namespace AgentsAPI\Core\Database\Chat;
+
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
+
+defined( 'ABSPATH' ) || exit;
+
+add_action(
+	'wp_abilities_api_init',
+	static function (): void {
+		$scope     = agents_channel_object_schema(
+			array(
+				'type' => array(
+					'type' => 'string',
+					'enum' => array( 'session', 'channel' ),
+				),
+				'id'   => array(
+					'type'      => array( 'string', 'integer' ),
+					'minLength' => 1,
+					'maxLength' => 191,
+				),
+			),
+			array( 'type', 'id' )
+		);
+		$member    = array(
+			'type'    => 'string',
+			'pattern' => WP_Agent_Response_Policy::MEMBER_PATTERN,
+		);
+		$policy    = WP_Agent_Response_Policy::schema();
+		$base      = array(
+			'scope'     => $scope,
+			'workspace' => agents_conversation_sessions_workspace_schema(),
+		);
+		$list      = array(
+			'type'  => 'array',
+			'items' => agents_channel_object_schema( array(
+				'member' => $member,
+				'policy' => $policy,
+			), array( 'member' ) ),
+		);
+		$abilities = array(
+			'agents/list-members'  => array(
+				'label'            => 'List Conversation Members',
+				'description'      => 'List the ordered members and effective agent response policies for a session or channel.',
+				'input_schema'     => agents_channel_object_schema( $base, array( 'scope' ) ),
+				'output_schema'    => agents_channel_object_schema( array( 'members' => $list ), array( 'members' ) ),
+				'execute_callback' => __NAMESPACE__ . '\\agents_list_members',
+			),
+			'agents/update-member' => array(
+				'label'            => 'Update Conversation Member',
+				'description'      => 'Add a member, replace its local policy overrides, or remove its explicit membership at this scope.',
+				'input_schema'     => agents_channel_object_schema(
+					$base + array(
+						'member'    => $member,
+						'operation' => array(
+							'type' => 'string',
+							'enum' => array( 'set', 'remove' ),
+						),
+						'policy'    => $policy,
+					),
+					array( 'scope', 'member', 'operation' )
+				),
+				'output_schema'    => agents_channel_object_schema( array( 'success' => array( 'type' => 'boolean' ) ), array( 'success' ) ),
+				'execute_callback' => __NAMESPACE__ . '\\agents_update_member',
+			),
+		);
+		foreach ( $abilities as $name => $args ) {
+			if ( ! wp_has_ability( $name ) ) {
+				wp_register_ability(
+					$name,
+					$args + array(
+						'category'            => 'agents-api',
+						'permission_callback' => __NAMESPACE__ . ( 'agents/list-members' === $name ? '\\agents_member_read_permission' : '\\agents_member_write_permission' ),
+						'meta'                => array(
+							'show_in_rest' => true,
+							'annotations'  => array(
+								'readonly'   => 'agents/list-members' === $name,
+								'idempotent' => true,
+							),
+						),
+					)
+				);
+			}
+		}
+	}
+);
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_member_read_permission( array $input ): bool {
+	return ! is_wp_error( agents_member_scope( $input, false ) );
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_member_write_permission( array $input ): bool {
+	return ! is_wp_error( agents_member_scope( $input, true ) );
+}
+
+/**
+ * Resolve the real scope and owner before allowing either operation.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @param bool                $write Require ownership or site management capability.
+ * @return array{scope:array{type:string,id:string},session:?array<string,mixed>,owner:array{type:string,key:string}}|\WP_Error
+ */
+function agents_member_scope( array $input, bool $write ): array|\WP_Error {
+	$scope_input = agents_conversation_sessions_array_value( $input['scope'] ?? null );
+	$type        = agents_conversation_sessions_string_value( $scope_input['type'] ?? '' );
+	$id          = agents_conversation_sessions_string_value( $scope_input['id'] ?? '' );
+	if ( ! WP_Agent_Conversation_Member_Store::valid_scope( $type, $id ) ) {
+		return new \WP_Error( 'agents_member_invalid_scope', 'A valid conversation scope is required.', array( 'status' => 400 ) );
+	}
+	$principal = agents_conversation_sessions_principal( $input );
+	if ( null === $principal ) {
+		return agents_conversation_session_owner_forbidden( $type );
+	}
+
+	$session = null;
+	if ( 'session' === $type ) {
+		$workspace = agents_conversation_sessions_workspace( $input );
+		if ( is_wp_error( $workspace ) ) {
+			return $workspace;
+		}
+		$store   = WP_Agent_Conversation_Sessions::get_store( array( 'principal' => $principal ) + $input );
+		$session = $store?->get_session( $id, false );
+		if ( null === $session || ( $session['session_id'] ?? null ) !== $id || ! agents_conversation_sessions_session_matches_workspace( $session, $workspace ) ) {
+			return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found.', array( 'status' => 404 ) );
+		}
+		$owner = agents_conversation_sessions_row_owner( $session );
+		if ( null === $owner && agents_conversation_sessions_int_value( $session['user_id'] ?? 0 ) > 0 ) {
+			$owner = array(
+				'type' => 'user',
+				'key'  => agents_conversation_sessions_string_value( $session['user_id'] ),
+			);
+		}
+		if ( null === $owner ) {
+			return agents_conversation_session_owner_forbidden( $type );
+		}
+		if ( ! $write && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] && WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source && ( $session['agent_slug'] ?? null ) !== WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal ) ) {
+			$loaded = $store->get_session( $id );
+			if ( null !== $loaded && ( $loaded['session_id'] ?? null ) === $id && agents_conversation_sessions_row_owner( $loaded ) === $owner && agents_conversation_sessions_session_matches_workspace( $loaded, $workspace ) ) {
+				$session['messages'] = $loaded['messages'] ?? array();
+			}
+		}
+	} else {
+		$owner = array(
+			'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
+			'key'  => $id,
+		);
+		if ( null === WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $id ) ) {
+			return new \WP_Error( 'agents_channel_not_found', 'Channel not found.', array( 'status' => 404 ) );
+		}
+	}
+
+	if ( $write ) {
+		$principal_owner = $principal->conversation_owner();
+		$can_manage      = WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN !== $principal->auth_source
+			&& $principal->acting_user_id > 0 && get_current_user_id() === $principal->acting_user_id
+			&& agents_conversation_sessions_can_manage_any();
+		$allowed         = $principal_owner === $owner || $can_manage;
+	} else {
+		$allowed = agents_conversation_session_owner_allowed( $principal, $owner, 'read', $session );
+	}
+	return $allowed
+		? array(
+			'scope'   => array(
+				'type' => $type,
+				'id'   => $id,
+			),
+			'session' => $session,
+			'owner'   => $owner,
+		)
+		: agents_conversation_session_owner_forbidden( $owner['type'] );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_list_members( array $input ): array|\WP_Error {
+	$context = agents_member_scope( $input, false );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	$store = new WP_Agent_Conversation_Member_Store();
+	if ( ! $store->maybe_install_schema() ) {
+		return agents_member_store_unavailable();
+	}
+
+	$scopes = array( $context['scope'] );
+	$solo   = '';
+	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ) {
+		$channel_id = $context['owner']['key'];
+		if ( 'session' === $context['scope']['type'] ) {
+			$scopes[] = array(
+				'type' => 'channel',
+				'id'   => $channel_id,
+			);
+		}
+		$channel = WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $channel_id );
+		if ( 'direct' === ( $channel['kind'] ?? null ) ) {
+			$solo = agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' );
+		}
+		$parent = agents_conversation_sessions_int_value( $channel['parent_id'] ?? 0 );
+		if ( $parent > 0 && (string) $parent !== $channel_id ) {
+			$scopes[] = array(
+				'type' => 'channel',
+				'id'   => (string) $parent,
+			);
+		}
+	} else {
+		$solo = agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' );
+	}
+	$members = $store->resolve( $scopes, $solo );
+	return null === $members ? agents_member_store_unavailable() : array( 'members' => $members );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array{success:true}|\WP_Error
+ */
+function agents_update_member( array $input ): array|\WP_Error {
+	$context = agents_member_scope( $input, true );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	$member    = agents_conversation_sessions_string_value( $input['member'] ?? '' );
+	$operation = $input['operation'] ?? null;
+	$policy    = array_key_exists( 'policy', $input ) ? $input['policy'] : array();
+	if ( ! WP_Agent_Response_Policy::is_member( $member ) || ! in_array( $operation, array( 'set', 'remove' ), true ) ) {
+		return new \WP_Error( 'agents_member_invalid_update', 'A valid member and operation are required.', array( 'status' => 400 ) );
+	}
+	if ( ! is_array( $policy ) || ! WP_Agent_Response_Policy::is_valid( $policy ) || ( array() !== $policy && ( 'remove' === $operation || str_starts_with( $member, 'user:' ) ) ) ) {
+		return new \WP_Error( 'agents_member_invalid_policy', 'Only agent members can be set with a valid response policy.', array( 'status' => 400 ) );
+	}
+	$store = new WP_Agent_Conversation_Member_Store();
+	if ( ! $store->maybe_install_schema() || ! $store->update( $context['scope']['type'], $context['scope']['id'], $member, 'remove' === $operation ? null : $policy ) ) {
+		return agents_member_store_unavailable();
+	}
+	return array( 'success' => true );
+}
+
+function agents_member_store_unavailable(): \WP_Error {
+	return new \WP_Error( 'agents_member_store_unavailable', 'The conversation members store is unavailable.', array( 'status' => 503 ) );
+}

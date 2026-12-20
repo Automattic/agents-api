@@ -100,6 +100,34 @@ autoloaded option read. A post that fails to migrate is left in place and skippe
 in one pass, including posts the batches skipped, and refuses unless the table store
 is active. There is no fallback reader.
 
+### Conversation members (#641)
+
+`agents/list-members` takes `scope: {type: "session" | "channel", id}` and
+returns `members` in order. A thread uses its own channel ID. For a session
+outside the default workspace, pass `workspace` as with the session abilities.
+The list follows conversation read access; recorded connector participants do
+not become members automatically.
+
+Conversation owners and site managers (`manage_options`) can call
+`agents/update-member` with the same scope, a `member` (`agent:<slug>` or
+`user:<id>`) and an `operation`. `set` adds the member or replaces its local
+policy overrides without changing its position; omit `policy` to inherit every
+field. `remove` deletes the local row. User entries have no response policy and
+do not change transcript access in this slice.
+
+The closest non-empty roster wins. For each agent on that roster, the flat
+policy fields (`respond`, `who`, `start`, `continue`, `join`, `other`) inherit
+independently from session → thread → parent channel → site. Deleting the last
+local entry restores inheritance. Set site defaults in the
+`agents_api_default_response_policy` option or filter. Explicit agents default
+to `respond: mention`; an otherwise unconfigured 1:1 session lists its starting
+agent as `respond: always`.
+
+`WP_Agent_Response_Router::decide()` uses trusted author and mention information
+and prior transcript authors to return per-agent outcomes, ordered responder
+slugs, proposed member additions, and optional judge flags. It does not persist
+additions, invoke a model, or change `agents/chat` execution.
+
 ### Superseded direction
 
 An earlier resolution favored a separate `wordpress/agents-api-default-stores`

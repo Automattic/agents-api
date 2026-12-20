@@ -89,6 +89,7 @@ class wpdb {
 			$key = match ( true ) {
 				str_contains( $sql, '`wp_agents_api_channels`' ) => 'connector, external_id',
 				str_contains( $sql, '`wp_agents_api_channel_participants`' ) => 'channel_id, external_user_id',
+				str_contains( $sql, '`wp_agents_api_conversation_members`' ) => 'scope_type, scope_id, member',
 				default => 'option_name',
 			};
 			$sql = str_replace( 'ON DUPLICATE KEY UPDATE', "ON CONFLICT($key) DO UPDATE SET", $sql );

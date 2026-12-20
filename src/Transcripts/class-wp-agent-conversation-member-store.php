@@ -1,0 +1,177 @@
+<?php
+/**
+ * Per-site explicit conversation members, independent of observed participants.
+ *
+ * @package AgentsAPI
+ */
+
+namespace AgentsAPI\Core\Database\Chat;
+
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Agents API owns this table.
+final class WP_Agent_Conversation_Member_Store {
+	public const TABLE_SUFFIX          = 'agents_api_conversation_members';
+	public const SCHEMA_VERSION        = '1';
+	public const SCHEMA_VERSION_OPTION = 'agents_api_conversation_members_schema_version';
+	public const DEFAULT_POLICY_OPTION = 'agents_api_default_response_policy';
+
+	private \wpdb $db;
+
+	public function __construct( ?\wpdb $database = null ) {
+		/** @var \wpdb $wpdb */
+		global $wpdb;
+		$this->db = $database ?? $wpdb;
+	}
+
+	public function table_name(): string {
+		return $this->db->prefix . self::TABLE_SUFFIX;
+	}
+
+	public function maybe_install_schema(): bool {
+		return self::SCHEMA_VERSION === get_option( self::SCHEMA_VERSION_OPTION ) || $this->install_schema();
+	}
+
+	public function install_schema(): bool {
+		if ( ! function_exists( 'dbDelta' ) && is_file( ABSPATH . 'wp-admin/includes/upgrade.php' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+		}
+		if ( ! function_exists( 'dbDelta' ) ) {
+			return false;
+		}
+
+		$table   = $this->table_name();
+		$collate = $this->db->get_charset_collate();
+		dbDelta(
+			"CREATE TABLE {$table} (
+ id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+ scope_type varchar(7) NOT NULL,
+ scope_id varbinary(191) NOT NULL,
+ member varbinary(191) NOT NULL,
+ policy longtext NOT NULL,
+ PRIMARY KEY  (id),
+ UNIQUE KEY scope_member (scope_type,scope_id,member)
+) {$collate};"
+		);
+		if ( $table !== $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $this->db->esc_like( $table ) ) ) ) {
+			return false;
+		}
+		update_option( self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION, true );
+		return true;
+	}
+
+	public static function valid_scope( string $type, string $id ): bool {
+		return match ( $type ) {
+			'channel' => (int) $id > 0 && (string) (int) $id === $id,
+			'session' => '' !== $id && trim( $id ) === $id && strlen( $id ) <= 191,
+			default   => false,
+		};
+	}
+
+	/**
+	 * Add a member or replace its local overrides without changing member order.
+	 * Null deletes only the explicit row at this scope.
+	 *
+	 * @param array<mixed>|null $policy Sparse response policy to validate, or null to remove.
+	 */
+	public function update( string $type, string $id, string $member, ?array $policy ): bool {
+		if ( ! self::valid_scope( $type, $id ) || ! WP_Agent_Response_Policy::is_member( $member ) ) {
+			return false;
+		}
+		if ( null === $policy ) {
+			$query = $this->db->prepare( 'DELETE FROM %i WHERE scope_type = %s AND scope_id = %s AND member = %s', $this->table_name(), $type, $id, $member );
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+			return null !== $query && false !== $this->db->query( $query );
+		}
+		if ( ! WP_Agent_Response_Policy::is_valid( $policy ) || ( str_starts_with( $member, 'user:' ) && array() !== $policy ) ) {
+			return false;
+		}
+		$json = wp_json_encode( (object) $policy );
+		if ( ! is_string( $json ) ) {
+			return false;
+		}
+		$query = $this->db->prepare(
+			'INSERT INTO %i (scope_type, scope_id, member, policy) VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE policy = VALUES(policy)',
+			$this->table_name(),
+			$type,
+			$id,
+			$member,
+			$json
+		);
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $query && false !== $this->db->query( $query );
+	}
+
+	/** @return array<string,array<string,mixed>>|null Ordered policies keyed by member, or null on read failure. */
+	private function local_members( string $type, string $id ): ?array {
+		$rows = $this->db->get_results( $this->db->prepare( 'SELECT member, policy FROM %i WHERE scope_type = %s AND scope_id = %s ORDER BY id ASC', $this->table_name(), $type, $id ), ARRAY_A );
+		if ( '' !== $this->db->last_error ) {
+			return null;
+		}
+		$members = array();
+		foreach ( $rows ?? array() as $row ) {
+			$policy = json_decode( agents_conversation_sessions_string_value( $row['policy'] ), true );
+			if ( ! is_array( $policy ) || ! WP_Agent_Response_Policy::is_valid( $policy ) ) {
+				return null;
+			}
+			$members[ agents_conversation_sessions_string_value( $row['member'] ) ] = $policy;
+		}
+		return $members;
+	}
+
+	/**
+	 * Resolve the closest non-empty roster. Policies for its agents inherit
+	 * field by field from matching rows at broader scopes.
+	 *
+	 * @param list<array{type:string,id:string}> $scopes Most specific first (session, thread, channel as applicable).
+	 * @param string                             $solo_agent Starting agent for a 1:1 session with no configured roster.
+	 * @return list<array{member:string,policy?:array<string,mixed>}>|null Null on read failure.
+	 */
+	public function resolve( array $scopes, string $solo_agent = '' ): ?array {
+		$roster = array();
+		$layers = array();
+		foreach ( $scopes as $scope ) {
+			$local = $this->local_members( $scope['type'], $scope['id'] );
+			if ( null === $local ) {
+				return null;
+			}
+			if ( array() !== $local ) {
+				$roster   = array() === $roster ? array_keys( $local ) : $roster;
+				$layers[] = $local;
+			}
+		}
+		$default = self::site_policy();
+		if ( array() === $roster && WP_Agent_Response_Policy::is_member( 'agent:' . $solo_agent ) ) {
+			return array(
+				array(
+					'member' => 'agent:' . $solo_agent,
+					'policy' => WP_Agent_Response_Policy::with_defaults( array( 'respond' => 'always' ) + $default ),
+				),
+			);
+		}
+
+		$members = array();
+		foreach ( $roster as $member ) {
+			$entry = array( 'member' => $member );
+			if ( str_starts_with( $member, 'agent:' ) ) {
+				$policy = array();
+				foreach ( $layers as $layer ) {
+					$policy += $layer[ $member ] ?? array();
+				}
+				$entry['policy'] = WP_Agent_Response_Policy::with_defaults( $policy + $default );
+			}
+			$members[] = $entry;
+		}
+		return $members;
+	}
+
+	/** @return array<string,mixed> Validated sparse defaults for this site. */
+	public static function site_policy(): array {
+		$option = get_option( self::DEFAULT_POLICY_OPTION, array() );
+		/**
+		 * Filter the site-wide base policy before applying conversation overrides.
+		 *
+		 * @param mixed $option Sparse response policy from the site option.
+		 */
+		$policy = apply_filters( 'agents_api_default_response_policy', $option );
+		return is_array( $policy ) && WP_Agent_Response_Policy::is_valid( $policy ) ? $policy : array();
+	}
+}

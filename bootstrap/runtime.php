@@ -35,6 +35,7 @@ require_once $agents_api_root . 'src/Transcripts/register-default-conversation-s
 require_once $agents_api_root . 'src/Approvals/register-pending-action-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-conversation-session-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-channel-abilities.php';
+require_once $agents_api_root . 'src/Transcripts/register-agents-member-abilities.php';
 require_once $agents_api_root . 'src/Abilities/functions-ability-dispatch.php';
 require_once $agents_api_root . 'src/Tools/register-agent-ability-meta-abilities.php';
 require_once $agents_api_root . 'src/Runtime/functions-agent-runtime-profile.php';

@@ -227,4 +227,37 @@ foreach ( array( array(), $owner ) as $scope ) {
 	$assert( 'agents_conversation_session_owner_forbidden', $run( 'get-conversation-session', $id + $scope + $bot_c ), 'nonparticipating agent C cannot read the session' );
 }
 
+// Explicit member policies inherit by field, but observed authors are not members.
+$member_scope = static fn ( string $type, string|int $id ): array => array( 'scope' => array( 'type' => $type, 'id' => $id ) );
+$set_a = array( 'operation' => 'set', 'member' => 'agent:bot-a' );
+$parent_scope = $member_scope( 'channel', $parent['id'] );
+$thread_scope = $member_scope( 'channel', $channel['id'] );
+$session_scope = $member_scope( 'session', $session['session_id'] );
+$assert( array(), $run( 'list-members', $thread_scope + $bot_a )['members'], 'observed participants do not become members' );
+$GLOBALS['channel_smoke_user'] = 1;
+update_option( 'agents_api_default_response_policy', array( 'other' => 'context' ) );
+$assert( array( 'success' => true ), $run( 'update-member', $parent_scope + $set_a + array( 'policy' => array( 'respond' => 'always', 'who' => array( 'owner', 'user:2' ) ) ) ), 'administrator sets channel member' );
+$assert( array( 'agent:bot-a' ), array_column( $run( 'list-members', $thread_scope + $bot_a )['members'], 'member' ), 'thread inherits channel roster' );
+$run( 'update-member', $thread_scope + $set_a + array( 'policy' => array( 'continue' => 'participants' ) ) );
+$run( 'update-member', $session_scope + $set_a + array( 'policy' => array( 'respond' => 'mention' ) ) );
+$assert( 'agents_member_invalid_policy', $run( 'update-member', $session_scope + $set_a + array( 'policy' => array( 'unexpected' => true ) ) ), 'unknown policy field is rejected' );
+$GLOBALS['channel_smoke_user'] = 2;
+$GLOBALS['channel_smoke_links'][2][] = array( 'connector' => 'discord', 'external_user_id' => $author );
+$assert( 'permission_denied', $run( 'update-member', $session_scope + $set_a ), 'linked reader cannot change membership' );
+$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention' ) ) ), $run( 'list-members', $session_scope )['members'], 'linked reader sees policy merged across all four levels' );
+$solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
+$solo_scope = $member_scope( 'session', $solo['session_id'] );
+$assert( 'always', $run( 'list-members', $solo_scope )['members'][0]['policy']['respond'], 'empty 1:1 session defaults to always' );
+$assert( array( 'success' => true ), $run( 'update-member', $solo_scope + $set_a + array( 'policy' => array( 'respond' => 'never' ) ) ), 'non-admin session owner can set policy' );
+$run( 'update-member', $solo_scope + array( 'operation' => 'set', 'member' => 'user:3' ) );
+$run( 'update-member', $solo_scope + $set_a + array( 'policy' => array( 'respond' => 'mention' ) ) );
+$solo_members = $run( 'list-members', $solo_scope )['members'];
+$assert( array( 'agent:bot-a', 'user:3' ), array_column( $solo_members, 'member' ), 'updating policy preserves member insertion order' );
+$assert( 'mention', $solo_members[0]['policy']['respond'], 'set replaces the stored policy' );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( 'permission_denied', $run( 'list-members', $solo_scope ), 'user membership does not grant private transcript access in slice one' );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array( 'success' => true ), $run( 'update-member', $solo_scope + array( 'operation' => 'remove', 'member' => 'user:3' ) ), 'owner can remove a user member' );
+$assert( array( 'agent:bot-a' ), array_column( $run( 'list-members', $solo_scope )['members'], 'member' ), 'removed user no longer listed' );
+
 exit( array() === $failures ? 0 : 1 );
