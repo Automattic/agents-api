@@ -8,9 +8,23 @@
 namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Cpt_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+use function AgentsAPI\AI\agents_api_numeric_to_int;
+use function AgentsAPI\AI\agents_api_scalar_to_string;
+use function AgentsAPI\Core\Database\Chat\agents_channel_read_permission;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_session_summary;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_array_value;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_context;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_owned_session;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_permission;
+use function AgentsAPI\Core\Database\Chat\agents_get_conversation_session;
+use function AgentsAPI\Core\Database\Chat\agents_list_channels;
+use function AgentsAPI\Core\Database\Chat\agents_list_conversation_sessions;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -121,6 +135,252 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 		$task['status']['message'] = $history[ count( $history ) - 1 ];
 	}
 	return $task;
+}
+
+/**
+ * List session-backed tasks using the canonical session and channel read rules.
+ *
+ * @param array<string,mixed> $scope          Canonical route scope.
+ * @param string|null         $context_id     Optional session id filter.
+ * @param int                 $page_size      Requested page size.
+ * @param int                 $offset         Offset into the matching sessions.
+ * @param int                 $history_length Maximum number of recent transcript items to project.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_size, int $offset, int $history_length ): array|\WP_Error {
+	// A2A continuation uses the site's conversation workspace. The route's
+	// workspace_id is an agent access-scope hint, not a conversation workspace.
+	$input = array( 'workspace' => agents_a2a_site_workspace()->to_array() ) + $scope;
+	if ( null !== $context_id ) {
+		$input['session_id'] = $context_id;
+	}
+	$result = array(
+		'tasks'         => array(),
+		'nextPageToken' => '',
+		'pageSize'      => $page_size,
+		'totalSize'     => 0,
+	);
+	if ( ! agents_conversation_sessions_permission( $input ) ) {
+		return $result;
+	}
+	$context = agents_conversation_sessions_context( $input );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	$input['principal'] = $context['principal'];
+
+	if ( null !== $context_id ) {
+		$session = agents_conversation_sessions_owned_session( $context_id, $context );
+		if ( is_wp_error( $session ) || ( $session['session_id'] ?? null ) !== $context_id || ( $session['agent_slug'] ?? null ) !== $scope['agent'] ) {
+			return $result;
+		}
+		$sessions = array( agents_conversation_session_summary( $session ) );
+	} else {
+		$sessions = agents_a2a_list_task_sessions( $input );
+		if ( is_wp_error( $sessions ) ) {
+			return $sessions;
+		}
+	}
+
+	$result['totalSize'] = count( $sessions );
+	foreach ( array_slice( $sessions, $offset, $page_size ) as $session ) {
+		$id                          = agents_api_scalar_to_string( $session['session_id'] );
+		$task                        = agents_chat_jsonrpc_task( $id, $id, 'completed' );
+		$metadata                    = agents_conversation_sessions_array_value( $session['metadata'] ?? null );
+		$task['status']['timestamp'] = gmdate( DATE_ATOM, agents_a2a_session_activity( $session ) );
+		$task['metadata']            = array(
+			'title'        => ( $session['title'] ?? '' ) === '' ? null : $session['title'],
+			'source'       => $metadata['platform'] ?? null,
+			'messageCount' => agents_api_numeric_to_int( $session['message_count'] ?? null ),
+		);
+		if ( $history_length > 0 ) {
+			// Only the built-in stores guarantee that their message cursor is an index.
+			$store           = $context['store'];
+			$cursor          = $store instanceof WP_Agent_Table_Conversation_Store || $store instanceof WP_Agent_Cpt_Conversation_Store
+				? max( 0, $task['metadata']['messageCount'] - $history_length )
+				: 0;
+			$history_input   = $input + array( 'session_id' => $id );
+			$task['history'] = array();
+			if ( agents_conversation_sessions_permission( $history_input ) ) {
+				$tail = agents_a2a_task_history( $history_input, $cursor, $history_length );
+				if ( is_wp_error( $tail ) ) {
+					return $tail;
+				}
+				$task['history']                  = $tail['history'];
+				$task['metadata']['messageCount'] = $tail['message_count'];
+			}
+		}
+		$result['tasks'][] = $task;
+	}
+	if ( $offset < $result['totalSize'] && $page_size < $result['totalSize'] - $offset ) {
+		$result['nextPageToken'] = 'offset:' . ( $offset + $page_size );
+	}
+	return $result;
+}
+
+/**
+ * Collect summaries in the principal's own scope and in their readable channels.
+ * The session list has no count query; scan its summary pages for exact totalSize.
+ *
+ * @param array<string,mixed> $input Canonical session ability input.
+ * @return list<array<string,mixed>>|\WP_Error
+ */
+function agents_a2a_list_task_sessions( array $input ): array|\WP_Error {
+	$scopes = array( $input );
+	if ( null !== WP_Agent_Channel_Owner_Access::store() && agents_channel_read_permission( $input ) ) {
+		$cursor = 0;
+		do {
+			$page = agents_list_channels( $input + array(
+				'cursor' => $cursor,
+				'limit'  => 100,
+			) );
+			if ( is_wp_error( $page ) ) {
+				return $page;
+			}
+			foreach ( is_array( $page['channels'] ?? null ) ? $page['channels'] : array() as $row ) {
+				$channel  = agents_conversation_sessions_array_value( $row );
+				$scopes[] = $input + array(
+					'session_owner' => array(
+						'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
+						'key'  => agents_api_scalar_to_string( $channel['id'] ?? null ),
+					),
+				);
+			}
+			$next   = $page['next_cursor'] ?? null;
+			$cursor = is_int( $next ) && $next > $cursor ? $next : null;
+		} while ( null !== $cursor );
+	}
+
+	$sessions = array();
+	foreach ( $scopes as $scope ) {
+		if ( isset( $scope['session_owner'] ) && ! agents_conversation_sessions_permission( $scope ) ) {
+			continue;
+		}
+		$offset = 0;
+		do {
+			$page = agents_list_conversation_sessions( $scope + array(
+				'offset' => $offset,
+				'limit'  => 100,
+			) );
+			if ( is_wp_error( $page ) ) {
+				// Access to a channel may have been revoked since discovery.
+				if ( isset( $scope['session_owner'] ) && 'agents_conversation_session_owner_forbidden' === $page->get_error_code() ) {
+					break;
+				}
+				return $page;
+			}
+			$rows = is_array( $page['sessions'] ?? null ) ? $page['sessions'] : array();
+			foreach ( $rows as $row ) {
+				$session = agents_conversation_sessions_array_value( $row );
+				$id      = $session['session_id'] ?? null;
+				if ( is_string( $id ) && '' !== $id && ( $session['agent_slug'] ?? null ) === $input['agent'] ) {
+					$sessions[ $id ] = $session;
+				}
+			}
+			$count   = count( $rows );
+			$offset += $count;
+		} while ( 100 === $count );
+	}
+
+	$sessions = array_values( $sessions );
+	usort( $sessions, static function ( array $a, array $b ): int {
+		$order = agents_a2a_session_activity( $b ) <=> agents_a2a_session_activity( $a );
+		return 0 !== $order ? $order : strcmp( agents_api_scalar_to_string( $b['session_id'] ), agents_api_scalar_to_string( $a['session_id'] ) );
+	} );
+	return $sessions;
+}
+
+/** @param array<string,mixed> $session Canonical session summary. */
+function agents_a2a_session_activity( array $session ): int {
+	return agents_a2a_utc_timestamp( $session['last_activity_at'] ?? null )
+		?? agents_a2a_utc_timestamp( $session['updated_at'] ?? null )
+		?? agents_a2a_utc_timestamp( $session['created_at'] ?? null )
+		?? 0;
+}
+
+/** Interpret dates without an explicit timezone as UTC (WordPress GMT fields). */
+function agents_a2a_utc_timestamp( mixed $date ): ?int {
+	if ( ! is_string( $date ) || '' === trim( $date ) || '0000-00-00 00:00:00' === $date ) {
+		return null;
+	}
+	try {
+		return ( new \DateTimeImmutable( $date, new \DateTimeZone( 'UTC' ) ) )->getTimestamp();
+	} catch ( \Exception ) {
+		return null;
+	}
+}
+
+/**
+ * Read the transcript tail in chronological order, following opaque store cursors.
+ *
+ * @param array<string,mixed> $input Canonical get session input.
+ * @param int                 $start Known starting message index, or zero.
+ * @param int                 $limit Requested tail length, capped by dispatch.
+ * @return array{history:list<array<string,mixed>>,message_count:int}|\WP_Error
+ */
+function agents_a2a_task_history( array $input, int $start, int $limit ): array|\WP_Error {
+	$cursor = $start;
+	$count  = $start;
+	$tail   = array();
+	do {
+		$result = agents_get_conversation_session( $input + array(
+			'cursor' => $cursor,
+			'limit'  => $start > 0 ? $limit : 100,
+		) );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		$session = agents_conversation_sessions_array_value( $result['session'] ?? null );
+		if ( $session['session_id'] !== $input['session_id'] || $session['agent_slug'] !== $input['agent'] ) {
+			return new \WP_Error( 'agents_a2a_context_unavailable', 'The conversation context is unavailable to this agent.' );
+		}
+		$messages = is_array( $session['messages'] ?? null ) ? $session['messages'] : array();
+		$count   += count( $messages );
+		$tail     = array_slice( array_merge( $tail, $messages ), -$limit );
+		$next     = $session['next_cursor'] ?? null;
+		$cursor   = is_int( $next ) && $next > $cursor ? $next : null;
+	} while ( null !== $cursor );
+
+	$history = array();
+	$index   = $count - count( $tail );
+	foreach ( $tail as $item ) {
+		$message = agents_conversation_sessions_array_value( $item );
+		$id      = agents_api_scalar_to_string( $message['id'] ?? null );
+		$id      = '' !== $id ? $id : (string) $index;
+		++$index;
+		$role = $message['role'] ?? null;
+		if ( 'user' !== $role && 'assistant' !== $role ) {
+			continue;
+		}
+		$metadata = agents_conversation_sessions_array_value( $message['metadata'] ?? null );
+		$author   = $metadata['author_display_name'] ?? null;
+		$created  = agents_a2a_utc_timestamp( $message['created_at'] ?? null );
+		$details  = array();
+		if ( is_string( $author ) ) {
+			$details['author'] = $author;
+		}
+		if ( null !== $created ) {
+			$details['createdAt'] = gmdate( DATE_ATOM, $created );
+		}
+		$history[] = array(
+			'kind'      => 'message',
+			'messageId' => $id,
+			'role'      => 'user' === $role ? 'user' : 'agent',
+			'contextId' => $input['session_id'],
+			'taskId'    => $input['session_id'],
+			'parts'     => array(
+				array(
+					'kind' => 'text',
+					'text' => agents_api_scalar_to_string( $message['content'] ?? null ),
+				),
+			),
+			'metadata'  => (object) $details,
+		);
+	}
+	return array(
+		'history'       => $history,
+		'message_count' => $count,
+	);
 }
 
 /** Map the canonical run lifecycle to A2A 0.3 TaskState values. */

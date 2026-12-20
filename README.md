@@ -382,6 +382,13 @@ authenticates only REST requests to `/agents-api/v1/agent/…`; every other REST
 route and XML-RPC reject it with a 401. It is listed and revocable in the user's
 profile like any application password.
 
+The same JSON-RPC route accepts A2A 1.0 `ListTasks` with optional `contextId`
+(session ID), `pageSize` (1–100, default 50), `pageToken` (opaque; omit or pass
+an empty string for the first page), and `historyLength` (default 0, capped at
+100). It returns one A2A 0.3 Task per readable conversation for that agent, newest
+activity first. The task ID and context ID are both the session ID; pass it as
+`message.contextId` to continue the conversation.
+
 ## Tool Visibility And Action Policy
 
 Agents API owns generic policy contracts for deciding which tools are visible to an agent and how a called tool is allowed to execute. Consumers still own concrete tool sources, concrete execution adapters, approval storage, UI, workflows, and any product-specific mandatory tools.
