@@ -196,7 +196,7 @@ function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Res
 }
 
 /**
- * Validate ListTasks params and wrap the result without the turn response filter.
+ * Wrap the shared ListTasks result without the turn response filter.
  *
  * @param string|int|null     $rpc_id JSON-RPC request id.
  * @param mixed               $params Decoded params.
@@ -204,41 +204,18 @@ function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Res
  * @return array<string,mixed>
  */
 function agents_chat_jsonrpc_list_tasks( $rpc_id, mixed $params, array $scope ): array {
-	$defaults = array(
-		'contextId'     => null,
-		'pageSize'      => 50,
-		'pageToken'     => '',
-		'historyLength' => 0,
-	);
-	if ( ! is_array( $params ) || array_diff_key( $params, $defaults ) || ( array_key_exists( 'contextId', $params ) && ! is_string( $params['contextId'] ) ) ) {
-		return agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, 'Invalid ListTasks params.' );
-	}
-	$params        += $defaults;
-	$page_size      = $params['pageSize'];
-	$page_token     = $params['pageToken'];
-	$history_length = $params['historyLength'];
-	if ( ! is_int( $page_size ) || $page_size < 1 || $page_size > 100 || ! is_int( $history_length ) || $history_length < 0 || ! is_string( $page_token ) ) {
-		return agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, 'Invalid ListTasks params.' );
-	}
-
-	$offset = 0;
-	if ( '' !== $page_token ) {
-		$digits = substr( $page_token, 7 );
-		$offset = (int) $digits;
-		if ( ! str_starts_with( $page_token, 'offset:' ) || $offset < 1 || (string) $offset !== $digits ) {
-			return agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, 'Invalid ListTasks pageToken.' );
+	$result = agents_a2a_list_tasks_from_params( $params, $scope );
+	if ( is_wp_error( $result ) ) {
+		if ( 'agents_a2a_list_tasks_invalid_params' === $result->get_error_code() ) {
+			return agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, $result->get_error_message() );
 		}
+		return agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INTERNAL, 'Could not list conversation tasks.' );
 	}
-
-	$context_id = is_string( $params['contextId'] ) ? $params['contextId'] : null;
-	$result     = agents_a2a_list_tasks( $scope, $context_id, $page_size, $offset, min( 100, $history_length ) );
-	return is_wp_error( $result )
-		? agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INTERNAL, 'Could not list conversation tasks.' )
-		: array(
-			'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
-			'id'      => $rpc_id,
-			'result'  => $result,
-		);
+	return array(
+		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
+		'id'      => $rpc_id,
+		'result'  => $result,
+	);
 }
 
 /**

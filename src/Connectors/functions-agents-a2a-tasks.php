@@ -141,6 +141,44 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 }
 
 /**
+ * Validate A2A ListTasks params and list session-backed tasks for either transport.
+ *
+ * @param mixed               $params Decoded ListTasks params.
+ * @param array<string,mixed> $scope  Canonical request scope.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_a2a_list_tasks_from_params( mixed $params, array $scope ): array|\WP_Error {
+	$defaults = array(
+		'contextId'     => null,
+		'pageSize'      => 50,
+		'pageToken'     => '',
+		'historyLength' => 0,
+	);
+	if ( ! is_array( $params ) || array_diff_key( $params, $defaults ) || ( array_key_exists( 'contextId', $params ) && ! is_string( $params['contextId'] ) ) ) {
+		return new \WP_Error( 'agents_a2a_list_tasks_invalid_params', 'Invalid ListTasks params.', array( 'status' => 400 ) );
+	}
+	$params        += $defaults;
+	$page_size      = $params['pageSize'];
+	$page_token     = $params['pageToken'];
+	$history_length = $params['historyLength'];
+	if ( ! is_int( $page_size ) || $page_size < 1 || $page_size > 100 || ! is_int( $history_length ) || $history_length < 0 || ! is_string( $page_token ) ) {
+		return new \WP_Error( 'agents_a2a_list_tasks_invalid_params', 'Invalid ListTasks params.', array( 'status' => 400 ) );
+	}
+
+	$offset = 0;
+	if ( '' !== $page_token ) {
+		$digits = substr( $page_token, 7 );
+		$offset = (int) $digits;
+		if ( ! str_starts_with( $page_token, 'offset:' ) || $offset < 1 || (string) $offset !== $digits ) {
+			return new \WP_Error( 'agents_a2a_list_tasks_invalid_params', 'Invalid ListTasks pageToken.', array( 'status' => 400 ) );
+		}
+	}
+
+	$context_id = is_string( $params['contextId'] ) ? $params['contextId'] : null;
+	return agents_a2a_list_tasks( $scope, $context_id, $page_size, $offset, min( 100, $history_length ) );
+}
+
+/**
  * List session-backed tasks using the canonical session and channel read rules.
  *
  * @param array<string,mixed> $scope          Canonical route scope.

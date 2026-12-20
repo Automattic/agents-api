@@ -391,6 +391,11 @@ an empty string for the first page), and `historyLength` (default 0, capped at
 activity first. The task ID and context ID are both the session ID; pass it as
 `message.contextId` to continue the conversation.
 
+Call the read-only `agents/list-tasks` ability when using the Abilities API
+instead of JSON-RPC. Pass the agent slug as `agent` alongside the same optional
+ListTasks params. The ability returns the ListTasks result directly, including
+`metadata.channel` for readable channel-owned sessions.
+
 ## Tool Visibility And Action Policy
 
 Agents API owns generic policy contracts for deciding which tools are visible to an agent and how a called tool is allowed to execute. Consumers still own concrete tool sources, concrete execution adapters, approval storage, UI, workflows, and any product-specific mandatory tools.
