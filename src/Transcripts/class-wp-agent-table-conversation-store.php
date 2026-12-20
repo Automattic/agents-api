@@ -342,6 +342,17 @@ UNIQUE KEY session_sequence (session_id,sequence)
 
 	/** @inheritdoc */
 	public function append_messages( string $session_id, array $messages ): bool {
+		return $this->append_messages_with_owner( $session_id, $messages );
+	}
+
+	/**
+	 * Append under the same row lock used for ownership changes.
+	 *
+	 * @param list<array<string,mixed>>        $messages Items to append.
+	 * @param array{type:string,key:string}|null $owner Expected owner, when authorized by an ability.
+	 * @param callable(list<mixed>):bool|null $record_authors Optional trusted participant write.
+	 */
+	public function append_messages_with_owner( string $session_id, array $messages, ?array $owner = null, ?callable $record_authors = null ): bool {
 		if ( count( $messages ) > 100 ) {
 			return false;
 		}
@@ -350,9 +361,10 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		}
 
 		return $this->transaction(
-			function () use ( $session_id, $messages ): bool {
+			function () use ( $session_id, $messages, $owner, $record_authors ): bool {
 				$row = $this->lock_transcript_row( $session_id );
-				if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time() ) {
+				if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time()
+					|| ( null !== $owner && ( $row['owner_type'] !== $owner['type'] || $row['owner_key'] !== $owner['key'] ) ) ) {
 					return false;
 				}
 
@@ -390,7 +402,8 @@ UNIQUE KEY session_sequence (session_id,sequence)
 				if ( 1 !== $this->execute( $db->prepare( 'UPDATE %i SET message_count = message_count + %d, updated_gmt = %s, last_activity_gmt = %s WHERE id = %d', $this->table_name(), count( $messages ), $now, $now, $id ) ) ) {
 					return false;
 				}
-				return $this->insert_message_tail( $id, self::int_value( $count ), $messages, $now );
+				return $this->insert_message_tail( $id, self::int_value( $count ), $messages, $now )
+					&& ( null === $record_authors || $record_authors( $messages ) );
 			}
 		);
 	}
@@ -479,6 +492,39 @@ UNIQUE KEY session_sequence (session_id,sequence)
 	}
 
 	/* ---------------- Principal conversation store contract --------------- */
+
+	/**
+	 * Change ownership without changing the workspace or transcript.
+	 * When adopting a session, run the participant backfill in the same transaction.
+	 *
+	 * @param array{type:string,key:string}      $owner New owner.
+	 * @param array{type:string,key:string}|null $expected_owner Previously authorized owner.
+	 * @param callable(list<mixed>):bool|null   $record_authors Optional trusted participant write.
+	 */
+	public function set_session_owner( string $session_id, array $owner, ?array $expected_owner = null, ?callable $record_authors = null ): bool {
+		return $this->transaction(
+			function () use ( $session_id, $owner, $expected_owner, $record_authors ): bool {
+				$row = $this->lock_transcript_row( $session_id );
+				if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time()
+					|| ( null !== $expected_owner && ( $row['owner_type'] !== $expected_owner['type'] || $row['owner_key'] !== $expected_owner['key'] ) ) ) {
+					return false;
+				}
+				if ( null !== $record_authors ) {
+					$cursor = 0;
+					do {
+						$page = $this->message_page( $row, $cursor, 100 );
+						if ( is_wp_error( $page ) || ! $record_authors( $page['messages'] ) ) {
+							return false;
+						}
+						$cursor = $page['next_cursor'];
+					} while ( null !== $cursor );
+				}
+
+				$workspace = WP_Agent_Workspace_Scope::from_parts( self::string_value( $row['workspace_type'] ), self::string_value( $row['workspace_id'] ) );
+				return false !== $this->execute( $this->db()->prepare( 'UPDATE %i SET owner_type = %s, owner_key = %s, owner_scope = %s, updated_gmt = %s WHERE id = %d', $this->table_name(), $owner['type'], $owner['key'], self::owner_scope( $workspace, $owner ), self::now(), self::int_value( $row['id'] ) ) );
+			}
+		);
+	}
 
 	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context, $scope, $parent_session_id );

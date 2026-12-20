@@ -1,0 +1,234 @@
+<?php
+/**
+ * Per-site conversation channel and participant storage.
+ *
+ * @package AgentsAPI
+ */
+
+namespace AgentsAPI\Core\Database\Chat;
+
+/** Direct SQL is used because these tables are owned by Agents API. */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+final class WP_Agent_Channel_Store {
+	public const TABLE_SUFFIX              = 'agents_api_channels';
+	public const PARTICIPANTS_TABLE_SUFFIX = 'agents_api_channel_participants';
+	public const SCHEMA_VERSION            = '1';
+	public const SCHEMA_VERSION_OPTION     = 'agents_api_channels_schema_version';
+
+	private \wpdb $db;
+
+	public function __construct( ?\wpdb $database = null ) {
+		/** @var \wpdb $wpdb */
+		global $wpdb;
+		$this->db = $database ?? $wpdb;
+	}
+
+	public function table_name(): string {
+		return $this->db->prefix . self::TABLE_SUFFIX;
+	}
+
+	public function participants_table_name(): string {
+		return $this->db->prefix . self::PARTICIPANTS_TABLE_SUFFIX;
+	}
+
+	public function maybe_install_schema(): bool {
+		return self::SCHEMA_VERSION === get_option( self::SCHEMA_VERSION_OPTION ) || $this->install_schema();
+	}
+
+	public function install_schema(): bool {
+		if ( ! function_exists( 'dbDelta' ) && is_file( ABSPATH . 'wp-admin/includes/upgrade.php' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+		}
+		if ( ! function_exists( 'dbDelta' ) ) {
+			return false;
+		}
+
+		$table        = $this->table_name();
+		$participants = $this->participants_table_name();
+		$collate      = $this->db->get_charset_collate();
+		dbDelta(
+			"CREATE TABLE {$table} (
+ id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+ connector varchar(64) BINARY NOT NULL DEFAULT '',
+ external_id varchar(191) BINARY NOT NULL DEFAULT '',
+ parent_id bigint(20) unsigned DEFAULT NULL,
+ kind varchar(20) NOT NULL DEFAULT 'channel',
+ name varchar(255) NOT NULL DEFAULT '',
+ metadata longtext NOT NULL,
+ created_gmt datetime NOT NULL,
+ updated_gmt datetime NOT NULL,
+ PRIMARY KEY  (id),
+ UNIQUE KEY connector_external (connector,external_id)
+) {$collate};"
+		);
+		dbDelta(
+			"CREATE TABLE {$participants} (
+ channel_id bigint(20) unsigned NOT NULL,
+ external_user_id varchar(191) BINARY NOT NULL,
+ display_name varchar(255) NOT NULL DEFAULT '',
+ is_bot tinyint(1) NOT NULL DEFAULT 0,
+ last_seen_gmt datetime NOT NULL,
+ UNIQUE KEY channel_user (channel_id,external_user_id),
+ KEY external_user (external_user_id)
+) {$collate};"
+		);
+		foreach ( array( $table, $participants ) as $name ) {
+			if ( $name !== $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $this->db->esc_like( $name ) ) ) ) {
+				return false;
+			}
+		}
+		update_option( self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION, true );
+		return true;
+	}
+
+	/**
+	 * Upsert a mirrored channel. A blank native external ID creates a new
+	 * channel with a generated native UUID, keeping the same unique key.
+	 *
+	 * @param string              $connector   Connector slug, or empty for native.
+	 * @param string              $external_id Connector channel identifier.
+	 * @param string              $name        Display name.
+	 * @param string              $kind        Channel kind.
+	 * @param int|null            $parent_id   Local parent channel ID.
+	 * @param array<string,mixed> $metadata    Channel metadata.
+	 * @param bool                $only_create Leave an existing row untouched (for bare parents).
+	 * @return array<string,mixed>|null
+	 */
+	public function upsert_channel( string $connector, string $external_id, string $name = '', string $kind = 'channel', ?int $parent_id = null, array $metadata = array(), bool $only_create = false ): ?array {
+		if ( '' === $connector && '' === $external_id ) {
+			$external_id = 'native:' . wp_generate_uuid4();
+		}
+		$json = wp_json_encode( (object) $metadata );
+		if ( '' === $external_id || trim( $external_id ) !== $external_id || trim( $connector ) !== $connector || ! is_string( $json ) || ! in_array( $kind, array( 'channel', 'direct' ), true ) ) {
+			return null;
+		}
+
+		$now = gmdate( 'Y-m-d H:i:s' );
+		$sql = $only_create
+			? 'INSERT INTO %i (connector, external_id, name, kind, parent_id, metadata, created_gmt, updated_gmt) VALUES (%s, %s, %s, %s, NULLIF(%d, 0), %s, %s, %s) ON DUPLICATE KEY UPDATE id = id'
+			: 'INSERT INTO %i (connector, external_id, name, kind, parent_id, metadata, created_gmt, updated_gmt) VALUES (%s, %s, %s, %s, NULLIF(%d, 0), %s, %s, %s) ON DUPLICATE KEY UPDATE name = VALUES(name), kind = VALUES(kind), parent_id = VALUES(parent_id), metadata = VALUES(metadata), updated_gmt = VALUES(updated_gmt)';
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Both query variants are static.
+		$prepared = $this->db->prepare( $sql, $this->table_name(), $connector, $external_id, $name, $kind, $parent_id ?? 0, $json, $now, $now );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		if ( null === $prepared || false === $this->db->query( $prepared ) ) {
+			return null;
+		}
+		return $this->find_channel( $connector, $external_id );
+	}
+
+	/** @return array<string,mixed>|null */
+	public function get_channel( int $id ): ?array {
+		$rows = $this->list_channels( array( $id ), 0, 1 );
+		return $rows[0] ?? null;
+	}
+
+	/** @return array<string,mixed>|null */
+	public function find_channel( string $connector, string $external_id ): ?array {
+		$id = $this->db->get_var( $this->db->prepare( 'SELECT id FROM %i WHERE connector = %s AND external_id = %s', $this->table_name(), $connector, $external_id ) );
+		return null === $id ? null : $this->get_channel( (int) $id );
+	}
+
+	/**
+	 * @param list<int>|null $ids    Authorized channel IDs, or null for all.
+	 * @param int           $cursor Zero-based offset in activity order.
+	 * @param int           $limit  Page size (internal callers may fetch one extra row).
+	 * @return list<array<string,mixed>>
+	 */
+	public function list_channels( ?array $ids = null, int $cursor = 0, int $limit = 50 ): array {
+		if ( array() === $ids ) {
+			return array();
+		}
+		$query = "SELECT c.*, (SELECT MAX(s.last_activity_gmt) FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS last_activity_gmt FROM %i c";
+		$args  = array( $this->db->prefix . WP_Agent_Table_Conversation_Store::TABLE_SUFFIX, $this->table_name() );
+		if ( null !== $ids ) {
+			$query .= ' WHERE c.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ')';
+			$args   = array_merge( $args, $ids );
+		}
+		$query .= ' ORDER BY last_activity_gmt DESC, c.id DESC LIMIT %d OFFSET %d';
+		$args[] = max( 1, min( 101, $limit ) );
+		$args[] = max( 0, $cursor );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
+		$rows = $this->db->get_results( $this->db->prepare( $query, ...$args ), ARRAY_A );
+		return array_map( self::channel_row( ... ), $rows ?? array() );
+	}
+
+	/**
+	 * @param array<mixed> $row Raw channel row.
+	 * @return array<string,mixed>
+	 */
+	private static function channel_row( array $row ): array {
+		$row['id']        = agents_conversation_sessions_int_value( $row['id'] );
+		$row['parent_id'] = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
+		$metadata         = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
+		$row['metadata']  = is_array( $metadata ) ? $metadata : array();
+		return agents_conversation_sessions_array_value( $row );
+	}
+
+	/** Record the latest observation of a participant, including during backfill. */
+	public function record_participant( int $channel_id, string $external_user_id, string $display_name = '', bool $is_bot = false, ?string $last_seen_gmt = null ): bool {
+		if ( '' === $external_user_id || trim( $external_user_id ) !== $external_user_id ) {
+			return false;
+		}
+		$prepared = $this->db->prepare(
+				'INSERT INTO %i (channel_id, external_user_id, display_name, is_bot, last_seen_gmt) VALUES (%d, %s, %s, %d, %s) ON DUPLICATE KEY UPDATE display_name = CASE WHEN VALUES(last_seen_gmt) >= last_seen_gmt THEN VALUES(display_name) ELSE display_name END, is_bot = CASE WHEN VALUES(last_seen_gmt) >= last_seen_gmt THEN VALUES(is_bot) ELSE is_bot END, last_seen_gmt = GREATEST(last_seen_gmt, VALUES(last_seen_gmt))',
+				$this->participants_table_name(),
+				$channel_id,
+				$external_user_id,
+				$display_name,
+				(int) $is_bot,
+				$last_seen_gmt ?? gmdate( 'Y-m-d H:i:s' )
+		);
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $prepared && false !== $this->db->query( $prepared );
+	}
+
+	/** @param list<string> $external_user_ids Candidate participant IDs. */
+	public function has_participant( int $channel_id, array $external_user_ids, bool $exclude_bots = true ): bool {
+		if ( array() === $external_user_ids ) {
+			return false;
+		}
+		$query = 'SELECT 1 FROM %i WHERE channel_id = %d AND external_user_id IN (' . implode( ', ', array_fill( 0, count( $external_user_ids ), '%s' ) ) . ') AND (%d = 0 OR is_bot = 0) LIMIT 1';
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are interpolated.
+		return '1' === (string) $this->db->get_var( $this->db->prepare( $query, ...array_merge( array( $this->participants_table_name(), $channel_id ), $external_user_ids, array( (int) $exclude_bots ) ) ) );
+	}
+
+	/**
+	 * @param array<string,list<string>> $identities Linked IDs grouped by connector.
+	 * @return list<int>
+	 */
+	public function participant_channel_ids( array $identities ): array {
+		$ids = array();
+		foreach ( $identities as $connector => $user_ids ) {
+			if ( array() === $user_ids ) {
+				continue;
+			}
+			$query = 'SELECT DISTINCT c.id FROM %i c INNER JOIN %i p ON c.id = p.channel_id WHERE c.connector = %s AND p.is_bot = 0 AND p.external_user_id IN (' . implode( ', ', array_fill( 0, count( $user_ids ), '%s' ) ) . ')';
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are interpolated.
+			$rows = $this->db->get_col( $this->db->prepare( $query, ...array_merge( array( $this->table_name(), $this->participants_table_name(), (string) $connector ), $user_ids ) ) );
+			$ids  = array_merge( $ids, array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $rows ) );
+		}
+		return array_values( $ids );
+	}
+
+	/**
+	 * Extract observed authors from a trusted message page.
+	 *
+	 * @param int         $channel_id Channel being recorded.
+	 * @param list<mixed> $messages   Stored or newly appended messages.
+	 */
+	public function record_message_authors( int $channel_id, array $messages ): bool {
+		foreach ( $messages as $message ) {
+			$metadata = is_array( $message ) ? $message['metadata'] ?? null : null;
+			$author   = is_array( $metadata ) ? $metadata['author_id'] ?? null : null;
+			if ( ( ! is_string( $author ) && ! is_int( $author ) ) || '' === (string) $author || trim( (string) $author ) !== (string) $author ) {
+				continue;
+			}
+			$created = is_string( $message['created_at'] ?? null ) ? strtotime( $message['created_at'], 0 ) : false;
+			$name    = is_string( $metadata['author_display_name'] ?? null ) ? $metadata['author_display_name'] : '';
+			if ( ! $this->record_participant( $channel_id, (string) $author, $name, ! empty( $metadata['author_is_bot'] ), false === $created ? null : gmdate( 'Y-m-d H:i:s', $created ) ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+}

@@ -1,0 +1,286 @@
+<?php
+/**
+ * Abilities for recording and discovering conversation channels.
+ *
+ * @package AgentsAPI
+ */
+
+namespace AgentsAPI\Core\Database\Chat;
+
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
+
+defined( 'ABSPATH' ) || exit;
+
+add_filter(
+	'agents_api_conversation_owner_access',
+	static function ( array $resolvers ): array {
+		$resolvers[ WP_Agent_Channel_Owner_Access::OWNER_TYPE ] = new WP_Agent_Channel_Owner_Access();
+		return $resolvers;
+	}
+);
+
+add_action(
+	'wp_abilities_api_init',
+	static function (): void {
+		$string   = array( 'type' => 'string' );
+		$metadata = array(
+			'type'                 => 'object',
+			'additionalProperties' => true,
+		);
+		$id       = array(
+			'type'    => 'integer',
+			'minimum' => 1,
+		);
+		$cursor   = array(
+			'type'    => 'integer',
+			'minimum' => 0,
+		);
+		$external = $string + array( 'maxLength' => 191 );
+		$channel  = agents_channel_object_schema(
+			array(
+				'id'                => $id,
+				'connector'         => $string,
+				'external_id'       => $string,
+				'parent_id'         => array( 'type' => array( 'integer', 'null' ) ),
+				'kind'              => $string,
+				'name'              => $string,
+				'metadata'          => $metadata,
+				'last_activity_gmt' => array( 'type' => array( 'string', 'null' ) ),
+			)
+		);
+		$output   = agents_channel_object_schema( array( 'channel' => $channel ), array( 'channel' ) );
+		$move     = agents_conversation_session_id_input_schema();
+		$move     = agents_channel_object_schema(
+			array( 'channel_id' => $id ) + agents_conversation_sessions_array_value( $move['properties'] ),
+			array( 'channel_id', 'session_id' )
+		);
+
+		$abilities = array(
+			'agents/record-channel'            => array(
+				'label'         => 'Record Channel',
+				'description'   => 'Record a client-defined channel and, optionally, its parent on the same connector.',
+				'input_schema'  => agents_channel_object_schema(
+					array(
+						'connector'   => $string + array( 'maxLength' => 64 ),
+						'external_id' => $external,
+						'name'        => $string + array( 'maxLength' => 255 ),
+						'kind'        => $string + array(
+							'enum'    => array( 'channel', 'direct' ),
+							'default' => 'channel',
+						),
+						'parent'      => agents_channel_object_schema( array( 'external_id' => $external + array( 'minLength' => 1 ) ), array( 'external_id' ) ),
+						'metadata'    => $metadata,
+					),
+					array( 'connector', 'external_id', 'name' )
+				),
+				'output_schema' => $output,
+				'callback'      => 'agents_record_channel',
+				'write'         => true,
+			),
+			'agents/list-channels'             => array(
+				'label'         => 'List Channels',
+				'description'   => 'List readable channels in descending session activity order.',
+				'input_schema'  => agents_channel_object_schema(
+					array(
+						'cursor' => $cursor,
+						'limit'  => $id + array( 'maximum' => 100 ),
+					)
+				),
+				'output_schema' => agents_channel_object_schema(
+					array(
+						'channels'    => array(
+							'type'  => 'array',
+							'items' => $channel,
+						),
+						'next_cursor' => array( 'type' => array( 'integer', 'null' ) ),
+					),
+					array( 'channels', 'next_cursor' )
+				),
+				'callback'      => 'agents_list_channels',
+				'write'         => false,
+			),
+			'agents/get-channel'               => array(
+				'label'         => 'Get Channel',
+				'description'   => 'Read one conversation channel by its local ID.',
+				'input_schema'  => agents_channel_object_schema( array( 'id' => $id ), array( 'id' ) ),
+				'output_schema' => $output,
+				'callback'      => 'agents_get_channel',
+				'write'         => false,
+			),
+			'agents/move-conversation-session' => array(
+				'label'         => 'Move Conversation Session',
+				'description'   => 'Transfer a readable session to a channel and record its existing authors as participants.',
+				'input_schema'  => $move,
+				'output_schema' => agents_conversation_session_output_schema(),
+				'callback'      => 'agents_move_conversation_session',
+				'write'         => true,
+			),
+		);
+		foreach ( $abilities as $name => $args ) {
+			if ( ! wp_has_ability( $name ) ) {
+				wp_register_ability(
+					$name,
+					array(
+						'label'               => $args['label'],
+						'description'         => $args['description'],
+						'category'            => 'agents-api',
+						'input_schema'        => $args['input_schema'],
+						'output_schema'       => $args['output_schema'],
+						'execute_callback'    => __NAMESPACE__ . '\\' . $args['callback'],
+						'permission_callback' => $args['write'] ? array( WP_Agent_Channel_Owner_Access::class, 'can_record' ) : __NAMESPACE__ . '\\agents_channel_read_permission',
+						'meta'                => array(
+							'show_in_rest' => true,
+							'annotations'  => array( 'idempotent' => ! $args['write'] ),
+						),
+					)
+				);
+			}
+		}
+	}
+);
+
+/**
+ * @param array<string,mixed> $properties JSON Schema properties.
+ * @param list<string>        $required   Required fields.
+ * @return array<string,mixed>
+ */
+function agents_channel_object_schema( array $properties, array $required = array() ): array {
+	return array(
+		'type'       => 'object',
+		'properties' => $properties,
+		'required'   => $required,
+	);
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_channel_read_permission( array $input ): bool {
+	$principal = agents_conversation_sessions_principal( $input );
+	return null !== $principal && ( WP_Agent_Channel_Owner_Access::can_record() || $principal->acting_user_id > 0 );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_record_channel( array $input ) {
+	if ( ! WP_Agent_Channel_Owner_Access::can_record() ) {
+		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
+	}
+	$store = WP_Agent_Channel_Owner_Access::store();
+	if ( null === $store ) {
+		return agents_channel_store_unavailable();
+	}
+	$connector = agents_conversation_sessions_string_value( $input['connector'] ?? '' );
+	$external  = agents_conversation_sessions_string_value( $input['external_id'] ?? '' );
+	$parent    = agents_conversation_sessions_array_value( $input['parent'] ?? null );
+	$parent_id = null;
+	if ( isset( $parent['external_id'] ) ) {
+		$parent_external = agents_conversation_sessions_string_value( $parent['external_id'] );
+		if ( '' === $parent_external || $external === $parent_external ) {
+			return new \WP_Error( 'agents_channel_invalid_parent', 'The parent must identify a different channel on the same connector.', array( 'status' => 400 ) );
+		}
+		$parent_row = $store->upsert_channel( $connector, $parent_external, only_create: true );
+		if ( null === $parent_row ) {
+			return new \WP_Error( 'agents_channel_record_failed', 'The channel parent could not be recorded.' );
+		}
+		$parent_id = agents_conversation_sessions_int_value( $parent_row['id'] );
+	}
+	$channel = $store->upsert_channel(
+		$connector,
+		$external,
+		agents_conversation_sessions_string_value( $input['name'] ?? '' ),
+		agents_conversation_sessions_string_value( $input['kind'] ?? 'channel' ),
+		$parent_id,
+		agents_conversation_sessions_array_value( $input['metadata'] ?? null )
+	);
+	return null === $channel ? new \WP_Error( 'agents_channel_record_failed', 'The channel could not be recorded.' ) : array( 'channel' => $channel );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_list_channels( array $input ) {
+	$principal = agents_conversation_sessions_principal( $input );
+	if ( ! $principal instanceof WP_Agent_Execution_Principal ) {
+		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
+	}
+	$store = WP_Agent_Channel_Owner_Access::store();
+	if ( null === $store ) {
+		return agents_channel_store_unavailable();
+	}
+	$ids    = WP_Agent_Channel_Owner_Access::can_record() ? null : $store->participant_channel_ids( WP_Agent_Channel_Owner_Access::identities( $principal ) );
+	$cursor = max( 0, agents_conversation_sessions_int_value( $input['cursor'] ?? 0 ) );
+	$limit  = max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 50 ) ) );
+	$rows   = $store->list_channels( $ids, $cursor, $limit + 1 );
+	return array(
+		'channels'    => array_slice( $rows, 0, $limit ),
+		'next_cursor' => count( $rows ) > $limit ? $cursor + $limit : null,
+	);
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_get_channel( array $input ) {
+	$principal = agents_conversation_sessions_principal( $input );
+	$owner     = array(
+		'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
+		'key'  => agents_conversation_sessions_string_value( $input['id'] ?? '' ),
+	);
+	if ( null === $principal || ! ( new WP_Agent_Channel_Owner_Access() )->can_read( $principal, $owner ) ) {
+		return agents_conversation_session_owner_forbidden( $owner['type'] );
+	}
+	$channel = WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $owner['key'] );
+	return null === $channel ? new \WP_Error( 'agents_channel_not_found', 'Channel not found.', array( 'status' => 404 ) ) : array( 'channel' => $channel );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_move_conversation_session( array $input ) {
+	if ( ! WP_Agent_Channel_Owner_Access::can_record() ) {
+		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
+	}
+	$context = agents_conversation_sessions_context( $input );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	$store    = $context['store'];
+	$channels = WP_Agent_Channel_Owner_Access::store();
+	if ( ! $store instanceof WP_Agent_Table_Conversation_Store || null === $channels ) {
+		return agents_channel_store_unavailable();
+	}
+	$channel_id = agents_conversation_sessions_int_value( $input['channel_id'] ?? 0 );
+	if ( $channel_id <= 0 || null === $channels->get_channel( $channel_id ) ) {
+		return new \WP_Error( 'agents_channel_not_found', 'Destination channel not found.', array( 'status' => 404 ) );
+	}
+	$session_id = agents_conversation_sessions_string_value( $input['session_id'] ?? '' );
+	$session    = agents_conversation_sessions_owned_session( $session_id, $context );
+	if ( is_wp_error( $session ) ) {
+		return $session;
+	}
+
+	$owner = array(
+		'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
+		'key'  => (string) $channel_id,
+	);
+	if ( ! $store->set_session_owner( $session_id, $owner, agents_conversation_sessions_row_owner( $session ) ?? $context['owner'], static fn( array $messages ): bool => $channels->record_message_authors( $channel_id, $messages ) ) ) {
+		return new \WP_Error( 'agents_conversation_session_move_failed', 'The session and its participants could not be moved.' );
+	}
+	$moved = $store->get_session( $session_id, false ) ?? array_merge(
+		$session,
+		array(
+			'owner_type' => $owner['type'],
+			'owner_key'  => $owner['key'],
+			'user_id'    => 0,
+		)
+	);
+	return array( 'session' => agents_conversation_session_summary( $moved ) );
+}
+
+function agents_channel_store_unavailable(): \WP_Error {
+	return new \WP_Error( 'agents_channel_store_unavailable', 'Conversation channels require the built-in table backend.', array( 'status' => 501 ) );
+}
