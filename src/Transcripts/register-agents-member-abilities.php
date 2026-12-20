@@ -187,8 +187,9 @@ function agents_list_members( array $input ): array|\WP_Error {
 	if ( is_wp_error( $context ) ) {
 		return $context;
 	}
+	// Without the opt-in store, no conversation has local members; resolution still yields the 1:1 default.
 	$store = new WP_Agent_Conversation_Member_Store();
-	if ( ! $store->maybe_install_schema() ) {
+	if ( WP_Agent_Conversation_Member_Store::enabled() && ! $store->maybe_install_schema() ) {
 		return agents_member_store_unavailable();
 	}
 
@@ -225,6 +226,9 @@ function agents_list_members( array $input ): array|\WP_Error {
  * @return array{success:true}|\WP_Error
  */
 function agents_update_member( array $input ): array|\WP_Error {
+	if ( ! WP_Agent_Conversation_Member_Store::enabled() ) {
+		return new \WP_Error( 'agents_member_store_disabled', 'Conversation members need the table conversation store (agents_api_enable_default_conversation_store).', array( 'status' => 501 ) );
+	}
 	$context = agents_member_scope( $input, true );
 	if ( is_wp_error( $context ) ) {
 		return $context;
