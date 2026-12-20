@@ -33,6 +33,8 @@ final class WP_Agent_Response_Router {
 				$agents[ $member['member'] ] = $member['policy'] ?? array();
 			}
 		}
+		// Any mention (of a person or an agent) directs the message; agents it doesn't name stay quiet.
+		$directed   = array() !== ( $message['mentions'] ?? array() );
 		$candidates = $agents + array_fill_keys( array_keys( $targets ), $nonmember_policy );
 		$result     = array(
 			'decisions'  => array(),
@@ -42,7 +44,7 @@ final class WP_Agent_Response_Router {
 		foreach ( $candidates as $key => $policy ) {
 			$slug                         = substr( $key, strlen( 'agent:' ) );
 			$is_member                    = isset( $agents[ $key ] );
-			$decision                     = self::decide_agent( $key, WP_Agent_Response_Policy::with_defaults( $policy ), $message, $authors, $targets, $is_member );
+			$decision                     = self::decide_agent( $key, WP_Agent_Response_Policy::with_defaults( $policy ), $message, $authors, $targets, $is_member, $directed );
 			$result['decisions'][ $slug ] = $decision;
 			if ( 'respond' === $decision['outcome'] ) {
 				$result['responders'][] = $slug;
@@ -64,9 +66,10 @@ final class WP_Agent_Response_Router {
 	 * @param list<string>        $authors Prior transcript authors.
 	 * @param array<string,true>  $targets Mentioned agent principals.
 	 * @param bool                $is_member Whether the agent is already in the roster.
+	 * @param bool                $directed  Whether the message mentions anyone.
 	 * @return array{outcome:string,judge?:true}
 	 */
-	private static function decide_agent( string $key, array $policy, array $message, array $authors, array $targets, bool $is_member ): array {
+	private static function decide_agent( string $key, array $policy, array $message, array $authors, array $targets, bool $is_member, bool $directed ): array {
 		$author    = $message['author'];
 		$mentioned = isset( $targets[ $key ] );
 		$is_agent  = str_starts_with( $author, 'agent:' );
@@ -80,7 +83,7 @@ final class WP_Agent_Response_Router {
 		if ( $key === $author || 'never' === $policy['respond'] || ! self::matches_who( $policy['who'], $message ) ) {
 			return $ignore;
 		}
-		if ( ! $mentioned && ( $is_agent || array() !== $targets || ( 'mention' === $policy['respond'] && ! $command ) ) ) {
+		if ( ! $mentioned && ( $is_agent || $directed || ( 'mention' === $policy['respond'] && ! $command ) ) ) {
 			return $otherwise;
 		}
 		if ( ! $is_member ) {

@@ -26,7 +26,7 @@ $cases = array(
 	'outside A audience' => array( array( 'author' => 'user:2', 'mentions' => array( $mention( 'a' ) ) ), array( 'a' => $ignore, 'b' => $ignore ), array() ),
 	'agent reply without mention' => array( array( 'author' => 'agent:a' ), array( 'a' => $ignore, 'b' => $ignore ), array() ),
 	'agent explicitly addresses B, never itself' => array( array( 'author' => 'agent:a', 'mentions' => array( $mention( 'a' ), $mention( 'b' ) ) ), array( 'a' => $ignore, 'b' => $respond ), array( 'b' ) ),
-	'user mentions do not direct a message at another agent' => array( array( 'mentions' => array( array( 'type' => 'user', 'id' => 2 ) ) ), array( 'a' => $respond, 'b' => $ignore ), array( 'a' ) ),
+	'a message to another person does not wake an always agent' => array( array( 'mentions' => array( array( 'type' => 'user', 'id' => 2 ) ) ), array( 'a' => $context, 'b' => $ignore ), array() ),
 );
 $failures = array();
 $passes = 0;
