@@ -106,7 +106,12 @@ final class WP_Agent_Channel_Store {
 		$now = gmdate( 'Y-m-d H:i:s' );
 		$sql = $only_create
 			? 'INSERT INTO %i (connector, external_id, name, kind, parent_id, metadata, created_gmt, updated_gmt) VALUES (%s, %s, %s, %s, NULLIF(%d, 0), %s, %s, %s) ON DUPLICATE KEY UPDATE id = id'
-			: 'INSERT INTO %i (connector, external_id, name, kind, parent_id, metadata, created_gmt, updated_gmt) VALUES (%s, %s, %s, %s, NULLIF(%d, 0), %s, %s, %s) ON DUPLICATE KEY UPDATE name = VALUES(name), kind = VALUES(kind), parent_id = VALUES(parent_id), metadata = VALUES(metadata), updated_gmt = VALUES(updated_gmt)';
+			: "INSERT INTO %i (connector, external_id, name, kind, parent_id, metadata, created_gmt, updated_gmt) VALUES (%s, %s, %s, %s, NULLIF(%d, 0), %s, %s, %s) ON DUPLICATE KEY UPDATE
+				name = CASE WHEN LENGTH(VALUES(name)) = 0 THEN name ELSE VALUES(name) END,
+				kind = VALUES(kind),
+				parent_id = COALESCE(VALUES(parent_id), parent_id),
+				metadata = COALESCE(NULLIF(VALUES(metadata), '{}'), metadata),
+				updated_gmt = VALUES(updated_gmt)";
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Both query variants are static.
 		$prepared = $this->db->prepare( $sql, $this->table_name(), $connector, $external_id, $name, $kind, $parent_id ?? 0, $json, $now, $now );
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
