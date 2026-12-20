@@ -371,6 +371,8 @@ $store = new class() implements WP_Agent_Named_Conversation_Store {
 			'owner_key'      => $owner['key'],
 			'agent_slug'     => $agent_slug,
 			'messages'       => array(),
+			'message_count'  => 0,
+			'updated_at'     => $metadata['updated_at'] ?? '2026-01-01 12:00:00',
 			'metadata'       => $metadata,
 		);
 		return $id;
@@ -378,7 +380,11 @@ $store = new class() implements WP_Agent_Named_Conversation_Store {
 
 	public function read_messages( string $session_id, int $cursor = 0, int $limit = 50 ): array|\WP_Error|null {
 		$session = $this->get_session( $session_id );
-		return null === $session ? null : array( 'messages' => array_slice( $session['messages'] ?? array(), $cursor, $limit ), 'next_cursor' => null );
+		$limit = min( $limit, 2 ); // Exercise continuation even for short transcripts.
+		return null === $session ? null : array(
+			'messages'    => array_slice( $session['messages'], $cursor, $limit ),
+			'next_cursor' => $cursor + $limit < count( $session['messages'] ) ? $cursor + $limit : null,
+		);
 	}
 
 	public function append_messages( string $session_id, array $messages ): bool {
@@ -390,14 +396,18 @@ $store = new class() implements WP_Agent_Named_Conversation_Store {
 	}
 
 	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool {
-		$this->sessions[ $session_id ]['messages'] = $messages;
+		$this->sessions[ $session_id ]['messages']      = $messages;
+		$this->sessions[ $session_id ]['message_count'] = count( $messages );
 		return true;
 	}
 
 	public function create_session( WP_Agent_Workspace_Scope $workspace, int $user_id, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string { return ''; }
 	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string { return ''; }
 	public function list_sessions( WP_Agent_Workspace_Scope $workspace, int $user_id, array $args = array() ): array { return array(); }
-	public function list_sessions_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, array $args = array() ): array { return array(); }
+	public function list_sessions_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, array $args = array() ): array {
+		$rows = array_filter( $this->sessions, static fn( array $row ): bool => $row['owner_type'] === $owner['type'] && $row['owner_key'] === $owner['key'] && $row['workspace_type'] === $workspace->workspace_type && $row['workspace_id'] === $workspace->workspace_id && $row['agent_slug'] === $args['agent_slug'] );
+		return array_slice( $rows, $args['offset'], $args['limit'] );
+	}
 	public function get_recent_pending_session( WP_Agent_Workspace_Scope $workspace, int $user_id, int $seconds = 600, string $context = 'chat', ?int $token_id = null ): ?array { return null; }
 	public function get_recent_pending_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, int $seconds = 600, string $context = 'chat', ?int $token_id = null ): ?array { return null; }
 	public function delete_session( string $session_id ): bool { return false; }
@@ -431,6 +441,33 @@ $GLOBALS['__agents_api_smoke_current_user_id'] = 8;
 $foreign = agents_chat_jsonrpc_dispatch( $request( 'message/send', array_replace( $params, array( 'id' => 'foreign-run' ) ) ) )->data;
 agents_api_smoke_assert_equals( array( -32602, null ), array( $foreign['error']['code'] ?? null, WP_Agent_Chat_Run_Control::get_run( 'foreign-run', null, array( 'type' => 'user', 'key' => '8' ) ) ), 'foreign context is refused before execution', $failures, $passes );
 $GLOBALS['__agents_api_smoke_current_user_id'] = 7;
+
+$workspace = AgentsAPI\AI\Connectors\agents_a2a_site_workspace();
+$owner     = array( 'type' => 'user', 'key' => '7' );
+$store->create_named_session( 'latest', $workspace, $owner, 'support-agent', array( 'updated_at' => '2026-01-02 12:00:00', 'platform' => 'studio' ) );
+$store->create_named_session( 'wrong-agent', $workspace, $owner, 'other-agent' );
+$store->create_named_session( 'other-user', $workspace, array( 'type' => 'user', 'key' => '8' ), 'support-agent' );
+$store->update_session( 'latest', array(
+	array( 'role' => 'user', 'content' => 'Earlier question' ),
+	array( 'role' => 'tool', 'content' => 'Internal result' ),
+	array( 'role' => 'user', 'content' => 'Latest question', 'metadata' => array( 'author_display_name' => 'Reader' ), 'created_at' => '2026-01-02 13:00:00+01:00' ),
+	array( 'role' => 'assistant', 'content' => 'Latest answer', 'id' => 'm-4' ),
+) );
+$list = static fn( array $params ): array => agents_chat_jsonrpc_dispatch( $request( 'ListTasks', $params ) )->data;
+$first = $list( array( 'pageSize' => 1 ) )['result'];
+$next  = $list( array( 'pageSize' => 1, 'pageToken' => $first['nextPageToken'] ) )['result'];
+agents_api_smoke_assert_equals( array( array( 'latest' ), array( 'sess-9' ), 2, 2, 1, '' ), array( array_column( $first['tasks'], 'id' ), array_column( $next['tasks'], 'id' ), $first['totalSize'], $next['totalSize'], $first['pageSize'], $next['nextPageToken'] ), 'ListTasks pages through the caller’s sessions newest first', $failures, $passes );
+agents_api_smoke_assert_equals( false, isset( $first['tasks'][0]['history'] ), 'ListTasks omits history by default', $failures, $passes );
+$filtered = $list( array( 'contextId' => 'latest', 'historyLength' => 3 ) )['result'];
+$task     = $filtered['tasks'][0];
+agents_api_smoke_assert_equals( array( 1, 'latest', 'completed', '2026-01-02T12:00:00+00:00', array( 'title' => null, 'source' => 'studio', 'messageCount' => 4 ) ), array( $filtered['totalSize'], $task['contextId'], $task['status']['state'], $task['status']['timestamp'], $task['metadata'] ), 'ListTasks filters and projects the session summary', $failures, $passes );
+agents_api_smoke_assert_equals( array( array( 'user', 'agent' ), array( '2', 'm-4' ), 'Latest question', array( 'author' => 'Reader', 'createdAt' => '2026-01-02T12:00:00+00:00' ) ), array( array_column( $task['history'], 'role' ), array_column( $task['history'], 'messageId' ), $task['history'][0]['parts'][0]['text'], (array) $task['history'][0]['metadata'] ), 'ListTasks returns the transcript tail with A2A roles and message metadata', $failures, $passes );
+foreach ( array( 'other-user', 'wrong-agent', 'missing' ) as $hidden_context ) {
+	agents_api_smoke_assert_equals( array( 'tasks' => array(), 'nextPageToken' => '', 'pageSize' => 50, 'totalSize' => 0 ), $list( array( 'contextId' => $hidden_context, 'historyLength' => 1 ) )['result'], 'ListTasks hides out-of-scope or nonexistent contexts: ' . $hidden_context, $failures, $passes );
+}
+foreach ( array( array( 'pageSize' => 0 ), array( 'historyLength' => -1 ), array( 'contextId' => null ), array( 'pageToken' => 'invalid' ) ) as $invalid_params ) {
+	agents_api_smoke_assert_equals( -32602, $list( $invalid_params )['error']['code'] ?? null, 'ListTasks rejects invalid ' . array_key_first( $invalid_params ), $failures, $passes );
+}
 
 $queued = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'queued-run' ) ), 'support-agent' ) );
 $frames = array();

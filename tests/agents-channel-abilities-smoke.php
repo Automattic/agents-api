@@ -39,6 +39,7 @@ agents_api_smoke_require_module();
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks;
 
 $GLOBALS['wpdb'] = new wpdb();
 $GLOBALS['channel_smoke_user'] = 0;
@@ -137,7 +138,8 @@ $assert( array( $session['session_id'] ), array_column( $run( 'list-conversation
 add_filter( 'agents_api_principal_agent_slug', static fn ( $slug, $principal ) => '42' === $slug && 14 === $principal->token_id ? 'bot-a' : $slug, 10, 2 );
 $numeric = array( 'principal' => WP_Agent_Execution_Principal::agent_token( 0, '42', 14 ) );
 $assert( $channel['id'], $run( 'record-channel', $channel_input + $numeric )['channel']['id'], 'numeric effective agent ID can record after mapping to a slug' );
-$assert( 'bot-a', $run( 'create-conversation-session', $owner + $numeric )['session']['agent_slug'], 'mapped slug is used for new sessions' );
+$mapped_session = $run( 'create-conversation-session', $owner + $numeric )['session'];
+$assert( 'bot-a', $mapped_session['agent_slug'], 'mapped slug is used for new sessions' );
 
 foreach ( array(
 	'linked human' => array( 2, 'discord', $author, true ),
@@ -154,6 +156,11 @@ foreach ( array(
 	$assert( $allowed ? $session['session_id'] : 'agents_conversation_session_owner_forbidden', is_array( $get ) ? $get['session']['session_id'] : $get, "$label: session read" );
 	$bare = $run( 'get-conversation-session', $id );
 	$assert( $allowed ? $session['session_id'] : 'agents_conversation_session_owner_forbidden', is_array( $bare ) ? $bare['session']['session_id'] : $bare, "$label: session read by bare ID" );
+	$tasks = agents_a2a_list_tasks( array( 'agent' => 'bot-a' ), null, 50, 0, 1 )['tasks'];
+	$by_id = array_column( $tasks, null, 'id' );
+	$assert( $allowed ? 2 : 0, count( $by_id ), "$label: A2A task listing" );
+	$assert( $allowed, isset( $by_id[ $mapped_session['session_id'] ] ), "$label: A2A lists the mapped agent’s session" );
+	$assert( $allowed ? 'bot' : null, $by_id[ $session['session_id'] ]['history'][0]['messageId'] ?? null, "$label: A2A reads the table transcript tail only for participants" );
 }
 
 $GLOBALS['channel_smoke_user'] = 1;
