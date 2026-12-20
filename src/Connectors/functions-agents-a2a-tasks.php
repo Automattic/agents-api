@@ -74,8 +74,10 @@ function agents_a2a_prepare_turn( array $input ) {
 		}
 		// Re-read after inserting: duplicate requests may have raced to create it.
 		$session = WP_Agent_Conversation_Sessions::get_owned_session( $store, $session_id, $workspace, $owner );
-		if ( null === $session || ( $session['session_id'] ?? null ) !== $session_id || ( $session['agent_slug'] ?? null ) !== $agent ) {
-			return new \WP_Error( 'agents_a2a_context_unavailable', 'The conversation context is unavailable to this principal and agent.' );
+		// The owner may bring any agent into a context they own; the session
+		// records each turn's author (multi-agent sessions).
+		if ( null === $session || ( $session['session_id'] ?? null ) !== $session_id ) {
+			return new \WP_Error( 'agents_a2a_context_unavailable', 'The conversation context is unavailable to this principal.' );
 		}
 		$input['session_id'] = $session_id;
 	}
@@ -109,7 +111,7 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	$store      = $context['conversation_store'];
 	$session_id = \AgentsAPI\AI\agents_api_scalar_to_string( $run['session_id'] );
 	$session    = null === $store ? null : WP_Agent_Conversation_Sessions::get_owned_session( $store, $session_id, $context['workspace'] ?? agents_a2a_site_workspace(), $context['owner'] );
-	if ( null === $session || ( $session['agent_slug'] ?? null ) !== ( $input['agent'] ?? null ) ) {
+	if ( null === $session ) {
 		return null;
 	}
 
@@ -173,7 +175,7 @@ function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_siz
 
 	if ( null !== $context_id ) {
 		$session = agents_conversation_sessions_owned_session( $context_id, $context );
-		if ( is_wp_error( $session ) || ( $session['session_id'] ?? null ) !== $context_id || ( $session['agent_slug'] ?? null ) !== $scope['agent'] ) {
+		if ( is_wp_error( $session ) || ( $session['session_id'] ?? null ) !== $context_id ) {
 			return $result;
 		}
 		$sessions = array( agents_conversation_session_summary( $session ) );
@@ -396,8 +398,8 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 			return $result;
 		}
 		$session = agents_conversation_sessions_array_value( $result['session'] ?? null );
-		if ( $session['session_id'] !== $input['session_id'] || $session['agent_slug'] !== $input['agent'] ) {
-			return new \WP_Error( 'agents_a2a_context_unavailable', 'The conversation context is unavailable to this agent.' );
+		if ( $session['session_id'] !== $input['session_id'] ) {
+			return new \WP_Error( 'agents_a2a_context_unavailable', 'The conversation context is unavailable.' );
 		}
 		$messages = is_array( $session['messages'] ?? null ) ? $session['messages'] : array();
 		$count   += count( $messages );
@@ -423,6 +425,10 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 		$details  = array();
 		if ( is_string( $author ) ) {
 			$details['author'] = $author;
+		}
+		$agent = $metadata['agent_slug'] ?? $session['agent_slug'] ?? null;
+		if ( 'assistant' === $role && is_string( $agent ) && '' !== $agent ) {
+			$details['agent'] = $agent;
 		}
 		if ( null !== $created ) {
 			$details['createdAt'] = gmdate( DATE_ATOM, $created );

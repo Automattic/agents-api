@@ -479,7 +479,11 @@ $filtered = $list( array( 'contextId' => 'latest', 'historyLength' => 3 ) )['res
 $task     = $filtered['tasks'][0];
 agents_api_smoke_assert_equals( array( 1, 'latest', 'completed', '2026-01-02T12:00:00+00:00', array( 'title' => null, 'source' => 'studio', 'messageCount' => 4 ) ), array( $filtered['totalSize'], $task['contextId'], $task['status']['state'], $task['status']['timestamp'], $task['metadata'] ), 'ListTasks filters and projects the session summary', $failures, $passes );
 agents_api_smoke_assert_equals( array( array( 'user', 'agent' ), array( '2', 'm-4' ), 'Latest question', array( 'author' => 'Reader', 'createdAt' => '2026-01-02T12:00:00+00:00' ) ), array( array_column( $task['history'], 'role' ), array_column( $task['history'], 'messageId' ), $task['history'][0]['parts'][0]['text'], (array) $task['history'][0]['metadata'] ), 'ListTasks returns the transcript tail with A2A roles and message metadata', $failures, $passes );
-foreach ( array( 'other-user', 'wrong-agent', 'missing' ) as $hidden_context ) {
+agents_api_smoke_assert_equals( array( 'agent' => 'support-agent' ), (array) $task['history'][1]['metadata'], 'ListTasks names the agent that wrote each agent message', $failures, $passes );
+$joined = $list( array( 'contextId' => 'wrong-agent', 'historyLength' => 1 ) )['result'];
+$turn   = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'join-run', 'message' => array_replace( $params['message'], array( 'contextId' => 'wrong-agent' ) ) ) ), 'support-agent' ) );
+agents_api_smoke_assert_equals( array( 1, 'wrong-agent' ), array( $joined['totalSize'], is_array( $turn ) ? $turn['session_id'] : null ), 'another agent can read and continue a context its owner started with a different agent', $failures, $passes );
+foreach ( array( 'other-user', 'missing' ) as $hidden_context ) {
 	agents_api_smoke_assert_equals( array( 'tasks' => array(), 'nextPageToken' => '', 'pageSize' => 50, 'totalSize' => 0 ), $list( array( 'contextId' => $hidden_context, 'historyLength' => 1 ) )['result'], 'ListTasks hides out-of-scope or nonexistent contexts: ' . $hidden_context, $failures, $passes );
 }
 foreach ( array( array( 'pageSize' => 0 ), array( 'historyLength' => -1 ), array( 'contextId' => null ), array( 'pageToken' => 'invalid' ) ) as $invalid_params ) {
