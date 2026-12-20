@@ -505,7 +505,7 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 | --- | --- |
 | `agents/list-tasks` | List readable conversations for an agent in the A2A `ListTasks` format, including channel metadata. |
 | `agents/list-conversation-sessions` | List sessions for the resolved `(workspace, owner)` tuple. |
-| `agents/search-conversation-sessions` | Search messages and session titles for the resolved `(workspace, owner)` tuple. |
+| `agents/search-conversation-sessions` | Search messages and session titles across readable conversations in the requested workspace. |
 | `agents/get-conversation-session` | Read one session owned by the current principal. |
 | `agents/create-conversation-session` | Create an empty session for the current principal. |
 | `agents/update-conversation-session-title` | Update the stored display title. |
@@ -521,7 +521,11 @@ Principal-aware stores should implement `WP_Agent_Principal_Conversation_Store` 
 
 Search is optional: user-owned stores can implement `WP_Agent_Searchable_Conversation_Store`; stores and wrappers that preserve opaque owner keys can implement `WP_Agent_Principal_Searchable_Conversation_Store`. The built-in table store supports both. It searches migrated message rows using MySQL/MariaDB natural-language FULLTEXT when available and literal substring matching otherwise. Title matches return hits for messages in the matching session, with the title as the snippet if the message content did not match. A session without message rows cannot produce hits.
 
-Pass `query` and, optionally, `agent`, `context`, inclusive message timestamps `since`/`until` (GMT, `Y-m-d H:i:s`), `limit` (default 20, max 100) and `offset`. Each hit includes a `session_id` and a one-based `sequence`; subtract one from `sequence` to read starting at the matching message. From WP-CLI, `wp agents sessions search 'release planning' --user=alice` prints JSON hits for the selected user on the current site.
+With the table store, omit `session_owner` to search your user-owned history and channels you can read through native or linked connector identities. An agent token instead searches sessions it participated in, either as the starting agent or through an attributed message. Pass `session_owner` to keep the single-owner search; for an agent token explicitly searching a channel, that still means sessions it started. Custom stores keep their single-owner search behavior.
+
+Pass `query` and, optionally, `agent` (the starting agent), `context`, inclusive message timestamps `since`/`until` (GMT, `Y-m-d H:i:s`), `limit` (default 20, max 100), and `offset`. The table store also accepts `connector` (use `""` for native channels) and `channel_id` (an integer channel ID); either filter restricts hits to matching readable channels. Each hit includes `session_id`, `title`, `item_id`, `snippet`, `created_gmt`, and a one-based `sequence`; subtract one from `sequence` to read starting at the matching message. Channel hits include `channel` in the same shape as `ListTasks`'s `metadata.channel`, including the immediate parent when available.
+
+Runtimes can expose `agents/search-conversation-sessions` as a read-only ability tool. The ability tool executor uses the host-provided execution principal for the search, not a model-supplied identity. From WP-CLI, `wp agents sessions search 'release planning' --user=alice` still searches the selected user's own history on the current site.
 
 Product-specific state belongs in `metadata` under namespaced keys. For example, a consumer plugin can keep read/progress/reporting fields under `metadata['example_vendor']` while exposing the canonical Agents API fields to connector clients. Consumer-specific abilities, REST routes, and CLI commands can then become compatibility/product aliases over its adapter instead of a parallel generic contract.
 

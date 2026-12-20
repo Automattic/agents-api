@@ -27,6 +27,60 @@ final class WP_Agent_Channel_Store {
 		return $this->db->prefix . self::TABLE_SUFFIX;
 	}
 
+	/** @return list<int> Recorded channel IDs (not an access grant). */
+	public function channel_ids(): array {
+		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $this->db->get_col( $this->db->prepare( 'SELECT id FROM %i', $this->table_name() ) ) ) );
+	}
+
+	/**
+	 * @param list<int> $ids Authorized channel IDs to filter.
+	 * @return array<int,true> Matching IDs keyed for lookup.
+	 */
+	public function channel_ids_for_connector( array $ids, string $connector ): array {
+		if ( array() === $ids ) {
+			return array();
+		}
+		$sql = 'SELECT id FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ') AND HEX(connector) = HEX(%s)';
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
+		$matches = $this->db->get_col( $this->db->prepare( $sql, ...array_merge( array( $this->table_name() ), $ids, array( $connector ) ) ) );
+		return array_fill_keys( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $matches ), true );
+	}
+
+	/**
+	 * Prime a display cache for a bounded page of hits, including misses.
+	 *
+	 * @param list<int> $ids Channel IDs on the page.
+	 * @return array<int,array<string,mixed>|null>
+	 */
+	public function channel_rows_with_parents( array $ids ): array {
+		$rows    = $this->channel_rows( $ids );
+		$parents = array();
+		foreach ( $rows as $row ) {
+			$parent_id = agents_conversation_sessions_int_value( $row['parent_id'] ?? 0 );
+			if ( $parent_id > 0 && ! array_key_exists( $parent_id, $rows ) ) {
+				$parents[] = $parent_id;
+			}
+		}
+		return $rows + $this->channel_rows( $parents );
+	}
+
+	/**
+	 * @param list<int> $ids Channel IDs.
+	 * @return array<int,array<string,mixed>|null>
+	 */
+	private function channel_rows( array $ids ): array {
+		if ( array() === $ids ) {
+			return array();
+		}
+		$rows = array_fill_keys( $ids, null );
+		$sql  = 'SELECT id, connector, external_id, name, kind, parent_id FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $rows ), '%d' ) ) . ')';
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
+		foreach ( $this->db->get_results( $this->db->prepare( $sql, $this->table_name(), ...array_keys( $rows ) ), ARRAY_A ) ?? array() as $row ) {
+			$rows[ agents_conversation_sessions_int_value( $row['id'] ) ] = agents_conversation_sessions_array_value( $row );
+		}
+		return $rows;
+	}
+
 	public function participants_table_name(): string {
 		return $this->db->prefix . self::PARTICIPANTS_TABLE_SUFFIX;
 	}

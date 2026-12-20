@@ -19,6 +19,7 @@ namespace AgentsAPI\Core\Database\Chat;
 
 use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+use function AgentsAPI\AI\Connectors\agents_a2a_task_channel;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -635,8 +636,20 @@ UNIQUE KEY session_sequence (session_id,sequence)
 
 	/** @inheritdoc */
 	public function search_messages_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $query, array $args = array() ): array {
+		return $this->search_messages_for_owners( $workspace, array( $owner ), $query, $args );
+	}
+
+	/**
+	 * Search authorized owner scopes with a single ranked page across them.
+	 *
+	 * @param list<array{type:string,key:string}> $owners Authorized owners.
+	 * @param array<string,mixed>                $args Search filters and pagination.
+	 * @param string|null                        $participant Require this agent to have started the session or appear in its transcript.
+	 * @return list<array{session_id:string,title:string,agent_slug:string,context:string,sequence:int,item_id:string,role:string,created_gmt:string,snippet:string,score:float,channel?:array<string,mixed>}>
+	 */
+	public function search_messages_for_owners( WP_Agent_Workspace_Scope $workspace, array $owners, string $query, array $args = array(), ?string $participant = null ): array {
 		$query = trim( $query );
-		if ( '' === $query ) {
+		if ( '' === $query || array() === $owners ) {
 			return array();
 		}
 
@@ -650,11 +663,33 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			$score   = "CASE WHEN m.content LIKE %s ESCAPE '!' THEN 1 ELSE 0 END";
 		}
 
-		$sql    = "SELECT s.session_id, s.title, s.agent_slug, s.context, m.sequence, m.item_id, m.role, m.created_gmt,
-			m.content, {$score} AS content_score
-			FROM %i AS s INNER JOIN %i AS m ON s.id = m.session_id
-			WHERE s.owner_scope = %s AND ({$score} > 0 OR s.title LIKE %s ESCAPE '!')";
-		$values = array( $needle, $this->table_name(), $this->messages_table_name(), self::owner_scope( $workspace, $this->normalize_owner( $owner ) ), $needle, $this->search_like( $query ) );
+		$channel_id    = self::string_value( $args['channel_id'] ?? '' );
+		$connector     = $args['connector'] ?? null;
+		$channel_store = WP_Agent_Channel_Owner_Access::store();
+		$owners        = $this->filter_search_owners( $owners, $channel_id, $connector, $channel_store );
+		$scopes        = array();
+		foreach ( $owners as $owner ) {
+			$scopes[] = self::owner_scope( $workspace, $this->normalize_owner( $owner ) );
+		}
+		if ( array() === $scopes ) {
+			return array();
+		}
+
+		$sql    = "SELECT s.session_id, s.title, s.agent_slug, s.context, s.owner_type, s.owner_key,
+			m.sequence, m.item_id, m.role, m.created_gmt, m.content, {$score} AS content_score
+			FROM %i AS s INNER JOIN %i AS m ON s.id = m.session_id";
+		$values = array( $needle, $this->table_name(), $this->messages_table_name() );
+		$sql   .= ' WHERE s.owner_scope IN (' . implode( ', ', array_fill( 0, count( $scopes ), '%s' ) ) . ") AND ({$score} > 0 OR s.title LIKE %s ESCAPE '!')";
+		$values = array_merge( $values, $scopes, array( $needle, $this->search_like( $query ) ) );
+		if ( null !== $participant ) {
+			// Mirror participating_agents(): the starter or any string metadata.agent_slug
+			// in the transcript. The subquery uses the message session_sequence index.
+			$attributed = defined( 'DB_ENGINE' ) && 'sqlite' === DB_ENGINE
+				? "JSON_TYPE(p.metadata, '$.agent_slug') = 'text' AND HEX(JSON_EXTRACT(p.metadata, '$.agent_slug')) = HEX(%s)"
+				: "JSON_TYPE(JSON_EXTRACT(p.metadata, '$.agent_slug')) = 'STRING' AND HEX(JSON_UNQUOTE(JSON_EXTRACT(p.metadata, '$.agent_slug'))) = HEX(%s)";
+			$sql       .= " AND (HEX(s.agent_slug) = HEX(%s) OR EXISTS (SELECT 1 FROM %i AS p WHERE p.session_id = s.id AND {$attributed}))";
+			array_push( $values, $participant, $this->messages_table_name(), $participant );
+		}
 
 		foreach ( array( 'agent_slug', 'context' ) as $filter ) {
 			$value = self::string_value( $args[ $filter ] ?? '' );
@@ -684,14 +719,22 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		$values[] = max( 1, min( 100, self::int_value( $args['limit'] ?? 20 ) ) );
 		$values[] = max( 0, self::int_value( $args['offset'] ?? 0 ) );
 
-		$hits = array();
-		foreach ( $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) ) as $row ) {
+		$rows        = $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) );
+		$channel_ids = array();
+		foreach ( $rows as $row ) {
+			if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $row['owner_type'] ) {
+				$channel_ids[] = self::int_value( $row['owner_key'] );
+			}
+		}
+		$channels = $channel_store?->channel_rows_with_parents( $channel_ids ) ?? array();
+		$hits     = array();
+		foreach ( $rows as $row ) {
 			$score_value = (float) self::string_value( $row['content_score'] );
 			$title       = self::string_value( $row['title'] );
 			$content     = self::string_value( $row['content'] );
 			$decoded     = json_decode( $content, true );
 			$text        = $score_value > 0 ? ( is_string( $decoded ) ? $decoded : $content ) : $title;
-			$hits[]      = array(
+			$hit         = array(
 				'session_id'  => self::string_value( $row['session_id'] ),
 				'title'       => $title,
 				'agent_slug'  => self::string_value( $row['agent_slug'] ),
@@ -703,8 +746,42 @@ UNIQUE KEY session_sequence (session_id,sequence)
 				'snippet'     => self::search_snippet( $text, $query, $fulltext ),
 				'score'       => $score_value,
 			);
+
+			$channel = agents_a2a_task_channel( $row, $channels );
+			if ( null !== $channel ) {
+				$hit['channel'] = $channel;
+			}
+			$hits[] = $hit;
 		}
 		return $hits;
+	}
+
+	/**
+	 * Narrow authorized channel owners before the ranked query so it can still
+	 * use the owner_scope index, without joining via an unindexed owner_key.
+	 *
+	 * @param list<array{type:string,key:string}> $owners Authorized owners.
+	 * @return list<array{type:string,key:string}>
+	 */
+	private function filter_search_owners( array $owners, string $channel_id, mixed $connector, ?WP_Agent_Channel_Store $channel_store ): array {
+		if ( '' === $channel_id && null === $connector ) {
+			return $owners;
+		}
+
+		$channels = array();
+		foreach ( $owners as $owner ) {
+			if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] && ( '' === $channel_id || $channel_id === $owner['key'] ) ) {
+				$id = self::int_value( $owner['key'] );
+				if ( $id > 0 && (string) $id === $owner['key'] ) {
+					$channels[ $id ] = $owner;
+				}
+			}
+		}
+		if ( null !== $connector ) {
+			$matches  = $channel_store?->channel_ids_for_connector( array_keys( $channels ), self::string_value( $connector ) ) ?? array();
+			$channels = array_intersect_key( $channels, $matches );
+		}
+		return array_values( $channels );
 	}
 
 	private function search_like( string $query ): string {

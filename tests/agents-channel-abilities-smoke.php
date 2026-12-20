@@ -27,6 +27,18 @@ function wp_has_ability( string $name ): bool {
 function wp_register_ability( string $name, array $args ): void {
 	$GLOBALS['channel_smoke_abilities'][ $name ] = $args;
 }
+class WP_Ability {
+	public function __construct( private array $args ) {}
+	public function execute( array $input ) {
+		return ( $this->args['permission_callback'] )( $input ) ? ( $this->args['execute_callback'] )( $input ) : new WP_Error( 'permission_denied', 'Ability permission denied.' );
+	}
+	public function get_input_schema(): array {
+		return $this->args['input_schema'];
+	}
+}
+function wp_get_ability( string $name ): ?WP_Ability {
+	return isset( $GLOBALS['channel_smoke_abilities'][ $name ] ) ? new WP_Ability( $GLOBALS['channel_smoke_abilities'][ $name ] ) : null;
+}
 function wp_generate_uuid4(): string {
 	return bin2hex( random_bytes( 16 ) );
 }
@@ -36,6 +48,7 @@ function sanitize_key( string $key ): string {
 
 agents_api_smoke_require_module();
 
+use AgentsAPI\AI\Tools\WP_Agent_Ability_Tool_Executor;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
@@ -226,6 +239,58 @@ foreach ( array( array(), $owner ) as $scope ) {
 	$assert( 'Reply from B', is_array( $read ) ? $read['session']['messages'][3]['content'] ?? null : $read, 'participating agent B can read A’s session' );
 	$assert( 'agents_conversation_session_owner_forbidden', $run( 'get-conversation-session', $id + $scope + $bot_c ), 'nonparticipating agent C cannot read the session' );
 }
+
+// Search authorization is applied across owners before ranking and pagination.
+$transcripts = WP_Agent_Conversation_Sessions::get_store();
+$search = array( 'query' => 'calendar' );
+$seed_search = static function ( array $input, string $title ) use ( $run, $transcripts ): string {
+	$session_id = $run( 'create-conversation-session', $input )['session']['session_id'];
+	$transcripts->update_title( $session_id, $title );
+	$transcripts->append_messages( $session_id, array( array( 'id' => 'calendar-hit', 'content' => 'calendar double-posting' ) ) );
+	return $session_id;
+};
+$slack = $run( 'record-channel', array( 'connector' => 'slack', 'external_id' => 'private' ) + $bot_b )['channel'];
+$slack_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $slack['id'] ) );
+$hidden_hit = $seed_search( $slack_owner + $bot_b, 'Slack notes' );
+$nonparticipant_hit = $seed_search( $second_owner + $bot_a, 'Other Discord notes' );
+$transcripts->update_title( $session['session_id'], 'Calendar decision' );
+$session_ids = static fn ( array $hits ): array => array_values( array_unique( array_column( $hits, 'session_id' ) ) );
+$agent_hits = $run( 'search-conversation-sessions', $search + $bot_b )['hits'];
+$assert( true, in_array( $hidden_hit, $session_ids( $agent_hits ), true ), 'agent searches its started sessions across connectors' );
+$assert( true, in_array( $session['session_id'], $session_ids( $agent_hits ), true ), 'agent can find other messages in a session it joined' );
+$assert( false, in_array( $nonparticipant_hit, $session_ids( $agent_hits ), true ), 'agent does not search sessions it did not take part in' );
+$assert( array( $author, 'bot' ), array_reverse( array_column( $run( 'search-conversation-sessions', array( 'query' => 'Hello', 'channel_id' => $channel['id'] ) + $bot_b )['hits'], 'item_id' ) ), 'participation applies even when the attributed message does not match the query' );
+$assert( array(), $run( 'search-conversation-sessions', $search + $bot_c )['hits'], 'agent without participation has no hits' );
+$assert( array(), $run( 'search-conversation-sessions', $search + $owner + $bot_b )['hits'], 'explicit channel search stays restricted to sessions started by the token agent' );
+
+$GLOBALS['channel_smoke_user'] = 2;
+$GLOBALS['channel_smoke_links'][2] = array( array( 'connector' => 'discord', 'external_user_id' => $author ) );
+$personal_hit = $seed_search( array( 'agent' => 'bot-b' ), 'Studio notes' );
+$seed_search( $owner + $bot_a + array( 'workspace_id' => 'other' ), 'Different workspace' );
+$GLOBALS['wpdb']->reads = array();
+$user_hits = $run( 'search-conversation-sessions', $search )['hits'];
+$assert( array( $personal_hit, $session['session_id'] ), $session_ids( $user_hits ), 'linked user searches own history and readable channels in one call' );
+$assert( 1, count( array_filter( $GLOBALS['wpdb']->reads, static fn ( string $sql ): bool => str_contains( $sql, ' AS content_score' ) ) ), 'search runs one ranked query across all authorized owners' );
+$assert( array( $user_hits[1] ), $run( 'search-conversation-sessions', $search + array( 'limit' => 1, 'offset' => 1 ) )['hits'], 'search paginates across owners' );
+$assert( false, isset( $user_hits[0]['channel'] ), 'user-owned hits omit channel information' );
+$tasks = agents_a2a_list_tasks( array( 'agent' => 'bot-a' ), null, 50, 0, 0 )['tasks'];
+$channel_projection = array_column( $tasks, 'metadata', 'id' )[ $session['session_id'] ]['channel'];
+foreach ( array_slice( $user_hits, 1 ) as $hit ) {
+	$assert( $channel_projection, $hit['channel'] ?? null, 'channel hits use the ListTasks channel projection including parent' );
+	$assert( 'Calendar decision', $hit['title'], 'channel hits carry the session title' );
+}
+$assert( array( $session['session_id'] ), $session_ids( $run( 'search-conversation-sessions', $search + array( 'connector' => 'discord' ) )['hits'] ), 'connector narrows results to matching readable channels' );
+$assert( array(), $run( 'search-conversation-sessions', $search + array( 'connector' => 'slack' ) )['hits'], 'connector cannot grant channel access' );
+$assert( array( $session['session_id'] ), $session_ids( $run( 'search-conversation-sessions', $search + array( 'channel_id' => $channel['id'] ) )['hits'] ), 'channel ID narrows results to that channel' );
+$assert( array(), $run( 'search-conversation-sessions', $search + array( 'channel_id' => $slack['id'] ) )['hits'], 'channel ID cannot grant channel access' );
+$assert( array( $personal_hit ), $session_ids( $run( 'search-conversation-sessions', $search + array( 'session_owner' => array( 'type' => 'user', 'key' => '2' ) ) )['hits'] ), 'explicit user owner disables cross-owner search' );
+$tool_result = ( new WP_Agent_Ability_Tool_Executor() )->executeWP_Agent_Tool_Call(
+	array( 'tool_name' => 'recall', 'parameters' => $search + $bot_c ),
+	array( 'ability' => 'agents/search-conversation-sessions' ),
+	$bot_b
+);
+$assert( $agent_hits, $tool_result['result']['hits'] ?? null, 'in-turn search uses the host token, not the ambient user or tool arguments' );
+$assert( $user_hits, $run( 'search-conversation-sessions', $search )['hits'], 'the in-turn principal does not leak into later searches' );
 
 // Explicit member policies inherit by field, but observed authors are not members.
 $member_scope = static fn ( string $type, string|int $id ): array => array( 'scope' => array( 'type' => $type, 'id' => $id ) );
