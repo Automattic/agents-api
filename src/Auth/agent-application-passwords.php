@@ -3,8 +3,10 @@
  * Agent-scoped application passwords.
  *
  * A password created by wp_create_agent_application_password() carries the
- * Agents API app_id and authenticates only REST requests to the agent routes
- * (`/agents-api/v1/agent/…`). Every other REST route, and XML-RPC, rejects it.
+ * Agents API app_id and authenticates only REST requests under
+ * `/agents-api/v1/agent/` and `/wp-abilities/v1/abilities/agents/`.
+ * Ability permission callbacks still decide access. All other REST routes
+ * and XML-RPC reject it.
  *
  * @package AgentsAPI
  */
@@ -14,13 +16,16 @@ defined( 'ABSPATH' ) || exit;
 /** App id stored on agent-scoped application passwords. */
 const AGENTS_API_APPLICATION_PASSWORD_APP_ID = '6f0c2d35-1a8e-4b7f-9c43-a2e5d7b8f019';
 
-/** REST route prefix an agent-scoped password may authenticate. */
-const AGENTS_API_APPLICATION_PASSWORD_ROUTE_PREFIX = '/agents-api/v1/agent/';
+/** REST route prefixes an agent-scoped password may authenticate. */
+const AGENTS_API_APPLICATION_PASSWORD_ROUTE_PREFIXES = array(
+	'/agents-api/v1/agent/',
+	'/wp-abilities/v1/abilities/agents/',
+);
 
 add_action( 'wp_authenticate_application_password_errors', 'agents_api_application_password_enforce_scope', 10, 3 );
 
 /**
- * Refuse an agent-scoped password outside the Agents API agent routes.
+ * Refuse an agent-scoped password outside the agent and Agents API ability REST routes.
  *
  * @param WP_Error            $error Authentication errors collected so far.
  * @param WP_User             $user  User being authenticated.
@@ -33,13 +38,18 @@ function agents_api_application_password_enforce_scope( WP_Error $error, WP_User
 	}
 
 	$is_xmlrpc = defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST;
-	if ( ! $is_xmlrpc && 0 === stripos( agents_api_application_password_rest_route(), AGENTS_API_APPLICATION_PASSWORD_ROUTE_PREFIX ) ) {
-		return;
+	if ( ! $is_xmlrpc ) {
+		$route = agents_api_application_password_rest_route();
+		foreach ( AGENTS_API_APPLICATION_PASSWORD_ROUTE_PREFIXES as $prefix ) {
+			if ( 0 === stripos( $route, $prefix ) ) {
+				return;
+			}
+		}
 	}
 
 	$error->add(
 		'agents_api_application_password_out_of_scope',
-		'This application password can only be used with Agents API agent routes.',
+		'This application password can only be used with Agents API agent and ability REST routes.',
 		array( 'status' => 401 )
 	);
 }
@@ -81,7 +91,7 @@ function agents_api_application_password_rest_route(): string {
 
 if ( ! function_exists( 'wp_create_agent_application_password' ) ) {
 	/**
-	 * Create an application password that only authenticates Agents API agent routes.
+	 * Create an application password scoped to agent and Agents API ability REST routes.
 	 *
 	 * Replaces the user's existing agent-scoped passwords with the same name, so a
 	 * client that mints one per connection does not accumulate credentials.

@@ -78,9 +78,18 @@ $authenticate = static function ( array $item, string $uri, array $get = array()
 };
 $plain = array( 'uuid' => 'plain', 'app_id' => '', 'name' => 'Studio' );
 
-agents_api_smoke_assert_equals( null, $authenticate( $item, '/wp-json/agents-api/v1/agent/x' ), 'scoped password allowed on a pretty agent route', $failures, $passes );
+$routes = array(
+	'/agents-api/v1/agent/x'                                 => null,
+	'/wp-abilities/v1/abilities/agents/list-channels/run'    => null,
+	'/wp-abilities/v1/abilities/core/get-site-info/run'      => 401,
+	'/wp-abilities/v1/abilities'                             => 401,
+	'/wp/v2/users/me'                                        => 401,
+);
+foreach ( $routes as $route => $expected_status ) {
+	agents_api_smoke_assert_equals( $expected_status, $authenticate( $item, '/wp-json' . $route ), 'scoped password route check: ' . $route, $failures, $passes );
+}
+
 agents_api_smoke_assert_equals( null, $authenticate( $item, '/?rest_route=/agents-api/v1/agent/x', array( 'rest_route' => '/agents-api/v1/agent/x' ) ), 'scoped password allowed on a ?rest_route= agent route', $failures, $passes );
-agents_api_smoke_assert_equals( 401, $authenticate( $item, '/wp-json/wp/v2/users/me' ), 'scoped password refused on /wp/v2/users/me', $failures, $passes );
 agents_api_smoke_assert_equals( 401, $authenticate( $item, '/?rest_route=/wp/v2/users/me', array( 'rest_route' => '/wp/v2/users/me' ) ), 'scoped password refused on ?rest_route=/wp/v2/users/me', $failures, $passes );
 agents_api_smoke_assert_equals( 401, $authenticate( $item, '/wp-json/agents-api/v1/agent/x?rest_route=/wp/v2/users/me', array( 'rest_route' => '/wp/v2/users/me' ) ), 'rest_route query var overrides the pretty path, as in WP::parse_request', $failures, $passes );
 agents_api_smoke_assert_equals( 401, $authenticate( $item, '/wp-json/agents-api/v1/agents' ), 'scoped password refused on other agents-api routes', $failures, $passes );
@@ -93,6 +102,9 @@ $GLOBALS['wp']->query_vars['rest_route'] = '/agents-api/v1/agent/x';
 agents_api_smoke_assert_equals( null, $authenticate( $item, '/wp-json/agents-api/v1/agent/x' ), 'parsed agent rest_route is allowed', $failures, $passes );
 
 define( 'XMLRPC_REQUEST', true );
+$GLOBALS['wp']->query_vars['rest_route'] = '/wp-abilities/v1/abilities/agents/list-channels/run';
+agents_api_smoke_assert_equals( 401, $authenticate( $item, '/xmlrpc.php' ), 'XML-RPC refusal takes precedence over an allowed REST route', $failures, $passes );
+unset( $GLOBALS['wp'] );
 agents_api_smoke_assert_equals( 401, $authenticate( $item, '/xmlrpc.php' ), 'scoped password refused on XML-RPC', $failures, $passes );
 agents_api_smoke_assert_equals( null, $authenticate( $plain, '/xmlrpc.php' ), 'password without the agent app_id still works on XML-RPC', $failures, $passes );
 
