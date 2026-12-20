@@ -588,6 +588,10 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		if ( isset( $args['agent_slug'] ) && '' !== $args['agent_slug'] ) {
 			$sql     .= ' AND agent_slug = %s';
 			$values[] = self::string_value( $args['agent_slug'] );
+			if ( true === ( $args['exact_agent_slug'] ?? false ) ) {
+				$sql     .= ' AND HEX(agent_slug) = HEX(%s)';
+				$values[] = self::string_value( $args['agent_slug'] );
+			}
 		}
 
 		if ( isset( $args['context'] ) && '' !== $args['context'] ) {
@@ -646,6 +650,11 @@ UNIQUE KEY session_sequence (session_id,sequence)
 				$values[] = $filter;
 				$values[] = $value;
 			}
+		}
+		$agent_slug = self::string_value( $args['agent_slug'] ?? '' );
+		if ( '' !== $agent_slug && true === ( $args['exact_agent_slug'] ?? false ) ) {
+			$sql     .= ' AND HEX(s.agent_slug) = HEX(%s)';
+			$values[] = $agent_slug;
 		}
 		$since = self::string_value( $args['since'] ?? '' );
 		if ( '' !== $since ) {

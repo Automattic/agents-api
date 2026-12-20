@@ -182,11 +182,22 @@ function agents_list_conversation_sessions( array $input ) {
 		}
 	}
 
+	$slug = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
+	if ( null !== $slug ) {
+		if ( isset( $args['agent_slug'] ) && $slug !== $args['agent_slug'] ) {
+			return array( 'sessions' => array() );
+		}
+		$args['agent_slug']       = $slug;
+		$args['exact_agent_slug'] = true;
+	}
 	$sessions = agents_conversation_sessions_list_for_owner( $context['store'], $workspace, $context['owner'], $args );
 	if ( is_wp_error( $sessions ) ) {
 		return $sessions;
 	}
 
+	if ( null !== $slug ) {
+		$sessions = array_values( array_filter( $sessions, static fn( array $session ): bool => ( $session['agent_slug'] ?? null ) === $slug ) );
+	}
 	return array(
 		'sessions' => array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions ),
 	);
@@ -228,7 +239,16 @@ function agents_search_conversation_sessions( array $input ) {
 	$store = $context['store'];
 	$owner = $context['owner'];
 	if ( $store instanceof WP_Agent_Principal_Searchable_Conversation_Store ) {
-		return array( 'hits' => $store->search_messages_for_owner( $workspace, $owner, $query, $args ) );
+		$slug = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
+		if ( null !== $slug ) {
+			if ( isset( $args['agent_slug'] ) && $slug !== $args['agent_slug'] ) {
+				return array( 'hits' => array() );
+			}
+			$args['agent_slug']       = $slug;
+			$args['exact_agent_slug'] = true;
+		}
+		$hits = $store->search_messages_for_owner( $workspace, $owner, $query, $args );
+		return array( 'hits' => null === $slug ? $hits : array_values( array_filter( $hits, static fn( array $hit ): bool => $slug === $hit['agent_slug'] ) ) );
 	}
 	$user_id = (int) $owner['key'];
 	if ( $store instanceof WP_Agent_Searchable_Conversation_Store && WP_Agent_Execution_Principal::OWNER_TYPE_USER === $owner['type'] && $user_id > 0 && (string) $user_id === $owner['key'] ) {
@@ -294,22 +314,19 @@ function agents_append_conversation_session( array $input ) {
 	$session_id = agents_conversation_sessions_string_value( $session['session_id'] ?? '' );
 	$store      = $context['store'];
 	$owner      = agents_conversation_sessions_row_owner( $session ) ?? $context['owner'];
-	if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
-		// Only a recording bridge can assert authorship for other identities.
-		$channels = null;
-		if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ) {
-			if ( WP_Agent_Channel_Owner_Access::can_record() ) {
-				$channels = WP_Agent_Channel_Owner_Access::store();
-			} else {
-				// Do not persist unverified author claims that a later move could backfill.
-				foreach ( $page as &$item ) {
-					if ( is_array( $item['metadata'] ?? null ) ) {
-						unset( $item['metadata']['author_id'], $item['metadata']['author_display_name'], $item['metadata']['author_is_bot'] );
-					}
-				}
-				unset( $item );
+	$slug       = WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] );
+	$trusted    = null !== $slug && ( $session['agent_slug'] ?? null ) === $slug;
+	if ( ! $trusted ) {
+		// Do not persist unverified author claims that a later move could backfill.
+		foreach ( $page as &$item ) {
+			if ( is_array( $item['metadata'] ?? null ) ) {
+				unset( $item['metadata']['author_id'], $item['metadata']['author_display_name'], $item['metadata']['author_is_bot'] );
 			}
 		}
+		unset( $item );
+	}
+	if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
+		$channels = $trusted && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Owner_Access::store() : null;
 		$appended = $store->append_messages_with_owner(
 			$session_id,
 			$page,
@@ -341,10 +358,14 @@ function agents_create_conversation_session( array $input ) {
 	}
 
 	$metadata   = agents_conversation_sessions_array_value( $input['metadata'] ?? array() );
-	$agent_slug = isset( $input['agent'] ) ? agents_conversation_sessions_string_value( $input['agent'] ) : $context['principal']->effective_agent_id;
-	$mode       = isset( $input['context'] ) ? agents_conversation_sessions_string_value( $input['context'] ) : WP_Agent_Execution_Principal::REQUEST_CONTEXT_CHAT;
-	$scope      = agents_conversation_sessions_string_value( $input['scope'] ?? '' );
-	$parent_id  = agents_conversation_sessions_string_value( $input['parent_session_id'] ?? '' );
+	$slug       = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
+	$agent_slug = isset( $input['agent'] ) ? agents_conversation_sessions_string_value( $input['agent'] ) : ( $slug ?? $context['principal']->effective_agent_id );
+	if ( null !== $slug && $slug !== $agent_slug ) {
+		return agents_conversation_session_owner_forbidden( $context['owner']['type'] );
+	}
+	$mode      = isset( $input['context'] ) ? agents_conversation_sessions_string_value( $input['context'] ) : WP_Agent_Execution_Principal::REQUEST_CONTEXT_CHAT;
+	$scope     = agents_conversation_sessions_string_value( $input['scope'] ?? '' );
+	$parent_id = agents_conversation_sessions_string_value( $input['parent_session_id'] ?? '' );
 	if ( '' !== $parent_id ) {
 		$parent = agents_conversation_sessions_owned_session( $parent_id, $context, false );
 		if ( is_wp_error( $parent ) ) {
@@ -448,6 +469,10 @@ function agents_conversation_sessions_context( array $input, string $operation =
 		return new \WP_Error( 'agents_conversation_session_owner_required', 'The current principal does not provide a conversation session owner key.' );
 	}
 
+	if ( ! $explicit_owner && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] && ! agents_conversation_session_owner_allowed( $principal, $owner, $operation ) ) {
+		return agents_conversation_session_owner_forbidden( $owner['type'] );
+	}
+
 	$store_context = array( 'principal' => $principal ) + $input;
 	$store         = WP_Agent_Conversation_Sessions::get_store( $store_context );
 	if ( ! $store instanceof WP_Agent_Conversation_Store ) {
@@ -510,10 +535,13 @@ function agents_conversation_session_owner_from_input( array $input, WP_Agent_Ex
 	return agents_conversation_session_owner_allowed( $principal, $owner, $operation ) ? $owner : agents_conversation_session_owner_forbidden( $type );
 }
 
-/** @param array{type:string,key:string} $owner Canonical owner. */
-function agents_conversation_session_owner_allowed( WP_Agent_Execution_Principal $principal, array $owner, string $operation ): bool {
+/**
+ * @param array{type:string,key:string} $owner   Canonical owner.
+ * @param array<string,mixed>|null     $session Existing session row, when available.
+ */
+function agents_conversation_session_owner_allowed( WP_Agent_Execution_Principal $principal, array $owner, string $operation, ?array $session = null ): bool {
 	$principal_owner = $principal->conversation_owner();
-	if ( null !== $principal_owner && $principal_owner['type'] === $owner['type'] && $principal_owner['key'] === $owner['key'] ) {
+	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE !== $owner['type'] && null !== $principal_owner && $principal_owner['type'] === $owner['type'] && $principal_owner['key'] === $owner['key'] ) {
 		return true;
 	}
 	if ( ! in_array( $operation, array( 'read', 'append' ), true ) ) {
@@ -530,7 +558,7 @@ function agents_conversation_session_owner_allowed( WP_Agent_Execution_Principal
 	if ( ! $resolver instanceof WP_Agent_Conversation_Owner_Access || $resolver->owner_type() !== $owner['type'] ) {
 		return false;
 	}
-	return 'read' === $operation ? $resolver->can_read( $principal, $owner ) : $resolver->can_append( $principal, $owner );
+	return 'read' === $operation ? $resolver->can_read( $principal, $owner, $session ) : $resolver->can_append( $principal, $owner, $session );
 }
 
 function agents_conversation_session_owner_forbidden( string $type ): \WP_Error {
@@ -662,7 +690,10 @@ function agents_conversation_sessions_owned_session( string $session_id, array $
 	if ( $scoped_reader ) {
 		$session = $context['store']->get_session_for_owner( $workspace, $context['owner'], $session_id );
 		if ( is_array( $session ) ) {
-			return agents_conversation_sessions_array_value( $session );
+			$session = agents_conversation_sessions_array_value( $session );
+			return agents_conversation_session_owner_allowed( $context['principal'], $context['owner'], $context['operation'], $session )
+				? $session
+				: agents_conversation_session_owner_forbidden( $context['owner']['type'] );
 		}
 		if ( $context['explicit_owner'] || ! $allow_shared_lookup || 'delete' === $context['operation'] ) {
 			return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found.', array( 'status' => 404 ) );
@@ -684,7 +715,7 @@ function agents_conversation_sessions_owned_session( string $session_id, array $
 	$matches_owner     = agents_conversation_sessions_session_matches_owner( $session, $context['owner'] );
 	$actual_owner      = agents_conversation_sessions_row_owner( $session );
 	if ( ! $matches_owner && null !== $actual_owner && WP_Agent_Execution_Principal::OWNER_TYPE_USER !== $actual_owner['type'] ) {
-		if ( $matches_workspace && $allow_shared_lookup && ! $context['explicit_owner'] && agents_conversation_session_owner_allowed( $context['principal'], $actual_owner, $context['operation'] ) ) {
+		if ( $matches_workspace && $allow_shared_lookup && ! $context['explicit_owner'] && agents_conversation_session_owner_allowed( $context['principal'], $actual_owner, $context['operation'], $session ) ) {
 			return $session;
 		}
 		return $scoped_reader || ! $matches_workspace
@@ -697,6 +728,10 @@ function agents_conversation_sessions_owned_session( string $session_id, array $
 
 	if ( ( ! $matches_workspace || ! $matches_owner ) && ( $context['store'] instanceof WP_Agent_Principal_Conversation_Store || ! $allow_shared_lookup || 'delete' === $context['operation'] || ! agents_conversation_sessions_can_manage_any() ) ) {
 		return new \WP_Error( 'agents_conversation_session_forbidden', 'The current principal cannot access this conversation session.', array( 'status' => 403 ) );
+	}
+
+	if ( null !== $actual_owner && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $actual_owner['type'] && ! agents_conversation_session_owner_allowed( $context['principal'], $actual_owner, $context['operation'], $session ) ) {
+		return agents_conversation_session_owner_forbidden( $actual_owner['type'] );
 	}
 
 	return $session;

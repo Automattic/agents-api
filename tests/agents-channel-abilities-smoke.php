@@ -16,7 +16,7 @@ if ( ! extension_loaded( 'pdo_sqlite' ) ) {
 require_once __DIR__ . '/fixtures/conversation-sqlite.php';
 
 function current_user_can( string $cap ): bool {
-	return 'read' === $cap || ( 1 === get_current_user_id() && 'agents_record_conversations' === $cap );
+	return ( 'read' === $cap && get_current_user_id() > 0 ) || ( 1 === get_current_user_id() && 'manage_options' === $cap );
 }
 function get_current_user_id(): int {
 	return $GLOBALS['channel_smoke_user'];
@@ -36,10 +36,16 @@ function sanitize_key( string $key ): string {
 
 agents_api_smoke_require_module();
 
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 
 $GLOBALS['wpdb'] = new wpdb();
-$GLOBALS['channel_smoke_user'] = 1;
+$GLOBALS['channel_smoke_user'] = 0;
+add_action( 'wp_agents_api_init', static function (): void {
+	wp_register_agent( 'bot-a', array( 'label' => 'Bot A' ) );
+	wp_register_agent( 'bot-b', array( 'label' => 'Bot B' ) );
+} );
 add_filter( 'agents_api_enable_default_conversation_store', static fn () => 'table' );
 add_filter( 'agents_api_identity_links', static fn ( $links, $user ) => $GLOBALS['channel_smoke_links'][ $user ] ?? $links, 10, 2 );
 update_option( AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store::MIGRATION_OPTION, 'done' );
@@ -61,14 +67,27 @@ $assert = static function ( $expected, $actual, string $label ) use ( &$failures
 $channel_identity = array( 'connector' => 'discord', 'external_id' => 'room-7' );
 $metadata = array( 'topic' => 'Announcements' );
 $channel_input = $channel_identity + array( 'name' => 'General', 'parent' => array( 'external_id' => 'server-1' ), 'metadata' => $metadata );
-$channel = $run( 'record-channel', $channel_input )['channel'];
-$parent = $run( 'get-channel', array( 'id' => $channel['parent_id'] ) )['channel'];
+$bot_a = array( 'principal' => WP_Agent_Execution_Principal::agent_token( 0, 'bot-a', 11 ) );
+$bot_b = array( 'principal' => WP_Agent_Execution_Principal::agent_token( 0, 'bot-b', 12 ) );
+$GLOBALS['channel_smoke_user'] = 1;
+foreach ( array(
+	'administrator' => array(),
+	'user session with bot-a as effective agent' => array( 'principal' => WP_Agent_Execution_Principal::user_session( 1, 'bot-a' ) ),
+	'agent auth without token ID' => array( 'principal' => new WP_Agent_Execution_Principal( 1, 'bot-a', WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN, WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST ) ),
+	'unregistered agent' => array( 'principal' => WP_Agent_Execution_Principal::agent_token( 1, 'unknown', 13 ) ),
+	'noncanonical slug' => array( 'principal' => WP_Agent_Execution_Principal::agent_token( 1, 'BOT-A', 13 ) ),
+) as $label => $principal_input ) {
+	$assert( 'permission_denied', $run( 'record-channel', $channel_input + $principal_input ), "$label cannot record channels" );
+}
+$GLOBALS['channel_smoke_user'] = 0;
+$channel = $run( 'record-channel', $channel_input + $bot_a )['channel'];
+$parent = $run( 'get-channel', array( 'id' => $channel['parent_id'] ) + $bot_a )['channel'];
 $assert( 'server-1', $parent['external_id'], 'record creates a bare parent on the same connector' );
 foreach ( array(
 	'bare re-record preserves channel details' => array( '', 'General' ),
 	're-record with a name replaces only the name' => array( 'Renamed', 'Renamed' ),
 ) as $label => list( $input_name, $expected_name ) ) {
-	$result = $run( 'record-channel', $channel_identity + array( 'name' => $input_name ) );
+	$result = $run( 'record-channel', $channel_identity + array( 'name' => $input_name ) + $bot_a );
 	$assert(
 		array( $channel['id'], $expected_name, $parent['id'], $metadata ),
 		is_array( $result ) ? array( $result['channel']['id'], $result['channel']['name'], $result['channel']['parent_id'], $result['channel']['metadata'] ) : $result,
@@ -76,8 +95,9 @@ foreach ( array(
 	);
 }
 $owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $channel['id'] ) );
-$session = $run( 'create-conversation-session', $owner )['session'];
+$session = $run( 'create-conversation-session', $owner + $bot_a )['session'];
 $assert( 'channel', $session['owner_type'], 'bridge creates a channel-owned session' );
+$assert( 'bot-a', $session['agent_slug'], 'bridge session defaults to its registered slug' );
 $id = array( 'session_id' => $session['session_id'] );
 $message = static fn ( string $author, bool $bot = false ) => array(
 	'id' => $author,
@@ -87,18 +107,42 @@ $message = static fn ( string $author, bool $bot = false ) => array(
 	'metadata' => array( 'author_id' => $author, 'author_display_name' => 'Example', 'author_is_bot' => $bot ),
 );
 $author = '532385681268408341';
-$run( 'append-conversation-session', $id + $owner + array( 'messages' => array( $message( $author ), $message( 'bot', true ) ) ) );
+$assert( $session['session_id'], $run( 'append-conversation-session', $id + $owner + $bot_a + array( 'messages' => array( $message( $author ), $message( 'bot', true ) ) ) )['session']['session_id'], 'bridge appends to its own session' );
 $store = new WP_Agent_Channel_Store();
 $assert( true, $store->has_participant( $channel['id'], array( $author ) ), 'append records author' );
 $assert( true, $store->has_participant( $channel['id'], array( 'bot' ), false ), 'bot is recorded without granting membership' );
-$page = $run( 'list-channels', array( 'limit' => 1 ) );
+$page = $run( 'list-channels', array( 'limit' => 1 ) + $bot_a );
 $assert( $channel['id'], $page['channels'][0]['id'], 'channels with session activity sort first' );
 $assert( true, is_string( $page['channels'][0]['last_activity_gmt'] ), 'channel exposes latest session activity' );
-$assert( $parent['id'], $run( 'list-channels', array( 'cursor' => $page['next_cursor'], 'limit' => 1 ) )['channels'][0]['id'], 'cursor resumes channel page' );
+$assert( null, $page['next_cursor'], 'a recorded parent without sessions is not listed' );
+$assert( array(), $run( 'list-channels', $bot_b )['channels'], 'another agent cannot list a channel based on bot-a sessions' );
+foreach ( array(
+	'own agent' => array( $bot_a, true ),
+	'other agent' => array( $bot_b, false ),
+) as $label => list( $principal_input, $allowed ) ) {
+	foreach ( array( array(), $owner ) as $scope ) {
+		$result = $run( 'get-conversation-session', $id + $scope + $principal_input );
+		$assert( $allowed ? $author : 'agents_conversation_session_owner_forbidden', is_array( $result ) ? $result['session']['messages'][0]['metadata']['author_id'] : $result, "$label: read with bare or scoped ID" );
+	}
+	$assert( $allowed ? array( $session['session_id'] ) : array(), array_column( $run( 'list-conversation-sessions', $owner + $principal_input )['sessions'], 'session_id' ), "$label: session listing" );
+	$assert( $allowed ? array( $session['session_id'] ) : array(), array_values( array_unique( array_column( $run( 'search-conversation-sessions', $owner + $principal_input + array( 'query' => 'Hello' ) )['hits'], 'session_id' ) ) ), "$label: session search" );
+}
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'append-conversation-session', $id + $owner + $bot_b + array( 'messages' => array( $message( 'forged' ) ) ) ), 'bot-b cannot append to bot-a session' );
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'create-conversation-session', $owner + $bot_b + array( 'agent' => 'bot-a' ) ), 'bot-b cannot create a bot-a session' );
+$bot_b_session = $run( 'create-conversation-session', $owner + $bot_b )['session'];
+$assert( 'bot-b', $bot_b_session['agent_slug'], 'another agent can create its own session in the same channel' );
+$assert( array( $channel['id'] ), array_column( $run( 'list-channels', $bot_b )['channels'], 'id' ), 'other agent now lists the shared channel' );
+$assert( array( $session['session_id'] ), array_column( $run( 'list-conversation-sessions', $owner + $bot_a )['sessions'], 'session_id' ), 'shared channel listing only returns caller sessions' );
+
+add_filter( 'agents_api_principal_agent_slug', static fn ( $slug, $principal ) => '42' === $slug && 14 === $principal->token_id ? 'bot-a' : $slug, 10, 2 );
+$numeric = array( 'principal' => WP_Agent_Execution_Principal::agent_token( 0, '42', 14 ) );
+$assert( $channel['id'], $run( 'record-channel', $channel_input + $numeric )['channel']['id'], 'numeric effective agent ID can record after mapping to a slug' );
+$assert( 'bot-a', $run( 'create-conversation-session', $owner + $numeric )['session']['agent_slug'], 'mapped slug is used for new sessions' );
 
 foreach ( array(
 	'linked human' => array( 2, 'discord', $author, true ),
 	'no link' => array( 3, '', '', false ),
+	'administrator without a link' => array( 1, '', '', false ),
 	'link revoked' => array( 2, '', '', false ),
 	'linked bot' => array( 3, 'discord', 'bot', false ),
 	'wrong connector' => array( 2, 'slack', $author, false ),
@@ -114,19 +158,32 @@ foreach ( array(
 
 $GLOBALS['channel_smoke_user'] = 1;
 $assert( 'agents_conversation_session_owner_forbidden', $run( 'list-conversation-sessions', array( 'session_owner' => array( 'type' => 'unknown', 'key' => '1' ) ) ), 'unregistered owner denied' );
-$assert( 'agents_conversation_session_owner_forbidden', $run( 'delete-conversation-session', $id + $owner ), 'bridge cannot delete a channel session' );
-$private = $run( 'create-conversation-session' )['session'];
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'delete-conversation-session', $id + $owner + $bot_a ), 'bridge cannot delete a channel session' );
+$private = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
 $private_id = array( 'session_id' => $private['session_id'] );
-$run( 'append-conversation-session', $private_id + array( 'messages' => array( $message( 'old-author' ) ) ) );
+// Seed an existing transcript as a host writer would, to exercise legacy author backfill.
+WP_Agent_Conversation_Sessions::get_store()->append_messages( $private['session_id'], array( $message( 'old-author' ) ) );
+$run( 'append-conversation-session', $private_id + array( 'messages' => array( $message( 'unverified-before-move' ) ) ) );
 $assert( 'user', $run( 'get-conversation-session', $private_id )['session']['owner_type'], 'user session remains readable by its owner' );
 $GLOBALS['channel_smoke_user'] = 2;
 $assert( 'agents_conversation_session_forbidden', $run( 'get-conversation-session', $private_id ), 'another user cannot read user session' );
 $assert( 'permission_denied', $run( 'move-conversation-session', $private_id + array( 'channel_id' => $channel['id'] ) ), 'only a recorder can move a session' );
-$GLOBALS['channel_smoke_user'] = 1;
-$second = $run( 'record-channel', array( 'connector' => 'discord', 'external_id' => 'room-8', 'name' => 'Second' ) )['channel'];
-$moved = $run( 'move-conversation-session', $private_id + array( 'channel_id' => $second['id'] ) );
+$GLOBALS['channel_smoke_user'] = 0;
+$second = $run( 'record-channel', array( 'connector' => 'discord', 'external_id' => 'room-8', 'name' => 'Second' ) + $bot_b )['channel'];
+$target = array( 'channel_id' => $second['id'] );
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'move-conversation-session', $private_id + $target + $bot_b ), 'bot-b cannot move a user-owned session for bot-a' );
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'move-conversation-session', array( 'session_id' => $bot_b_session['session_id'] ) + $target + $bot_a ), 'bot-a cannot move bot-b channel-owned session' );
+$assert( 'agents_conversation_session_not_found', $run( 'move-conversation-session', $private_id + $target + $bot_a + array( 'workspace_id' => 'other' ) ), 'move preserves workspace isolation' );
+$moved = $run( 'move-conversation-session', $private_id + $target + $bot_a );
 $assert( (string) $second['id'], $moved['session']['owner_key'], 'move changes owner' );
 $assert( true, $store->has_participant( $second['id'], array( 'old-author' ) ), 'move backfills existing authors' );
+$assert( false, $store->has_participant( $second['id'], array( 'unverified-before-move' ) ), 'move does not backfill untrusted author claims' );
+$visible = $run( 'list-channels', array( 'limit' => 1 ) + $bot_a );
+$assert( 1, $visible['next_cursor'], 'agent channel listing exposes a cursor for a second visible channel' );
+$next = $run( 'list-channels', array( 'cursor' => $visible['next_cursor'], 'limit' => 1 ) + $bot_a );
+$listed_ids = array_column( array_merge( $visible['channels'], $next['channels'] ), 'id' );
+sort( $listed_ids );
+$assert( array( $channel['id'], $second['id'] ), $listed_ids, 'cursor returns the remaining visible channel without repeats' );
 $GLOBALS['channel_smoke_user'] = 2;
 $GLOBALS['channel_smoke_links'][2] = array( array( 'connector' => 'discord', 'external_user_id' => 'old-author' ) );
 $second_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $second['id'] ) );
@@ -135,7 +192,7 @@ $assert( $private['session_id'], $run( 'append-conversation-session', $private_i
 $assert( false, $store->has_participant( $second['id'], array( 'unverified' ) ), 'participants cannot grant access with an author claim' );
 
 $GLOBALS['channel_smoke_user'] = 1;
-$native = $run( 'record-channel', array( 'connector' => '', 'external_id' => '', 'name' => 'Native' ) )['channel'];
+$native = $run( 'record-channel', array( 'connector' => '', 'external_id' => '', 'name' => 'Native' ) + $bot_a )['channel'];
 $store->record_participant( $native['id'], 'wp:3' );
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( $native['id'], $run( 'get-channel', array( 'id' => $native['id'] ) )['channel']['id'], 'native read uses the WP participant ID' );

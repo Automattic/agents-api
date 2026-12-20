@@ -526,6 +526,14 @@ Product-specific state belongs in `metadata` under namespaced keys. For example,
 
 Writers can register exact top-level string keys with `agents_conversation_session_private_metadata_keys` (empty by default) to omit them from session metadata in ability responses. Writers can still read those keys directly from the store.
 
+### Recording conversation channels
+
+A recording bridge authenticates with the token of the registered agent whose conversations it records. If the host supplies a numeric effective agent ID, map it to the registered slug with `agents_api_principal_agent_slug` (the second argument is the authenticated execution principal). A WordPress user session, including an administrator's, cannot record a channel or move a session into one.
+
+Use `agents/record-channel` to upsert shared channel structure, then create a session with `session_owner: { "type": "channel", "key": "<channel id>" }`. The session's `agent` defaults to the authenticated slug and cannot be set to another agent. An agent can read and append to its own channel sessions; its channels list contains channels with at least one of those sessions. Author fields on appended messages are trusted only when the agent token matches the session's `agent_slug`. People still read and append through linked channel participation, with no administrator bypass.
+
+Use `agents/move-conversation-session` to move an existing session for the authenticated agent into any recorded channel in the site's channel store. The session must match the requested workspace and the agent's slug, regardless of its current owner.
+
 ### Legacy table transcript migration
 
 The table store serves legacy longtext transcripts read-only during rollout, including

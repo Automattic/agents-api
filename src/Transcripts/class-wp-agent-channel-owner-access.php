@@ -1,6 +1,6 @@
 <?php
 /**
- * Participation-based authorization for channel-owned sessions.
+ * Agent and participant authorization for channel-owned sessions.
  *
  * @package AgentsAPI
  */
@@ -10,15 +10,14 @@ namespace AgentsAPI\Core\Database\Chat;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 
 final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner_Access {
-	public const OWNER_TYPE        = 'channel';
-	public const RECORD_CAPABILITY = 'agents_record_conversations';
+	public const OWNER_TYPE = 'channel';
 
 	public function owner_type(): string {
 		return self::OWNER_TYPE;
 	}
 
-	/** @param array{type:string,key:string} $owner Canonical owner. */
-	public function can_read( WP_Agent_Execution_Principal $principal, array $owner ): bool {
+	/** @inheritDoc */
+	public function can_read( WP_Agent_Execution_Principal $principal, array $owner, ?array $session = null ): bool {
 		$store = self::store();
 		$id    = (int) $owner['key'];
 		if ( null === $store || $id < 1 || (string) $id !== $owner['key'] ) {
@@ -28,13 +27,17 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		if ( null === $channel ) {
 			return false;
 		}
+		if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+			$slug = self::principal_agent_slug( $principal );
+			return null !== $slug && ( null === $session || ( $session['agent_slug'] ?? null ) === $slug );
+		}
 		$connector = agents_conversation_sessions_string_value( $channel['connector'] );
-		return self::can_record() || $store->has_participant( $id, self::identities( $principal )[ $connector ] ?? array() );
+		return $store->has_participant( $id, self::identities( $principal )[ $connector ] ?? array() );
 	}
 
-	/** @param array{type:string,key:string} $owner Canonical owner. */
-	public function can_append( WP_Agent_Execution_Principal $principal, array $owner ): bool {
-		return $this->can_read( $principal, $owner );
+	/** @inheritDoc */
+	public function can_append( WP_Agent_Execution_Principal $principal, array $owner, ?array $session = null ): bool {
+		return $this->can_read( $principal, $owner, $session );
 	}
 
 	public static function store(): ?WP_Agent_Channel_Store {
@@ -43,8 +46,20 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 			: null;
 	}
 
-	public static function can_record(): bool {
-		return function_exists( 'current_user_can' ) && current_user_can( self::RECORD_CAPABILITY );
+	/** Return the registered slug the authenticated agent token speaks for. */
+	public static function principal_agent_slug( WP_Agent_Execution_Principal $principal ): ?string {
+		if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN !== $principal->auth_source || null === $principal->token_id ) {
+			return null;
+		}
+
+		/**
+		 * Map an authenticated principal's effective agent ID to a registered slug.
+		 *
+		 * @param mixed                        $slug      Effective agent ID string by default.
+		 * @param WP_Agent_Execution_Principal $principal Authenticated agent-token principal.
+		 */
+		$slug = apply_filters( 'agents_api_principal_agent_slug', $principal->effective_agent_id, $principal );
+		return is_string( $slug ) && '' !== $slug && isset( wp_get_agents()[ $slug ] ) ? $slug : null;
 	}
 
 	/** @return array<string,list<string>> IDs grouped by connector. */

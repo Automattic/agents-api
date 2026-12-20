@@ -134,20 +134,31 @@ final class WP_Agent_Channel_Store {
 	}
 
 	/**
-	 * @param list<int>|null $ids    Authorized channel IDs, or null for all.
-	 * @param int           $cursor Zero-based offset in activity order.
-	 * @param int           $limit  Page size (internal callers may fetch one extra row).
+	 * @param list<int>|null $ids        Authorized channel IDs, or null for all.
+	 * @param int           $cursor     Zero-based offset in activity order.
+	 * @param int           $limit      Page size (internal callers may fetch one extra row).
+	 * @param string|null   $agent_slug If set, require a session for this exact agent slug.
 	 * @return list<array<string,mixed>>
 	 */
-	public function list_channels( ?array $ids = null, int $cursor = 0, int $limit = 50 ): array {
+	public function list_channels( ?array $ids = null, int $cursor = 0, int $limit = 50, ?string $agent_slug = null ): array {
 		if ( array() === $ids ) {
 			return array();
 		}
-		$query = "SELECT c.*, (SELECT MAX(s.last_activity_gmt) FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS last_activity_gmt FROM %i c";
-		$args  = array( $this->db->prefix . WP_Agent_Table_Conversation_Store::TABLE_SUFFIX, $this->table_name() );
+		$sessions = $this->db->prefix . WP_Agent_Table_Conversation_Store::TABLE_SUFFIX;
+		$query    = "SELECT c.*, (SELECT MAX(s.last_activity_gmt) FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS last_activity_gmt FROM %i c";
+		$args     = array( $sessions, $this->table_name() );
+		$where    = array();
 		if ( null !== $ids ) {
-			$query .= ' WHERE c.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ')';
-			$args   = array_merge( $args, $ids );
+			$where[] = 'c.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ')';
+			$args    = array_merge( $args, $ids );
+		}
+		if ( null !== $agent_slug ) {
+			// Compare bytes as well to avoid collation aliases.
+			$where[] = "EXISTS (SELECT 1 FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR) AND s.agent_slug = %s AND HEX(s.agent_slug) = HEX(%s))";
+			array_push( $args, $sessions, $agent_slug, $agent_slug );
+		}
+		if ( array() !== $where ) {
+			$query .= ' WHERE ' . implode( ' AND ', $where );
 		}
 		$query .= ' ORDER BY last_activity_gmt DESC, c.id DESC LIMIT %d OFFSET %d';
 		$args[] = max( 1, min( 101, $limit ) );
