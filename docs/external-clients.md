@@ -180,6 +180,32 @@ Task recovery is scoped to the same principal and agent and follows the run
 store's retention policy. Clients can pass `historyLength` to limit the returned
 history. Model discovery and selection are not part of this A2A contract yet.
 
+#### Listing conversations with `ListTasks`
+
+Call `ListTasks` on the same JSON-RPC endpoint to list readable conversations for
+this agent, newest activity first. Each task's `id` and `contextId` are both the
+session ID. Use `contextId` to filter to one session, `pageSize` (1–100, default
+50) and `pageToken` to paginate, and `historyLength` (default 0, capped at 100)
+to include recent messages.
+
+For a channel-owned session, `metadata.channel` identifies the channel and its
+immediate parent (for example, a Discord server):
+
+```json
+{
+  "id": "42",
+  "connector": "discord",
+  "externalId": "9002",
+  "name": "general",
+  "kind": "channel",
+  "parent": { "id": "7", "connector": "discord", "externalId": "9001", "name": "Community" }
+}
+```
+
+IDs are strings, empty names are `null`, and `parent` is `null` if no parent
+channel can be resolved. User-owned sessions omit `metadata.channel`. This
+field does not include stored channel metadata or participant information.
+
 #### Streaming
 
 `message/stream` uses the same params and sends JSON-RPC results as SSE `data:`
