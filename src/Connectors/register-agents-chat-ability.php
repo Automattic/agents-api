@@ -44,6 +44,9 @@ namespace AgentsAPI\AI\Connectors;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Run_Outcome;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -267,7 +270,17 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 
 	WP_Agent_Chat_Run_Control::activate_run_claim( $run_id, $run_claim_token );
 	try {
-		$result = call_user_func( $run, $input );
+		$session = null;
+		$owner   = $run_context['owner'];
+		if ( null !== $session_id && WP_Agent_Channel_Owner_Access::OWNER_TYPE === ( $owner['type'] ?? null ) && null !== $run_context['conversation_store'] ) {
+			$workspace = $run_context['workspace'] ?? WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' );
+			$session   = WP_Agent_Conversation_Sessions::get_owned_session( $run_context['conversation_store'], $session_id, $workspace, $owner );
+		}
+
+		// This is prompt context for both native and external runtimes, not a
+		// transcript message or a field callers may set. Always overwrite it.
+		$input['context_sections'] = agents_chat_compose_context( $input, $session );
+		$result                    = call_user_func( $run, $input );
 	} catch ( \Throwable $error ) {
 		WP_Agent_Chat_Run_Control::finish_run( $run_id, WP_Agent_Chat_Run_Control::STATUS_FAILED, $run_context['workspace'] );
 		throw $error;
@@ -337,6 +350,25 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	}
 
 	return $result;
+}
+
+/**
+ * Compose model context for both canonical dispatch and direct native execution.
+ *
+ * @param array<mixed>             $input   Canonical chat turn input.
+ * @param array<string,mixed>|null $session Authorized session row from the store, when needed.
+ */
+function agents_chat_compose_context( array $input, ?array $session ): string {
+	return \WP_Agent_Context_Section_Registry::compose(
+		'chat',
+		array(
+			'mode'           => 'chat',
+			'agent_slug'     => $input['agent'] ?? null,
+			'session_id'     => $input['session_id'] ?? null,
+			'client_context' => $input['client_context'] ?? array(),
+			'session'        => $session,
+		)
+	)->content;
 }
 
 function agents_chat_optional_string( mixed $value ): ?string {
@@ -604,7 +636,7 @@ function agents_chat_input_schema(): array {
 			),
 			'client_context'        => array(
 				'type'        => 'object',
-				'description' => 'Optional transport-level context describing where this turn originated. Hosts may include opaque, product-owned metadata; Agents API preserves it but does not define product semantics.',
+				'description' => 'Optional transport-level context describing where this turn originated. Agents API uses client_name or source as a surface hint and carries other product-owned metadata opaquely.',
 				'properties'  => array(
 					'source'                   => array(
 						'type'        => 'string',

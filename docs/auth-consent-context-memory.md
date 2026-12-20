@@ -176,6 +176,12 @@ Filesystem-backed systems can use `convention_path` to map a registered source t
 
 `WP_Agent_Context_Section_Registry` composes ordered context sections. `WP_Agent_Composable_Context` carries assembled context output.
 
+The `chat` context includes a `turn-surface` section, for example `You are replying in Studio.` The client slug comes from `client_context.client_name`, falling back to `source`. On a channel-owned session the stored connector takes precedence, and the section uses the stored parent name, channel name, and session title. Caller-supplied channel or thread labels are ignored. When there is no surface information, the section is omitted.
+
+The built-in chat handler appends the composed context to the model's system prompt. External `wp_agent_chat_handler` and `wp_agent_chat_stream_handler` callbacks receive the same rendered text as the server-populated `context_sections` string. Include it in the model context (not in the user message or stored transcript) when it is non-empty; no client-authored surface instructions are needed.
+
+Runtimes composing the `chat` registry directly can pass `client_context` and, for an authorized channel-owned session, the server-loaded row as `session`. Hosts can filter `agents_api_turn_surface` (receiving the resolved `{ client, channel?, thread_title? }` data and the original `client_context`), for example by setting `label` to supply a product display name. This filter affects model context, not authorization or routing.
+
 ## Retrieved context authority and conflict resolution
 
 Context items carry both content and provenance:
