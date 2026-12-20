@@ -49,16 +49,19 @@ add_action(
 			)
 		);
 		$output   = agents_channel_object_schema( array( 'channel' => $channel ), array( 'channel' ) );
-		$move     = agents_conversation_session_id_input_schema();
 		$move     = agents_channel_object_schema(
-			array( 'channel_id' => $id ) + agents_conversation_sessions_array_value( $move['properties'] ),
+			array(
+				'channel_id' => $id,
+				'session_id' => $string,
+				'workspace'  => agents_conversation_sessions_workspace_schema(),
+			),
 			array( 'channel_id', 'session_id' )
 		);
 
 		$abilities = array(
 			'agents/record-channel'            => array(
 				'label'         => 'Record Channel',
-				'description'   => 'Record a client-defined channel and, optionally, its parent on the same connector.',
+				'description'   => 'Record a client-defined channel and optional parent on the same connector using an agent token.',
 				'input_schema'  => agents_channel_object_schema(
 					array(
 						'connector'   => $string + array( 'maxLength' => 64 ),
@@ -78,7 +81,7 @@ add_action(
 							'description' => 'Channel metadata. Omitted or empty metadata keeps the existing metadata when re-recording a channel; non-empty metadata replaces it.',
 						),
 					),
-					array( 'connector', 'external_id', 'name' )
+					array( 'connector', 'external_id' )
 				),
 				'output_schema' => $output,
 				'callback'      => 'agents_record_channel',
@@ -116,7 +119,7 @@ add_action(
 			),
 			'agents/move-conversation-session' => array(
 				'label'         => 'Move Conversation Session',
-				'description'   => 'Transfer a readable session to a channel and record its existing authors as participants.',
+				'description'   => 'Move a session for the authenticated agent to a recorded channel and record its existing authors as participants.',
 				'input_schema'  => $move,
 				'output_schema' => agents_conversation_session_output_schema(),
 				'callback'      => 'agents_move_conversation_session',
@@ -134,7 +137,7 @@ add_action(
 						'input_schema'        => $args['input_schema'],
 						'output_schema'       => $args['output_schema'],
 						'execute_callback'    => __NAMESPACE__ . '\\' . $args['callback'],
-						'permission_callback' => $args['write'] ? array( WP_Agent_Channel_Owner_Access::class, 'can_record' ) : __NAMESPACE__ . '\\agents_channel_read_permission',
+						'permission_callback' => __NAMESPACE__ . ( $args['write'] ? '\\agents_channel_write_permission' : '\\agents_channel_read_permission' ),
 						'meta'                => array(
 							'show_in_rest' => true,
 							'annotations'  => array( 'idempotent' => ! $args['write'] ),
@@ -162,7 +165,15 @@ function agents_channel_object_schema( array $properties, array $required = arra
 /** @param array<string,mixed> $input Ability input. */
 function agents_channel_read_permission( array $input ): bool {
 	$principal = agents_conversation_sessions_principal( $input );
-	return null !== $principal && ( WP_Agent_Channel_Owner_Access::can_record() || $principal->acting_user_id > 0 );
+	return null !== $principal && ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source
+		? null !== WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal )
+		: $principal->acting_user_id > 0 );
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_channel_write_permission( array $input ): bool {
+	$principal = agents_conversation_sessions_principal( $input );
+	return null !== $principal && null !== WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
 }
 
 /**
@@ -170,7 +181,7 @@ function agents_channel_read_permission( array $input ): bool {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_record_channel( array $input ) {
-	if ( ! WP_Agent_Channel_Owner_Access::can_record() ) {
+	if ( ! agents_channel_write_permission( $input ) ) {
 		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
 	}
 	$store = WP_Agent_Channel_Owner_Access::store();
@@ -216,10 +227,14 @@ function agents_list_channels( array $input ) {
 	if ( null === $store ) {
 		return agents_channel_store_unavailable();
 	}
-	$ids    = WP_Agent_Channel_Owner_Access::can_record() ? null : $store->participant_channel_ids( WP_Agent_Channel_Owner_Access::identities( $principal ) );
+	$slug = WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
+	if ( null === $slug && WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
+	}
+	$ids    = null === $slug ? $store->participant_channel_ids( WP_Agent_Channel_Owner_Access::identities( $principal ) ) : null;
 	$cursor = max( 0, agents_conversation_sessions_int_value( $input['cursor'] ?? 0 ) );
 	$limit  = max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 50 ) ) );
-	$rows   = $store->list_channels( $ids, $cursor, $limit + 1 );
+	$rows   = $store->list_channels( $ids, $cursor, $limit + 1, $slug );
 	return array(
 		'channels'    => array_slice( $rows, 0, $limit ),
 		'next_cursor' => count( $rows ) > $limit ? $cursor + $limit : null,
@@ -248,14 +263,16 @@ function agents_get_channel( array $input ) {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_move_conversation_session( array $input ) {
-	if ( ! WP_Agent_Channel_Owner_Access::can_record() ) {
+	$principal = agents_conversation_sessions_principal( $input );
+	$slug      = null !== $principal ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal ) : null;
+	if ( null === $slug ) {
 		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
 	}
-	$context = agents_conversation_sessions_context( $input );
-	if ( is_wp_error( $context ) ) {
-		return $context;
+	$workspace = agents_conversation_sessions_workspace( $input );
+	if ( is_wp_error( $workspace ) ) {
+		return $workspace;
 	}
-	$store    = $context['store'];
+	$store    = WP_Agent_Conversation_Sessions::get_store( array( 'principal' => $principal ) + $input );
 	$channels = WP_Agent_Channel_Owner_Access::store();
 	if ( ! $store instanceof WP_Agent_Table_Conversation_Store || null === $channels ) {
 		return agents_channel_store_unavailable();
@@ -265,16 +282,23 @@ function agents_move_conversation_session( array $input ) {
 		return new \WP_Error( 'agents_channel_not_found', 'Destination channel not found.', array( 'status' => 404 ) );
 	}
 	$session_id = agents_conversation_sessions_string_value( $input['session_id'] ?? '' );
-	$session    = agents_conversation_sessions_owned_session( $session_id, $context );
-	if ( is_wp_error( $session ) ) {
-		return $session;
+	if ( '' === trim( $session_id ) ) {
+		return new \WP_Error( 'agents_conversation_session_invalid_id', 'Conversation session ID must be a non-empty string.', array( 'status' => 400 ) );
+	}
+	$session = $store->get_session( $session_id, false );
+	if ( null === $session || ! agents_conversation_sessions_session_matches_workspace( $session, $workspace ) ) {
+		return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found.', array( 'status' => 404 ) );
+	}
+	$previous_owner = agents_conversation_sessions_row_owner( $session );
+	if ( ( $session['agent_slug'] ?? null ) !== $slug || null === $previous_owner ) {
+		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
 	}
 
 	$owner = array(
 		'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
 		'key'  => (string) $channel_id,
 	);
-	if ( ! $store->set_session_owner( $session_id, $owner, agents_conversation_sessions_row_owner( $session ) ?? $context['owner'], static fn( array $messages ): bool => $channels->record_message_authors( $channel_id, $messages ) ) ) {
+	if ( ! $store->set_session_owner( $session_id, $owner, $previous_owner, static fn( array $messages ): bool => $channels->record_message_authors( $channel_id, $messages ) ) ) {
 		return new \WP_Error( 'agents_conversation_session_move_failed', 'The session and its participants could not be moved.' );
 	}
 	$moved = $store->get_session( $session_id, false ) ?? array_merge(
