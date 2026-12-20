@@ -97,6 +97,7 @@ if ( function_exists( 'add_action' ) ) {
 			} elseif ( 'table' === $backend ) {
 				$table_store = new WP_Agent_Table_Conversation_Store();
 				if ( $table_store->maybe_install_schema() ) {
+					( new WP_Agent_Channel_Store() )->maybe_install_schema();
 					$table_store->schedule_legacy_transcript_migration();
 				}
 			}
@@ -148,4 +149,5 @@ if ( function_exists( 'add_filter' ) ) {
 
 if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( '\WP_CLI' ) ) {
 	\WP_CLI::add_command( 'agents sessions', WP_Agent_Sessions_CLI_Command::class );
+	\WP_CLI::add_command( 'agents channels', WP_Agent_Channels_CLI_Command::class );
 }
