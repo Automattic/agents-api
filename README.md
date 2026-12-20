@@ -369,7 +369,7 @@ architecture boundary and follow-up slices.
 
 A2A clients reach human-facing agents at `/agents-api/v1/agent/<slug>` (JSON-RPC
 turns and Agent Cards) with a WordPress application password. To give a client a
-credential that works only there, use:
+credential scoped to agent routes and Agents API abilities, use:
 
 ```php
 $result = wp_create_agent_application_password( $user_id, 'My A2A client' );
@@ -378,9 +378,11 @@ $result = wp_create_agent_application_password( $user_id, 'My A2A client' );
 
 The password is tagged with the `AGENTS_API_APPLICATION_PASSWORD_APP_ID` app id
 and replaces that user's earlier agent-scoped password with the same name. It
-authenticates only REST requests to `/agents-api/v1/agent/…`; every other REST
-route and XML-RPC reject it with a 401. It is listed and revocable in the user's
-profile like any application password.
+authenticates only REST requests under `/agents-api/v1/agent/` and
+`/wp-abilities/v1/abilities/agents/`. Each ability's permission callback still
+decides access. All other REST routes (including the abilities listing and other
+ability namespaces) and XML-RPC reject it with a 401. It is listed and revocable
+in the user's profile like any application password.
 
 The same JSON-RPC route accepts A2A 1.0 `ListTasks` with optional `contextId`
 (session ID), `pageSize` (1–100, default 50), `pageToken` (opaque; omit or pass
