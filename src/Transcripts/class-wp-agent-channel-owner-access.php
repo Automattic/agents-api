@@ -89,14 +89,15 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 	/**
 	 * The person who created a native channel can manage its members.
 	 *
-	 * @param array{type:string,key:string} $owner Canonical owner.
+	 * @param WP_Agent_Execution_Principal  $principal Caller.
+	 * @param array{type:string,key:string} $owner     Canonical owner.
 	 */
 	public static function is_creator( WP_Agent_Execution_Principal $principal, array $owner ): bool {
 		if ( self::OWNER_TYPE !== $owner['type'] || $principal->acting_user_id <= 0 || WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 			return false;
 		}
 		$channel = self::store()?->get_channel( (int) $owner['key'] );
-		return null !== $channel && '' === $channel['connector'] && $principal->acting_user_id === agents_conversation_sessions_int_value( $channel['created_by'] ?? 0 );
+		return null !== $channel && '' === $channel['connector'] && agents_conversation_sessions_int_value( $channel['created_by'] ?? 0 ) === $principal->acting_user_id;
 	}
 
 	/** A logged-in person (not an agent token) who can read this site. */

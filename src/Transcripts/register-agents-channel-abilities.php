@@ -234,6 +234,8 @@ function agents_create_channel_permission( array $input ): bool {
 }
 
 /**
+ * Create a native channel with the caller and the answering agent as members.
+ *
  * @param array<string,mixed> $input Ability input.
  * @return array<string,mixed>|\WP_Error
  */

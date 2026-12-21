@@ -288,11 +288,11 @@ final class WP_Agent_Channel_Store {
 	 * @return array<string,mixed>
 	 */
 	private static function channel_row( array $row ): array {
-		$row['id']        = agents_conversation_sessions_int_value( $row['id'] );
-		$row['parent_id'] = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
+		$row['id']         = agents_conversation_sessions_int_value( $row['id'] );
+		$row['parent_id']  = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
 		$row['created_by'] = agents_conversation_sessions_int_value( $row['created_by'] ?? 0 );
-		$metadata         = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
-		$row['metadata']  = is_array( $metadata ) ? $metadata : array();
+		$metadata          = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
+		$row['metadata']   = is_array( $metadata ) ? $metadata : array();
 		return agents_conversation_sessions_array_value( $row );
 	}
 
