@@ -131,7 +131,7 @@ add_filter(
  * @return array<string,mixed>|\WP_Error Canonical output, or WP_Error if no runtime is registered.
  */
 function agents_chat_dispatch( array $input ) {
-	unset( $input['_agents_routed_turn'], $input['_agents_reply_to_agent'], $input['_agents_run_owner'], $input['_agents_original_agent'], $input['judge'] );
+	unset( $input['_agents_routed_turn'], $input['_agents_reply_to_agent'], $input['_agents_hops'], $input['_agents_run_owner'], $input['_agents_original_agent'], $input['judge'] );
 	$serialized_principal = is_array( $input['principal'] ?? null );
 	$principal            = agents_chat_principal_from_input( $input );
 	if ( is_wp_error( $principal ) ) {
@@ -302,6 +302,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	if ( ! empty( $input['_agents_routed_turn'] ) ) {
 		$metadata['routed_turn'] = true;
 		$metadata['judge']       = true === ( $input['judge'] ?? false );
+		$metadata['hops']        = is_int( $input['_agents_hops'] ?? null ) ? $input['_agents_hops'] : 0;
 		if ( ! empty( $input['_agents_reply_to_agent'] ) ) {
 			$metadata['reply_to_user_id'] = 0;
 		}

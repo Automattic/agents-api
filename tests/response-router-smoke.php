@@ -55,4 +55,41 @@ foreach ( $policies as $label => list( $policy, $message, $expected ) ) {
 	agents_api_smoke_assert_equals( $expected, $result['decisions']['a'], $label, $failures, $passes );
 }
 
+// Agent-to-agent replies: writer answers every user, editor reviews the writer per its `agents` policy.
+$writer = array( 'member' => 'agent:writer', 'policy' => array( 'respond' => 'always', 'who' => array( 'owner' ) ) );
+$editor = static fn ( array $policy ): array => array( 'member' => 'agent:editor', 'policy' => $policy + array( 'respond' => 'always', 'who' => array( 'agent:writer' ) ) );
+$from_writer = array( 'author' => 'agent:writer', 'hops' => 0 );
+$agent_cases = array(
+	'user message reaches the writer only' => array( $editor( array( 'agents' => 'message' ) ), array( 'author' => 'user:1', 'is_owner' => true ), array( 'writer' ) ),
+	'editor answers the writer' => array( $editor( array( 'agents' => 'message' ) ), $from_writer, array( 'editor' ) ),
+	'mention is the default for agent messages' => array( $editor( array() ), $from_writer, array() ),
+	'mention policy answers a mention' => array( $editor( array( 'agents' => 'mention' ) ), $from_writer + array( 'mentions' => array( $mention( 'editor' ) ) ), array( 'editor' ) ),
+	'never ignores an agent mention' => array( $editor( array( 'agents' => 'never' ) ), $from_writer + array( 'mentions' => array( $mention( 'editor' ) ) ), array() ),
+	'message policy stops at the hop limit' => array( $editor( array( 'agents' => 'message' ) ), array( 'author' => 'agent:writer', 'hops' => 3 ), array() ),
+);
+foreach ( $agent_cases as $label => list( $member, $message, $expected ) ) {
+	$result = WP_Agent_Response_Router::decide( array( $writer, $member ), $message, array( 'user:1' ) );
+	agents_api_smoke_assert_equals( $expected, $result['responders'], $label, $failures, $passes );
+}
+
+// Two `agents: message` agents answer each other until the hop limit, then record context.
+$ping = array( 'member' => 'agent:ping', 'policy' => array( 'respond' => 'always', 'agents' => 'message', 'other' => 'context' ) );
+$pong = array( 'member' => 'agent:pong', 'policy' => array( 'respond' => 'always', 'agents' => 'message', 'other' => 'context' ) );
+foreach ( array( 2, 3 ) as $hop_limit ) {
+	$chain  = array();
+	$author = 'agent:ping';
+	for ( $hops = 0; $hops < 10; $hops++ ) {
+		$result = WP_Agent_Response_Router::decide( array( $ping, $pong ), array( 'author' => $author, 'hops' => $hops, 'hop_limit' => $hop_limit ), array( 'user:1', $author ) );
+		if ( array() === $result['responders'] ) {
+			break;
+		}
+		$chain[] = $result['responders'];
+		$author  = 'agent:' . $result['responders'][0];
+	}
+	agents_api_smoke_assert_equals( $hop_limit, count( $chain ), "chain stops after {$hop_limit} hops", $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'outcome' => 'context' ), $result['decisions'][ 'agent:ping' === $author ? 'pong' : 'ping' ], "hop {$hop_limit} is kept as context", $failures, $passes );
+}
+$result = WP_Agent_Response_Router::decide( array( $ping, $pong ), array( 'author' => 'agent:ping', 'hops' => 3 ), array( 'user:1' ) );
+agents_api_smoke_assert_equals( array(), $result['responders'], 'default hop limit is three', $failures, $passes );
+
 exit( array() === $failures ? 0 : 1 );
