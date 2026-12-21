@@ -8,6 +8,7 @@
 namespace AgentsAPI\AI\Abilities;
 
 use AgentsAPI\AI\Tools\WP_Agent_Tool_Parameters;
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -34,7 +35,7 @@ class WP_Agent_Ability_Dispatcher {
 	/**
 	 * Stack of in-flight model-driven dispatch frames.
 	 *
-	 * @var array<int,array{source:string,agent:string}>
+	 * @var array<int,array{source:string,agent:string,principal:?WP_Agent_Execution_Principal}>
 	 */
 	private static array $model_calls = array();
 
@@ -45,13 +46,14 @@ class WP_Agent_Ability_Dispatcher {
 	 * callbacks can distinguish it from a direct human/operator request, and
 	 * drops any caller-supplied identity parameter.
 	 *
-	 * @param string       $ability_name Registered ability name.
-	 * @param array<mixed> $parameters   Ability parameters.
-	 * @param string       $source       Caller source (one of the CALLER_* constants).
-	 * @param string       $agent        Effective agent driving the call, when known.
+	 * @param string                            $ability_name Registered ability name.
+	 * @param array<mixed>                      $parameters   Ability parameters.
+	 * @param string                            $source       Caller source (one of the CALLER_* constants).
+	 * @param string                            $agent        Effective agent driving the call, when known.
+	 * @param WP_Agent_Execution_Principal|null $principal    Trusted host execution principal, if available.
 	 * @return mixed|\WP_Error Ability result, or a WP_Error before dispatch.
 	 */
-	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '' ) {
+	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '', ?WP_Agent_Execution_Principal $principal = null ) {
 		unset( $parameters[ WP_Agent_Tool_Parameters::RESERVED_IDENTITY_PARAMETER ] );
 
 		$parent = self::current_model_call();
@@ -60,8 +62,9 @@ class WP_Agent_Ability_Dispatcher {
 		}
 
 		self::$model_calls[] = array(
-			'source' => $source,
-			'agent'  => $agent,
+			'source'    => $source,
+			'agent'     => $agent,
+			'principal' => $principal ?? self::current_model_principal(),
 		);
 
 		try {
@@ -79,7 +82,19 @@ class WP_Agent_Ability_Dispatcher {
 	public static function current_model_call(): ?array {
 		$count = count( self::$model_calls );
 
-		return $count > 0 ? self::$model_calls[ $count - 1 ] : null;
+		if ( 0 === $count ) {
+			return null;
+		}
+		$call = self::$model_calls[ $count - 1 ];
+		return array(
+			'source' => $call['source'],
+			'agent'  => $call['agent'],
+		);
+	}
+
+	/** Return the trusted principal for the active model dispatch, if supplied by its host. */
+	public static function current_model_principal(): ?WP_Agent_Execution_Principal {
+		return self::$model_calls[ count( self::$model_calls ) - 1 ]['principal'] ?? null;
 	}
 
 	/**

@@ -14,6 +14,7 @@
 
 namespace AgentsAPI\Core\Database\Chat;
 
+use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks_from_params;
@@ -117,12 +118,16 @@ add_action(
 				'annotations'      => array( 'idempotent' => true ),
 			),
 			AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY => array(
-				'label'            => 'Search Conversation Sessions',
-				'description'      => 'Search messages and session titles in the current principal’s conversation history.',
-				'input_schema'     => agents_conversation_sessions_search_input_schema(),
-				'output_schema'    => agents_conversation_sessions_search_output_schema(),
-				'execute_callback' => __NAMESPACE__ . '\\agents_search_conversation_sessions',
-				'annotations'      => array( 'idempotent' => true ),
+				'label'               => 'Search Conversation Sessions',
+				'description'         => 'Search past messages and session titles across conversations the current principal can read.',
+				'input_schema'        => agents_conversation_sessions_search_input_schema(),
+				'output_schema'       => agents_conversation_sessions_search_output_schema(),
+				'execute_callback'    => __NAMESPACE__ . '\\agents_search_conversation_sessions',
+				'permission_callback' => __NAMESPACE__ . '\\agents_search_conversation_sessions_permission',
+				'annotations'         => array(
+					'readonly'   => true,
+					'idempotent' => true,
+				),
 			),
 			AGENTS_GET_CONVERSATION_SESSION_ABILITY     => array(
 				'label'            => 'Get Conversation Session',
@@ -323,6 +328,7 @@ function agents_list_conversation_sessions( array $input ) {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_search_conversation_sessions( array $input ) {
+	$input   = agents_conversation_search_input_with_principal( $input );
 	$context = agents_conversation_sessions_context( $input );
 	if ( is_wp_error( $context ) ) {
 		return $context;
@@ -341,10 +347,12 @@ function agents_search_conversation_sessions( array $input ) {
 		'offset' => max( 0, agents_conversation_sessions_int_value( $input['offset'] ?? 0 ) ),
 	);
 	foreach ( array(
-		'agent'   => 'agent_slug',
-		'context' => 'context',
-		'since'   => 'since',
-		'until'   => 'until',
+		'agent'      => 'agent_slug',
+		'context'    => 'context',
+		'since'      => 'since',
+		'until'      => 'until',
+		'connector'  => 'connector',
+		'channel_id' => 'channel_id',
 	) as $field => $filter ) {
 		if ( isset( $input[ $field ] ) ) {
 			$args[ $filter ] = agents_conversation_sessions_string_value( $input[ $field ] );
@@ -353,6 +361,33 @@ function agents_search_conversation_sessions( array $input ) {
 
 	$store = $context['store'];
 	$owner = $context['owner'];
+	if ( ! $context['explicit_owner'] && $store instanceof WP_Agent_Table_Conversation_Store ) {
+		$principal = $context['principal'];
+		$channels  = WP_Agent_Channel_Owner_Access::store();
+		$owners    = array( $owner );
+		$slug      = null;
+		$ids       = array();
+		if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+			$slug = WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
+			if ( null === $slug ) {
+				return array( 'hits' => array() );
+			}
+			$ids = $channels?->channel_ids() ?? array();
+		} elseif ( WP_Agent_Execution_Principal::OWNER_TYPE_USER === $owner['type'] ) {
+			$ids = $channels?->participant_channel_ids( WP_Agent_Channel_Owner_Access::identities( $principal ) ) ?? array();
+		}
+		foreach ( $ids as $id ) {
+			$owners[] = array(
+				'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
+				'key'  => (string) $id,
+			);
+		}
+		return array( 'hits' => $store->search_messages_for_owners( $workspace, $owners, $query, $args, $slug ) );
+	}
+
+	if ( ! $store instanceof WP_Agent_Table_Conversation_Store && ( isset( $args['connector'] ) || isset( $args['channel_id'] ) ) ) {
+		return new \WP_Error( 'agents_conversation_session_search_unsupported', 'The registered conversation store does not support channel search filters.', array( 'status' => 501 ) );
+	}
 	if ( $store instanceof WP_Agent_Principal_Searchable_Conversation_Store ) {
 		$slug = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
 		if ( null !== $slug ) {
@@ -370,6 +405,22 @@ function agents_search_conversation_sessions( array $input ) {
 		return array( 'hits' => $store->search_messages( $workspace, $user_id, $query, $args ) );
 	}
 	return new \WP_Error( 'agents_conversation_session_search_unsupported', 'The registered conversation store does not support search for this owner.', array( 'status' => 501 ) );
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_search_conversation_sessions_permission( array $input ): bool {
+	return agents_conversation_sessions_permission( agents_conversation_search_input_with_principal( $input ) );
+}
+
+/**
+ * Bind in-turn calls to the trusted execution principal, never a model argument.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>
+ */
+function agents_conversation_search_input_with_principal( array $input ): array {
+	$principal = WP_Agent_Ability_Dispatcher::current_model_principal();
+	return null === $principal ? $input : array( 'principal' => $principal ) + $input;
 }
 
 /**
@@ -1013,6 +1064,14 @@ function agents_conversation_sessions_search_input_schema(): array {
 			'session_owner' => agents_conversation_session_owner_schema(),
 			'agent'         => array( 'type' => 'string' ),
 			'context'       => array( 'type' => 'string' ),
+			'connector'     => array(
+				'type'        => 'string',
+				'description' => 'Restrict hits to channels of this connector. Use an empty string for native channels.',
+			),
+			'channel_id'    => array(
+				'type'    => 'integer',
+				'minimum' => 1,
+			),
 			'since'         => array(
 				'type'        => 'string',
 				'description' => 'Inclusive message timestamp (GMT, Y-m-d H:i:s).',
@@ -1044,6 +1103,11 @@ function agents_conversation_sessions_search_output_schema(): array {
 		'description' => 'One-based message sequence. Subtract one to read starting at this message.',
 	);
 	$properties['score']    = array( 'type' => 'number' );
+	$required               = array_keys( $properties );
+	$properties['channel']  = array(
+		'type'        => 'object',
+		'description' => 'Channel display information in the ListTasks metadata.channel shape. Omitted for non-channel sessions.',
+	);
 	return array(
 		'type'       => 'object',
 		'required'   => array( 'hits' ),
@@ -1052,7 +1116,7 @@ function agents_conversation_sessions_search_output_schema(): array {
 				'type'  => 'array',
 				'items' => array(
 					'type'       => 'object',
-					'required'   => array_keys( $properties ),
+					'required'   => $required,
 					'properties' => $properties,
 				),
 			),

@@ -102,6 +102,7 @@ class WP_CLI {
 }
 
 // The real backend selection: the CLI migrates only into the active store.
+require_once __DIR__ . '/../src/Connectors/functions-agents-a2a-tasks.php';
 require_once __DIR__ . '/../src/Transcripts/register-default-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/register-agents-conversation-session-abilities.php';
 
