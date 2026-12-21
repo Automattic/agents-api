@@ -80,8 +80,9 @@ final class WP_Agent_Conversation_Member_Store {
 	 * Null deletes only the explicit row at this scope.
 	 *
 	 * @param array<mixed>|null $policy Sparse response policy to validate, or null to remove.
+	 * @param bool $preserve_existing Leave an existing row unchanged when automatically joining.
 	 */
-	public function update( string $type, string $id, string $member, ?array $policy ): bool {
+	public function update( string $type, string $id, string $member, ?array $policy, bool $preserve_existing = false ): bool {
 		if ( ! self::valid_scope( $type, $id ) || ! WP_Agent_Response_Policy::is_member( $member ) ) {
 			return false;
 		}
@@ -98,7 +99,9 @@ final class WP_Agent_Conversation_Member_Store {
 			return false;
 		}
 		$query = $this->db->prepare(
-			'INSERT INTO %i (scope_type, scope_id, member, policy) VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE policy = VALUES(policy)',
+			$preserve_existing
+				? 'INSERT INTO %i (scope_type, scope_id, member, policy) VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE policy = policy'
+				: 'INSERT INTO %i (scope_type, scope_id, member, policy) VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE policy = VALUES(policy)',
 			$this->table_name(),
 			$type,
 			$id,
@@ -107,6 +110,27 @@ final class WP_Agent_Conversation_Member_Store {
 		);
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
 		return null !== $query && false !== $this->db->query( $query );
+	}
+
+	/**
+	 * Resolve scope precedence for membership reads, routing, and access checks.
+	 *
+	 * @param array{type:string,key:string} $owner Canonical conversation owner.
+	 * @param string                      $session_id Session identifier, if applicable.
+	 * @return list<array{type:string,id:string}>
+	 */
+	public static function scopes( array $owner, string $session_id = '' ): array {
+		$scopes = '' === $session_id ? array() : array( array( 'type' => 'session', 'id' => $session_id ) );
+		if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ) {
+			$id       = $owner['key'];
+			$scopes[] = array( 'type' => 'channel', 'id' => $id );
+			$channel  = WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $id );
+			$parent   = agents_conversation_sessions_int_value( $channel['parent_id'] ?? 0 );
+			if ( $parent > 0 && (string) $parent !== $id ) {
+				$scopes[] = array( 'type' => 'channel', 'id' => (string) $parent );
+			}
+		}
+		return $scopes;
 	}
 
 	/** @return array<string,array<string,mixed>>|null Ordered policies keyed by member, or null on read failure. */
@@ -135,9 +159,10 @@ final class WP_Agent_Conversation_Member_Store {
 	 *
 	 * @param list<array{type:string,id:string}> $scopes Most specific first (session, thread, channel as applicable).
 	 * @param string                             $solo_agent Starting agent for a 1:1 session with no configured roster.
+	 * @param array{type:string,id:string}|null $roster_scope Receives the scope of the effective explicit roster.
 	 * @return list<array{member:string,policy?:array<string,mixed>}>|null Null on read failure.
 	 */
-	public function resolve( array $scopes, string $solo_agent = '' ): ?array {
+	public function resolve( array $scopes, string $solo_agent = '', ?array &$roster_scope = null ): ?array {
 		$roster = array();
 		$layers = array();
 		foreach ( $scopes as $scope ) {
@@ -146,7 +171,10 @@ final class WP_Agent_Conversation_Member_Store {
 				return null;
 			}
 			if ( array() !== $local ) {
-				$roster   = array() === $roster ? array_keys( $local ) : $roster;
+				if ( array() === $roster ) {
+					$roster       = array_keys( $local );
+					$roster_scope = $scope;
+				}
 				$layers[] = $local;
 			}
 		}

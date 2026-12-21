@@ -314,15 +314,107 @@ $solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['sess
 $solo_scope = $member_scope( 'session', $solo['session_id'] );
 $assert( 'always', $run( 'list-members', $solo_scope )['members'][0]['policy']['respond'], 'empty 1:1 session defaults to always' );
 $assert( array( 'success' => true ), $run( 'update-member', $solo_scope + $set_a + array( 'policy' => array( 'respond' => 'never' ) ) ), 'non-admin session owner can set policy' );
+$solo_id = array( 'session_id' => $solo['session_id'] );
+$post = $solo_id + array( 'messages' => array( array( 'role' => 'user', 'content' => 'Hello from user 3' ) ) );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( 'agents_conversation_session_forbidden', $run( 'get-conversation-session', $solo_id ), 'private transcript is denied before joining' );
+$assert( 'agents_conversation_session_forbidden', $run( 'append-conversation-session', $post ), 'posting is denied before joining' );
+$GLOBALS['channel_smoke_user'] = 2;
 $run( 'update-member', $solo_scope + array( 'operation' => 'set', 'member' => 'user:3' ) );
 $run( 'update-member', $solo_scope + $set_a + array( 'policy' => array( 'respond' => 'mention' ) ) );
 $solo_members = $run( 'list-members', $solo_scope )['members'];
 $assert( array( 'agent:bot-a', 'user:3' ), array_column( $solo_members, 'member' ), 'updating policy preserves member insertion order' );
 $assert( 'mention', $solo_members[0]['policy']['respond'], 'set replaces the stored policy' );
 $GLOBALS['channel_smoke_user'] = 3;
-$assert( 'permission_denied', $run( 'list-members', $solo_scope ), 'user membership does not grant private transcript access in slice one' );
+$assert( $solo_members, $run( 'list-members', $solo_scope )['members'], 'user membership grants private member-list access' );
+$assert( $solo['session_id'], $run( 'append-conversation-session', $post )['session']['session_id'], 'user membership grants posting access' );
+$assert( 'Hello from user 3', $run( 'get-conversation-session', $solo_id )['session']['messages'][0]['content'], 'user membership grants transcript access' );
 $GLOBALS['channel_smoke_user'] = 2;
 $assert( array( 'success' => true ), $run( 'update-member', $solo_scope + array( 'operation' => 'remove', 'member' => 'user:3' ) ), 'owner can remove a user member' );
 $assert( array( 'agent:bot-a' ), array_column( $run( 'list-members', $solo_scope )['members'], 'member' ), 'removed user no longer listed' );
+
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( 'agents_conversation_session_forbidden', $run( 'get-conversation-session', $solo_id ), 'removing membership revokes transcript access' );
+$assert( 'agents_conversation_session_forbidden', $run( 'append-conversation-session', $post ), 'removing membership revokes posting access' );
+
+// Drive the routed chat through the registered ability with a reply-only runtime.
+$GLOBALS['channel_smoke_user'] = 1;
+$routed = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
+$routed_scope = $member_scope( 'session', $routed['session_id'] );
+foreach ( array( 'bot-a' => 'always', 'bot-b' => 'mention' ) as $slug => $mode ) {
+	$run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:' . $slug, 'policy' => array( 'respond' => $mode ) ) );
+}
+$called = array();
+$seen = array();
+$queue = false;
+$claim = null;
+$reply_mentions = array();
+AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) use ( &$called, &$seen, &$queue, &$claim, &$reply_mentions ): array {
+	$called[] = $input['agent'];
+	$seen[] = WP_Agent_Conversation_Sessions::get_store()->get_session( $input['session_id'] )['messages'];
+	if ( $input['judge'] ) {
+		return array( 'session_id' => $input['session_id'], 'reply' => '', 'declined' => true );
+	}
+	if ( $queue && 'bot-a' === $input['agent'] ) {
+		$claim = $input;
+		return array( 'session_id' => $input['session_id'], 'reply' => '', 'status' => 'queued' );
+	}
+	return array( 'session_id' => $input['session_id'], 'reply' => 'Reply from ' . $input['agent'], 'mentions' => $reply_mentions[ $input['agent'] ] ?? array() );
+} );
+$chat = array( 'session_id' => $routed['session_id'], 'agent' => 'bot-a' );
+$mention = static fn ( string $agent ): array => array( 'type' => 'agent', 'id' => $agent );
+foreach ( array(
+	'plain, no reply mentions' => array( array(), array( 'bot-a' ) ),
+	'directed to B' => array( array( 'bot-b' ), array( 'bot-b' ) ),
+	'member-order fan-out' => array( array( 'bot-b', 'bot-a' ), array( 'bot-a', 'bot-b' ) ),
+	'mention joins C' => array( array( 'bot-c' ), array( 'bot-c' ) ),
+	'no responders' => array( array( 'bot-missing' ), array() ),
+) as $label => [ $targets, $expected ] ) {
+	$called = array();
+	$seen = array();
+	$result = $run( 'chat', $chat + array( 'message' => $label, 'mentions' => array_map( $mention, $targets ) ) );
+	$assert( $expected, is_array( $result ) ? array_column( $result['responders'], 'agent_slug' ) : $result, $label . ': response' );
+	$assert( $expected, $called, $label . ': runtime calls' );
+	if ( count( $expected ) === 2 && isset( $seen[1] ) ) {
+		$previous = end( $seen[1] );
+		$assert( 'Reply from bot-a', $previous['content'], 'B sees the earlier reply' );
+		$assert( 'bot-a', $previous['metadata']['agent_slug'], 'B sees A’s attribution' );
+	}
+}
+$assert( array( 'agent:bot-a', 'agent:bot-b', 'agent:bot-c' ), array_column( $run( 'list-members', $routed_scope )['members'], 'member' ), 'mention persists registered C only' );
+$stored = WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'];
+$assert( 'no responders', end( $stored )['content'], 'a message with no responders remains in context' );
+
+$reply_mentions = array( 'bot-a' => array( $mention( 'bot-b' ) ), 'bot-b' => array( $mention( 'bot-a' ) ) );
+$called = array();
+$run( 'chat', $chat + array( 'message' => 'bounded chain' ) );
+$assert( array( 'bot-a', 'bot-b', 'bot-a', 'bot-b' ), $called, 'structured reply mentions route up to three hops' );
+
+$reply_mentions = array();
+$called = array();
+$seen = array();
+$queue = true;
+$result = $run( 'chat', $chat + array( 'message' => 'async fan-out', 'mentions' => array_map( $mention, array( 'bot-a', 'bot-b' ) ) ) );
+$assert( array( 'bot-a' ), $called, 'B waits while A is queued' );
+$assert( array( 'queued', 'queued' ), is_array( $result ) ? array_column( $result['responders'], 'status' ) : $result, 'reports both queued responders' );
+$assert( 'agents_chat_run_session_busy', $run( 'chat', $chat + array( 'message' => 'still busy' ) ), 'a queued run keeps the session reserved' );
+if ( null !== $claim ) {
+	$runtime = AgentsAPI\AI\WP_Agent_Chat_Run_Control::class;
+	$runtime::append_run_messages( $claim['run_id'], $claim['_agents_run_claim_token'], array( array( 'role' => 'assistant', 'content' => 'Async A' ) ) );
+	$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
+	$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
+	$assert( array( 'bot-a', 'bot-b' ), $called, 'terminal transition starts B exactly once' );
+	$assert( 'Async A', isset( $seen[1] ) ? end( $seen[1] )['content'] : null, 'B sees A’s async reply' );
+}
+
+$queue = false;
+$run( 'update-member', $routed_scope + $set_a + array( 'policy' => array( 'respond' => 'always', 'continue' => 'judge' ) ) );
+$run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'user:2' ) );
+add_filter( 'agents_chat_permission', static fn ( $allowed ) => $allowed || 2 === get_current_user_id() );
+$GLOBALS['channel_smoke_user'] = 2;
+$result = $run( 'chat', $chat + array( 'message' => 'Side conversation' ) );
+$stored = WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'];
+$assert( true, is_array( $result ) ? ( $result['responders'][0]['declined'] ?? false ) : $result, 'judge flag allows a runtime to decline' );
+$assert( 'Side conversation', end( $stored )['content'], 'declining adds no reply to the transcript' );
 
 exit( array() === $failures ? 0 : 1 );

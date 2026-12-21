@@ -76,9 +76,10 @@ class WP_Agent_Chat_Run_Control {
 	 * Resolve canonical workspace, principal, and conversation store context.
 	 *
 	 * @param array<mixed> $input Ability input.
+	 * @param bool $allow_member_append Resolve shared session ownership for dispatch only.
 	 * @return array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store}|\WP_Error
 	 */
-	public static function context_from_input( array $input ) {
+	public static function context_from_input( array $input, bool $allow_member_append = false ) {
 		$workspace = null;
 		if ( array_key_exists( 'workspace', $input ) ) {
 			if ( ! is_array( $input['workspace'] ) ) {
@@ -116,6 +117,12 @@ class WP_Agent_Chat_Run_Control {
 		}
 
 		$owner         = $principal instanceof WP_Agent_Execution_Principal ? $principal->conversation_owner() : null;
+		$store         = WP_Agent_Conversation_Sessions::get_store( WP_Agent_Run_Control::string_keyed_array( $input ) );
+		$session_id    = self::string_value( $input['session_id'] ?? '' );
+		if ( $allow_member_append && '' !== $session_id && null !== $store && $principal instanceof WP_Agent_Execution_Principal ) {
+			$site_scope = $workspace ?? WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' );
+			$owner      = WP_Agent_Conversation_Sessions::member_session_owner( $store, $session_id, $site_scope, $principal ) ?? $owner;
+		}
 		$claimed_owner = is_array( $input['session_owner'] ?? null ) ? WP_Agent_Run_Control::string_keyed_array( $input['session_owner'] ) : null;
 		if ( is_array( $claimed_owner ) ) {
 			$claimed_owner = array(
@@ -142,7 +149,7 @@ class WP_Agent_Chat_Run_Control {
 			'workspace'          => $workspace,
 			'owner'              => $owner,
 			'principal'          => $principal,
-			'conversation_store' => WP_Agent_Conversation_Sessions::get_store( WP_Agent_Run_Control::string_keyed_array( $input ) ),
+			'conversation_store' => $store,
 		);
 	}
 
@@ -177,6 +184,17 @@ class WP_Agent_Chat_Run_Control {
 
 	public static function activate_run_claim( string $run_id, string $claim_token ): void {
 		self::$active_claim_tokens[ $run_id ] = $claim_token;
+	}
+
+	/** Check that a runtime input belongs to the in-process claimed turn. */
+	public static function is_active_run_claim( mixed $run_id, mixed $claim_token ): bool {
+		return is_string( $run_id ) && is_string( $claim_token ) && isset( self::$active_claim_tokens[ $run_id ] ) && hash_equals( self::$active_claim_tokens[ $run_id ], $claim_token );
+	}
+
+	/** @param array<string,mixed> $run Stored run. */
+	private static function tracks_reply( array $run ): bool {
+		$metadata = $run['metadata'] ?? null;
+		return is_array( $metadata ) && ( ! empty( $metadata['a2a_turn'] ) || ! empty( $metadata['routed_turn'] ) );
 	}
 
 	public static function deactivate_run_claim( string $run_id, string $claim_token ): void {
@@ -452,10 +470,7 @@ class WP_Agent_Chat_Run_Control {
 				$run                      = self::normalize_cancellation_state( $run );
 				$state['runs'][ $run_id ] = $run;
 				$state                    = self::record_event( $state, $run_id, 'run_finished', array( 'status' => $run['status'] ) );
-				return array(
-					'state'  => $state,
-					'result' => self::normalize_run( $run ),
-				);
+				return self::transition_result( $state, $run );
 			},
 				$workspace,
 				$allow_legacy
@@ -463,7 +478,78 @@ class WP_Agent_Chat_Run_Control {
 		} catch ( \RuntimeException $error ) {
 			return self::atomic_unavailable( $error );
 		}
-		return is_array( $result ) ? self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) ) : null;
+		return is_array( $result ) ? self::publish_transition( $result, $workspace ) : null;
+	}
+
+	/**
+	 * Register a private continuation, including when completion raced registration.
+	 *
+	 * @param array<string,mixed> $continuation Server-generated continuation data.
+	 * @return true|\WP_Error
+	 */
+	public static function continue_after_run( string $run_id, ?WP_Agent_Workspace_Scope $workspace, array $continuation ) {
+		try {
+			$result = self::mutate_state(
+				static function ( array $state ) use ( $run_id, $continuation ): array {
+					$run = $state['runs'][ $run_id ] ?? null;
+					if ( ! is_array( $run ) || isset( $run['_continuation'] ) ) {
+						return array( 'state' => $state, 'result' => null );
+					}
+					$run['_continuation'] = $continuation;
+					if ( self::is_terminal_status( $run['status'] ?? null ) ) {
+						$ready = self::transition_result( $state, $run );
+						unset( $ready['result']['_terminal_transition'] );
+						return $ready;
+					}
+					$state['runs'][ $run_id ] = $run;
+					return array( 'state' => $state, 'result' => true );
+				},
+				$workspace,
+				null === $workspace && ( ! class_exists( '\wpdb' ) || self::run_is_unowned( $run_id, $workspace ) )
+			);
+		} catch ( \RuntimeException $error ) {
+			return self::atomic_unavailable( $error );
+		}
+		if ( is_array( $result ) ) {
+			self::publish_transition( $result, $workspace );
+		}
+		return null !== $result ? true : new \WP_Error( 'agents_chat_continuation_unavailable', 'The chat run could not accept a continuation.' );
+	}
+
+	/**
+	 * Take continuation data in the same mutation that releases the run claim.
+	 *
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array<string,mixed> $run Stored run.
+	 * @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:array<string,mixed>}
+	 */
+	private static function transition_result( array $state, array $run, bool $claimed = false ): array {
+		$view = $claimed ? self::claimed_run_view( $run ) : self::normalize_run( $run );
+		if ( self::is_terminal_status( $run['status'] ?? null ) ) {
+			$view['_terminal_transition'] = true;
+			$view['_continuation']        = $run['_continuation'] ?? null;
+			unset( $state['runs'][ self::string_value( $view['run_id'] ) ]['_continuation'] );
+		}
+		return array( 'state' => $state, 'result' => $view );
+	}
+
+	/**
+	 * Notify listeners outside the run-state transaction.
+	 *
+	 * @param array<mixed> $result Transition result.
+	 * @return array<string,mixed>
+	 */
+	private static function publish_transition( array $result, ?WP_Agent_Workspace_Scope $workspace ): array {
+		$terminal     = $result['_terminal_transition'] ?? false;
+		$continuation = $result['_continuation'] ?? null;
+		unset( $result['_terminal_transition'], $result['_continuation'] );
+		if ( $terminal && function_exists( 'do_action' ) ) {
+			do_action( 'agents_chat_run_terminal', $result, $workspace );
+		}
+		if ( is_array( $continuation ) ) {
+			do_action( 'agents_chat_run_continue', $result, $workspace, $continuation );
+		}
+		return WP_Agent_Run_Control::string_keyed_array( $result );
 	}
 
 	/**
@@ -760,7 +846,7 @@ class WP_Agent_Chat_Run_Control {
 			return $appended;
 		}
 
-		if ( is_array( $target['run']['metadata'] ?? null ) && ! empty( $target['run']['metadata']['a2a_turn'] ) ) {
+		if ( self::tracks_reply( $target['run'] ) ) {
 			foreach ( $appended as &$message ) {
 				$message['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array() );
 			}
@@ -813,7 +899,7 @@ class WP_Agent_Chat_Run_Control {
 				continue;
 			}
 
-			if ( is_array( $target['run']['metadata'] ?? null ) && ! empty( $target['run']['metadata']['a2a_turn'] ) ) {
+			if ( self::tracks_reply( $target['run'] ) ) {
 				if ( ! is_array( $stored['metadata'] ?? null ) || ( $stored['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id ) {
 					break;
 				}
@@ -983,10 +1069,7 @@ class WP_Agent_Chat_Run_Control {
 					$run                      = self::normalize_cancellation_state( $run );
 					$state['runs'][ $run_id ] = $run;
 					$state                    = self::record_event( $state, $run_id, self::is_terminal_status( $next ) ? 'run_finished' : 'run_updated', array( 'status' => $next ) );
-					return array(
-						'state'  => $state,
-						'result' => self::claimed_run_view( $run ),
-					);
+					return self::transition_result( $state, $run, true );
 				},
 				$workspace,
 				$allow_legacy
@@ -998,7 +1081,7 @@ class WP_Agent_Chat_Run_Control {
 		if ( $result instanceof \WP_Error ) {
 			return $result;
 		}
-		return is_array( $result ) ? WP_Agent_Run_Control::string_keyed_array( $result ) : new \WP_Error( 'agents_chat_run_atomic_unavailable', 'Atomic chat status transition returned an invalid result.' );
+		return is_array( $result ) ? self::publish_transition( $result, $workspace ) : new \WP_Error( 'agents_chat_run_atomic_unavailable', 'Atomic chat status transition returned an invalid result.' );
 	}
 
 	/**
@@ -1209,8 +1292,11 @@ class WP_Agent_Chat_Run_Control {
 	/** @param array<string,array<string,mixed>> $runs Workspace runs. */
 	private static function has_active_session_claim( array $runs, string $session_id, string $run_id ): bool {
 		foreach ( $runs as $id => $run ) {
-			if ( $id !== $run_id && ( $run['session_id'] ?? null ) === $session_id && ! empty( $run['_claim_token'] )
-				&& in_array( $run['status'] ?? null, array( self::STATUS_RUNNING, self::STATUS_CANCELLING ), true ) ) {
+			$status   = $run['status'] ?? null;
+			$metadata = $run['metadata'] ?? null;
+			$active   = in_array( $status, array( self::STATUS_RUNNING, self::STATUS_CANCELLING ), true )
+				|| ( is_array( $metadata ) && ! empty( $metadata['routed_turn'] ) && ! self::is_terminal_status( $status ) );
+			if ( $active && $id !== $run_id && ( $run['session_id'] ?? null ) === $session_id && ! empty( $run['_claim_token'] ) ) {
 				return true;
 			}
 		}
@@ -1363,7 +1449,7 @@ class WP_Agent_Chat_Run_Control {
 		return new \WP_Error( 'agents_chat_run_atomic_unavailable', $error->getMessage() );
 	}
 
-	private static function is_terminal_status( mixed $status ): bool {
+	public static function is_terminal_status( mixed $status ): bool {
 		return in_array(
 			self::normalize_status( $status ),
 			array(

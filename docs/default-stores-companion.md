@@ -112,8 +112,10 @@ Conversation owners and site managers (`manage_options`) can call
 `agents/update-member` with the same scope, a `member` (`agent:<slug>` or
 `user:<id>`) and an `operation`. `set` adds the member or replaces its local
 policy overrides without changing its position; omit `policy` to inherit every
-field. `remove` deletes the local row. User entries have no response policy and
-do not change transcript access in this slice.
+field. `remove` deletes the local row. User entries have no response policy;
+`user:<id>` entries on the effective roster grant read and append access, not
+management access. Removing the entry revokes that grant. Owners and observed
+channel participants keep their existing access.
 
 The closest non-empty roster wins. For each agent on that roster, the flat
 policy fields (`respond`, `who`, `start`, `continue`, `join`, `other`) inherit
@@ -123,10 +125,23 @@ local entry restores inheritance. Set site defaults in the
 to `respond: mention`; an otherwise unconfigured 1:1 session lists its starting
 agent as `respond: always`.
 
-`WP_Agent_Response_Router::decide()` uses trusted author and mention information
-and prior transcript authors to return per-agent outcomes, ordered responder
-slugs, proposed member additions, and optional judge flags. It does not persist
-additions, invoke a model, or change `agents/chat` execution.
+On an explicit roster, `agents/chat` uses the message author, prior transcript
+authors, and structured `mentions: [{type, id}]` to choose responders. The A2A
+send path takes mentions from `message.metadata.mentions`. Without an explicit
+roster, the required `agent` still handles the turn as before.
+
+Routed chat appends the incoming message once and returns ordered `responders`
+with `agent_slug`, `run_id`, and the reply or queued status. An empty list with
+`message_appended: true` means the message was kept as context without an answer.
+Runtimes receive `_agents_routed_turn: true`: use the stored transcript rather
+than appending the inbound message again. Return a `reply` (optionally with
+structured `mentions`), or append replies through the claim-bound transcript
+write ability with `metadata.mentions`. For a turn marked `judge: true`, a
+runtime can return `declined: true` without writing a reply.
+
+Queued runs must reach a terminal status before the next responder starts. Only
+structured reply mentions can trigger more agents; the
+`agents_chat_mention_depth_limit` filter controls the default three-hop limit.
 
 ### Superseded direction
 

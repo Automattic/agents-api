@@ -35,13 +35,13 @@ defined( 'ABSPATH' ) || exit;
  * @param array<string,mixed> $input Canonical input.
  * @return array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?\AgentsAPI\AI\WP_Agent_Execution_Principal,conversation_store:?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store}|\WP_Error
  */
-function agents_a2a_run_context( array $input ) {
+function agents_a2a_run_context( array $input, bool $allow_member_append = false ) {
 	$principal = agents_chat_principal_from_input( $input );
 	if ( is_wp_error( $principal ) ) {
 		return $principal;
 	}
 	$input['principal'] = $principal;
-	return WP_Agent_Chat_Run_Control::context_from_input( $input );
+	return WP_Agent_Chat_Run_Control::context_from_input( $input, $allow_member_append );
 }
 
 /**
@@ -51,7 +51,7 @@ function agents_a2a_run_context( array $input ) {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_a2a_prepare_turn( array $input ) {
-	$context = agents_a2a_run_context( $input );
+	$context = agents_a2a_run_context( $input, true );
 	if ( is_wp_error( $context ) ) {
 		return $context;
 	}
@@ -105,7 +105,7 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	}
 	$run      = WP_Agent_Chat_Run_Control::get_run( $run_id, $context['workspace'], $context['owner'] );
 	$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
-	if ( null === $run || ( $metadata['agent'] ?? null ) !== ( $input['agent'] ?? null ) ) {
+	if ( null === $run || ( $metadata['a2a_addressee'] ?? $metadata['agent'] ?? null ) !== ( $input['agent'] ?? null ) ) {
 		return null;
 	}
 	$store      = $context['conversation_store'];
