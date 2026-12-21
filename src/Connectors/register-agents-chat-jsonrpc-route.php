@@ -1,6 +1,11 @@
 <?php
 /**
- * A2A 0.3 JSON-RPC chat transport.
+ * A2A JSON-RPC chat transport.
+ *
+ * Serves the A2A 1.0 JSON-RPC binding (spec v1.0.1 §9) to requests that send
+ * `A2A-Version: 1.0`. Requests without the header keep the A2A 0.3 methods and
+ * shapes for released WordPress Studio builds; that legacy path is marked
+ * "Legacy A2A 0.3" and is removed once those builds send `A2A-Version: 1.0`.
  *
  * @package AgentsAPI
  */
@@ -11,13 +16,27 @@ use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 
 defined( 'ABSPATH' ) || exit;
 
-const AGENTS_CHAT_JSONRPC_NAMESPACE                   = 'agents-api/v1';
-const AGENTS_CHAT_JSONRPC_ROUTE                       = '/agent/(?P<agent_id>[A-Za-z0-9._-]+)';
-const AGENTS_CHAT_JSONRPC_VERSION                     = '2.0';
-const AGENTS_CHAT_JSONRPC_METHOD_SEND                 = 'message/send';
-const AGENTS_CHAT_JSONRPC_METHOD_STREAM               = 'message/stream';
-const AGENTS_CHAT_JSONRPC_METHOD_TASKS_SEND           = 'tasks/send';
-const AGENTS_CHAT_JSONRPC_METHOD_TASKS_SEND_SUBSCRIBE = 'tasks/sendSubscribe';
+const AGENTS_CHAT_JSONRPC_NAMESPACE = 'agents-api/v1';
+const AGENTS_CHAT_JSONRPC_ROUTE     = '/agent/(?P<agent_id>[A-Za-z0-9._-]+)';
+const AGENTS_CHAT_JSONRPC_VERSION   = '2.0';
+
+// A2A protocol versions (`Major.Minor`, spec §3.6).
+const AGENTS_A2A_PROTOCOL_VERSION = '1.0';
+// Legacy A2A 0.3: served only for requests without an A2A-Version header. Remove with the 0.3 path.
+const AGENTS_A2A_LEGACY_PROTOCOL_VERSION = '0.3';
+
+// A2A 1.0 JSON-RPC methods (spec §5.3).
+const AGENTS_CHAT_JSONRPC_METHOD_SEND_MESSAGE           = 'SendMessage';
+const AGENTS_CHAT_JSONRPC_METHOD_SEND_STREAMING_MESSAGE = 'SendStreamingMessage';
+const AGENTS_CHAT_JSONRPC_METHOD_GET_TASK               = 'GetTask';
+const AGENTS_CHAT_JSONRPC_METHOD_LIST_TASKS             = 'ListTasks';
+const AGENTS_CHAT_JSONRPC_METHOD_CANCEL_TASK            = 'CancelTask';
+const AGENTS_CHAT_JSONRPC_METHOD_SUBSCRIBE_TO_TASK      = 'SubscribeToTask';
+
+// Legacy A2A 0.3 methods for header-less requests. Remove with the 0.3 path.
+const AGENTS_CHAT_JSONRPC_METHOD_SEND      = 'message/send';
+const AGENTS_CHAT_JSONRPC_METHOD_STREAM    = 'message/stream';
+const AGENTS_CHAT_JSONRPC_METHOD_TASKS_GET = 'tasks/get';
 
 // JSON-RPC 2.0 reserved error codes (see the spec + agenttic-client ErrorCodes).
 const AGENTS_CHAT_JSONRPC_ERR_PARSE            = -32700;
@@ -25,6 +44,12 @@ const AGENTS_CHAT_JSONRPC_ERR_INVALID_REQUEST  = -32600;
 const AGENTS_CHAT_JSONRPC_ERR_METHOD_NOT_FOUND = -32601;
 const AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS   = -32602;
 const AGENTS_CHAT_JSONRPC_ERR_INTERNAL         = -32603;
+
+// A2A-specific error codes (spec §5.4).
+const AGENTS_CHAT_JSONRPC_ERR_TASK_NOT_FOUND        = -32001;
+const AGENTS_CHAT_JSONRPC_ERR_TASK_NOT_CANCELABLE   = -32002;
+const AGENTS_CHAT_JSONRPC_ERR_UNSUPPORTED_OPERATION = -32004;
+const AGENTS_CHAT_JSONRPC_ERR_VERSION_NOT_SUPPORTED = -32009;
 
 add_action(
 	'rest_api_init',
@@ -98,8 +123,11 @@ function agents_chat_jsonrpc_permission( \WP_REST_Request $request ): bool|\WP_E
 		);
 	}
 
-	$body  = (array) $request->get_json_params();
-	$input = in_array( $body['method'] ?? null, array( 'tasks/get', 'ListTasks' ), true ) ? $scope : agents_chat_jsonrpc_request_input( $request );
+	$body      = (array) $request->get_json_params();
+	$version   = agents_chat_jsonrpc_protocol_version( $request );
+	$method    = is_string( $body['method'] ?? null ) ? $body['method'] : '';
+	$operation = null === $version ? null : agents_chat_jsonrpc_operation( $method, $version );
+	$input     = in_array( $operation, array( 'send', 'stream' ), true ) ? agents_chat_jsonrpc_request_input( $request ) : $scope;
 	if ( is_wp_error( $input ) ) {
 		$input = $scope;
 	}
@@ -126,13 +154,86 @@ function agents_chat_jsonrpc_permission( \WP_REST_Request $request ): bool|\WP_E
 }
 
 /**
- * Dispatch a JSON-RPC chat request. Branches on the JSON-RPC method:
- * `message/send` returns a JSON Task response; `message/stream` streams SSE.
+ * Resolve the A2A protocol version requested by the `A2A-Version` header (spec §3.6).
+ *
+ * `1.0` (patch versions are ignored) selects the A2A 1.0 binding. An empty
+ * header selects legacy A2A 0.3, which the spec assumes for header-less
+ * clients. Any other value is unsupported.
+ *
+ * @param \WP_REST_Request $request REST request.
+ * @return string|null Supported `Major.Minor` version, or null when unsupported.
+ */
+function agents_chat_jsonrpc_protocol_version( \WP_REST_Request $request ): ?string {
+	$requested = agents_chat_jsonrpc_requested_version( $request );
+	if ( '' === $requested ) {
+		// Legacy A2A 0.3 for released Studio builds. Remove with the 0.3 path.
+		return AGENTS_A2A_LEGACY_PROTOCOL_VERSION;
+	}
+
+	return 1 === preg_match( '/^1\.0(?:\.\d+)?$/D', $requested ) ? AGENTS_A2A_PROTOCOL_VERSION : null;
+}
+
+/**
+ * Read the raw `A2A-Version` header value.
+ *
+ * @param \WP_REST_Request $request REST request.
+ */
+function agents_chat_jsonrpc_requested_version( \WP_REST_Request $request ): string {
+	$header = $request->get_header( 'A2A-Version' );
+	return is_string( $header ) ? trim( $header ) : '';
+}
+
+/**
+ * Map a JSON-RPC method to an operation for the negotiated protocol version.
+ *
+ * @param string $method  JSON-RPC method.
+ * @param string $version Negotiated A2A version.
+ * @return string|null One of send, stream, get, list, cancel, subscribe; null when unknown.
+ */
+function agents_chat_jsonrpc_operation( string $method, string $version ): ?string {
+	$methods = AGENTS_A2A_PROTOCOL_VERSION === $version
+		? array(
+			'send'      => AGENTS_CHAT_JSONRPC_METHOD_SEND_MESSAGE,
+			'stream'    => AGENTS_CHAT_JSONRPC_METHOD_SEND_STREAMING_MESSAGE,
+			'get'       => AGENTS_CHAT_JSONRPC_METHOD_GET_TASK,
+			'list'      => AGENTS_CHAT_JSONRPC_METHOD_LIST_TASKS,
+			'cancel'    => AGENTS_CHAT_JSONRPC_METHOD_CANCEL_TASK,
+			'subscribe' => AGENTS_CHAT_JSONRPC_METHOD_SUBSCRIBE_TO_TASK,
+		)
+		// Legacy A2A 0.3 methods. Remove with the 0.3 path.
+		: array(
+			'send'   => AGENTS_CHAT_JSONRPC_METHOD_SEND,
+			'stream' => AGENTS_CHAT_JSONRPC_METHOD_STREAM,
+			'get'    => AGENTS_CHAT_JSONRPC_METHOD_TASKS_GET,
+			'list'   => AGENTS_CHAT_JSONRPC_METHOD_LIST_TASKS,
+		);
+
+	$operation = array_search( $method, $methods, true );
+	return is_string( $operation ) ? $operation : null;
+}
+
+/**
+ * REST callback. Streaming operations write SSE directly and end the request.
  *
  * @param \WP_REST_Request $request REST request.
  * @return \WP_REST_Response
  */
 function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Response {
+	$response = agents_chat_jsonrpc_handle( $request );
+	if ( null === $response ) {
+		exit;
+	}
+	return $response;
+}
+
+/**
+ * Handle one JSON-RPC request.
+ *
+ * @param \WP_REST_Request                        $request REST request.
+ * @param (callable(array<string,mixed>):void)|null $write   Stream frame writer; null opens an SSE response.
+ * @return \WP_REST_Response|null Null when the response was streamed.
+ */
+function agents_chat_jsonrpc_handle( \WP_REST_Request $request, ?callable $write = null ): ?\WP_REST_Response {
 	$body   = (array) $request->get_json_params();
 	$rpc_id = agents_chat_jsonrpc_request_id( $body );
 	$method = isset( $body['method'] ) && is_string( $body['method'] ) ? $body['method'] : '';
@@ -144,43 +245,101 @@ function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Res
 		);
 	}
 
-	if ( 'ListTasks' === $method ) {
-		return rest_ensure_response( agents_chat_jsonrpc_list_tasks( $rpc_id, array_key_exists( 'params', $body ) ? $body['params'] : array(), agents_chat_jsonrpc_request_scope( $request ) ) );
+	$version = agents_chat_jsonrpc_protocol_version( $request );
+	if ( null === $version ) {
+		$requested = agents_chat_jsonrpc_requested_version( $request );
+		return rest_ensure_response(
+			agents_chat_jsonrpc_error_frame(
+				$rpc_id,
+				AGENTS_CHAT_JSONRPC_ERR_VERSION_NOT_SUPPORTED,
+				sprintf( 'A2A protocol version "%s" is not supported. Send A2A-Version: %s.', $requested, AGENTS_A2A_PROTOCOL_VERSION ),
+				array(
+					array(
+						'@type'    => 'type.googleapis.com/google.rpc.ErrorInfo',
+						'reason'   => 'VERSION_NOT_SUPPORTED',
+						'domain'   => 'a2a-protocol.org',
+						'metadata' => array(
+							'requestedVersion'  => $requested,
+							'supportedVersions' => AGENTS_A2A_PROTOCOL_VERSION,
+						),
+					),
+				)
+			)
+		);
 	}
 
-	if ( 'tasks/get' === $method ) {
+	$v1        = AGENTS_A2A_PROTOCOL_VERSION === $version;
+	$scope     = agents_chat_jsonrpc_request_scope( $request );
+	$operation = agents_chat_jsonrpc_operation( $method, $version );
+
+	if ( 'list' === $operation ) {
+		return rest_ensure_response( agents_chat_jsonrpc_list_tasks( $rpc_id, array_key_exists( 'params', $body ) ? $body['params'] : array(), $scope, $version ) );
+	}
+
+	if ( in_array( $operation, array( 'get', 'cancel', 'subscribe' ), true ) ) {
 		$task_id = $params['id'] ?? null;
 		if ( ! is_string( $task_id ) || ! WP_Agent_Chat_Run_Control::is_valid_run_id( $task_id ) ) {
 			return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, 'params.id must be a valid task id.' ) );
+		}
+		if ( 'cancel' === $operation ) {
+			$task = agents_a2a_cancel_task( $task_id, $scope );
+			if ( is_wp_error( $task ) ) {
+				return rest_ensure_response( agents_chat_jsonrpc_wp_error_frame( $rpc_id, $task ) );
+			}
+			return rest_ensure_response( agents_chat_jsonrpc_success_frame( $rpc_id, agents_a2a_v1_task( $task ) ) );
+		}
+		$task = agents_a2a_get_task( $task_id, $scope );
+		if ( null === $task ) {
+			return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_TASK_NOT_FOUND, 'Task not found.' ) );
+		}
+		if ( 'subscribe' === $operation ) {
+			if ( agents_a2a_is_terminal_state( $task['status']['state'] ) ) {
+				return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_UNSUPPORTED_OPERATION, 'The task is in a terminal state; use GetTask.' ) );
+			}
+			$send = agents_chat_jsonrpc_stream_sender( $rpc_id, $write ?? agents_chat_jsonrpc_stream_writer(), $version );
+			$send( $task );
+			agents_a2a_stream_status( $task['id'], $task['contextId'], $task, $scope, $send );
+			return null;
 		}
 		$history_length = $params['historyLength'] ?? null;
 		if ( null !== $history_length && ( ! is_int( $history_length ) || $history_length < 0 ) ) {
 			return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, 'params.historyLength must be a non-negative integer.' ) );
 		}
-		$task = agents_a2a_get_task( $task_id, agents_chat_jsonrpc_request_scope( $request ) );
 		if ( isset( $task['history'] ) && null !== $history_length ) {
 			$task['history'] = 0 === $history_length ? array() : array_slice( $task['history'], -$history_length );
 		}
-		return rest_ensure_response( null === $task
-			? agents_chat_jsonrpc_error_frame( $rpc_id, -32001, 'Task not found.' )
-			: agents_chat_jsonrpc_result_frame( $rpc_id, $task ) );
+		if ( $v1 ) {
+			if ( array() === ( $task['history'] ?? null ) ) {
+				unset( $task['history'] ); // historyLength 0 omits history (spec §3.2.4).
+			}
+			return rest_ensure_response( agents_chat_jsonrpc_success_frame( $rpc_id, agents_a2a_v1_task( $task ) ) );
+		}
+		// Legacy A2A 0.3 tasks/get keeps the terminal frame filter. Remove with the 0.3 path.
+		return rest_ensure_response( agents_chat_jsonrpc_result_frame( $rpc_id, $task ) );
 	}
 
-	if ( ! agents_chat_jsonrpc_method_sends( $method ) && ! agents_chat_jsonrpc_method_streams( $method ) ) {
+	if ( 'send' !== $operation && 'stream' !== $operation ) {
 		return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_METHOD_NOT_FOUND, sprintf( 'Unknown JSON-RPC method "%s".', $method ) ) );
 	}
 
 	$input = agents_chat_jsonrpc_request_input( $request );
+	if ( $v1 && ! is_wp_error( $input ) ) {
+		$input = agents_chat_jsonrpc_task_reference( $input, $params, $scope );
+	}
 	if ( ! is_wp_error( $input ) ) {
 		$input = agents_a2a_prepare_turn( $input );
 	}
 	if ( is_wp_error( $input ) ) {
-		return rest_ensure_response( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, $input->get_error_message() ) );
+		return rest_ensure_response( agents_chat_jsonrpc_wp_error_frame( $rpc_id, $input, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS ) );
 	}
 
-	if ( agents_chat_jsonrpc_method_streams( $method ) ) {
-		agents_chat_jsonrpc_stream( $rpc_id, $input );
-		exit;
+	if ( 'stream' === $operation ) {
+		if ( null === $write ) {
+			agents_chat_jsonrpc_stream( $rpc_id, $input, $version );
+		} else {
+			agents_chat_jsonrpc_stream_turn( $rpc_id, $input, $write, $version );
+		}
+		return null;
 	}
 
 	$output = agents_chat_jsonrpc_run_sync( $input );
@@ -189,19 +348,55 @@ function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Res
 		return 'agents_chat_run_session_busy' === $output->get_error_code() ? new \WP_REST_Response( $frame, 409 ) : rest_ensure_response( $frame );
 	}
 
-	$frame = agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output, $input ), $output );
+	$frame = agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output, $input ), $output, $version );
 	return true === ( $output['queued'] ?? false ) ? new \WP_REST_Response( $frame, 202 ) : rest_ensure_response( $frame );
+}
+
+/**
+ * Resolve an A2A 1.0 `message.taskId` reference (spec §3.4.3).
+ *
+ * The referenced task must exist for this principal and agent, match any
+ * `message.contextId`, and not be terminal. Its context continues; the turn
+ * runs as a new task in that context.
+ *
+ * @param array<string,mixed> $input  Canonical chat input.
+ * @param array<mixed>        $params SendMessageRequest params.
+ * @param array<string,mixed> $scope  Canonical request scope.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_chat_jsonrpc_task_reference( array $input, array $params, array $scope ) {
+	$message = is_array( $params['message'] ?? null ) ? $params['message'] : array();
+	$task_id = $message['taskId'] ?? null;
+	if ( null === $task_id || '' === $task_id ) {
+		return $input;
+	}
+
+	$task = is_string( $task_id ) && WP_Agent_Chat_Run_Control::is_valid_run_id( $task_id ) ? agents_a2a_get_task( $task_id, $scope ) : null;
+	if ( null === $task ) {
+		return new \WP_Error( 'agents_a2a_task_not_found', 'Task not found.' );
+	}
+	$context_id = agents_chat_optional_string( $input['session_id'] ?? null );
+	if ( null !== $context_id && $context_id !== $task['contextId'] ) {
+		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'message.contextId does not match the referenced task.' );
+	}
+	if ( agents_a2a_is_terminal_state( $task['status']['state'] ) ) {
+		return new \WP_Error( 'agents_a2a_task_terminal', 'The referenced task is in a terminal state and cannot accept further messages.' );
+	}
+
+	$input['session_id'] = $task['contextId'];
+	return $input;
 }
 
 /**
  * Wrap the shared ListTasks result without the turn response filter.
  *
- * @param string|int|null     $rpc_id JSON-RPC request id.
- * @param mixed               $params Decoded params.
- * @param array<string,mixed> $scope  Canonical request scope.
+ * @param string|int|null     $rpc_id  JSON-RPC request id.
+ * @param mixed               $params  Decoded params.
+ * @param array<string,mixed> $scope   Canonical request scope.
+ * @param string              $version Negotiated A2A version.
  * @return array<string,mixed>
  */
-function agents_chat_jsonrpc_list_tasks( $rpc_id, mixed $params, array $scope ): array {
+function agents_chat_jsonrpc_list_tasks( $rpc_id, mixed $params, array $scope, string $version = AGENTS_A2A_LEGACY_PROTOCOL_VERSION ): array {
 	$result = agents_a2a_list_tasks_from_params( $params, $scope );
 	if ( is_wp_error( $result ) ) {
 		if ( 'agents_a2a_list_tasks_invalid_params' === $result->get_error_code() ) {
@@ -209,11 +404,13 @@ function agents_chat_jsonrpc_list_tasks( $rpc_id, mixed $params, array $scope ):
 		}
 		return agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INTERNAL, 'Could not list conversation tasks.' );
 	}
-	return array(
-		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
-		'id'      => $rpc_id,
-		'result'  => $result,
-	);
+	if ( AGENTS_A2A_PROTOCOL_VERSION === $version && is_array( $result['tasks'] ?? null ) ) {
+		$result['tasks'] = array_map(
+			static fn( $task ): array => agents_a2a_v1_task( \AgentsAPI\AI\agents_api_string_keyed_array( is_array( $task ) ? $task : array() ) ),
+			array_values( $result['tasks'] )
+		);
+	}
+	return agents_chat_jsonrpc_success_frame( $rpc_id, $result );
 }
 
 /**
@@ -244,7 +441,10 @@ function agents_chat_jsonrpc_request_input( \WP_REST_Request $request ) {
 	$agent  = $scope['agent'];
 	$body   = (array) $request->get_json_params();
 	$params = isset( $body['params'] ) && is_array( $body['params'] ) ? $body['params'] : array();
-	$input  = agents_chat_jsonrpc_input_from_params( $params, $agent, $body );
+	if ( AGENTS_A2A_PROTOCOL_VERSION === agents_chat_jsonrpc_protocol_version( $request ) ) {
+		$params = agents_a2a_v1_send_params( $params );
+	}
+	$input = agents_chat_jsonrpc_input_from_params( $params, $agent, $body );
 	if ( is_array( $input ) ) {
 		$input['workspace_id'] = $scope['workspace_id'];
 		$input['client_id']    = $scope['client_id'];
@@ -252,24 +452,6 @@ function agents_chat_jsonrpc_request_input( \WP_REST_Request $request ) {
 
 	$cache[ $request ] = $input;
 	return $input;
-}
-
-/**
- * Whether a JSON-RPC method maps to a synchronous send turn.
- *
- * @param string $method JSON-RPC method.
- */
-function agents_chat_jsonrpc_method_sends( string $method ): bool {
-	return in_array( $method, array( AGENTS_CHAT_JSONRPC_METHOD_SEND, AGENTS_CHAT_JSONRPC_METHOD_TASKS_SEND ), true );
-}
-
-/**
- * Whether a JSON-RPC method maps to a streaming turn.
- *
- * @param string $method JSON-RPC method.
- */
-function agents_chat_jsonrpc_method_streams( string $method ): bool {
-	return in_array( $method, array( AGENTS_CHAT_JSONRPC_METHOD_STREAM, AGENTS_CHAT_JSONRPC_METHOD_TASKS_SEND_SUBSCRIBE ), true );
 }
 
 /**
@@ -293,49 +475,72 @@ function agents_chat_jsonrpc_run_sync( array $input ) {
 }
 
 /**
- * Write the stream directly to the HTTP response.
+ * Open the SSE response and return a writer for JSON-RPC frames.
  *
- * @param string|int|null     $rpc_id JSON-RPC request id.
- * @param array<string,mixed> $input Prepared chat input.
+ * @return callable(array<string,mixed>):void
  */
-function agents_chat_jsonrpc_stream( $rpc_id, array $input ): void {
+function agents_chat_jsonrpc_stream_writer(): callable {
 	\AgentsAPI\AI\agents_api_open_sse_response();
 	if ( function_exists( 'set_time_limit' ) ) {
 		set_time_limit( 660 );
 	}
-	agents_chat_jsonrpc_stream_turn(
-		$rpc_id,
-		$input,
-		static function ( array $frame ): void {
-			$result   = is_array( $frame['result'] ?? null ) ? $frame['result'] : array();
-			$metadata = is_array( $result['metadata'] ?? null ) ? $result['metadata'] : array();
-			if ( true === ( $metadata['queued'] ?? false ) && ! headers_sent() ) {
-				status_header( 202 );
-			}
-			\AgentsAPI\AI\agents_api_emit_sse_json_frame( $frame );
-		}
-	);
+	return __NAMESPACE__ . '\\agents_chat_jsonrpc_write_sse_frame';
+}
+
+/**
+ * Write one JSON-RPC frame as an SSE event; a queued turn answers 202.
+ *
+ * @param array<string,mixed> $frame JSON-RPC frame.
+ */
+function agents_chat_jsonrpc_write_sse_frame( array $frame ): void {
+	$result   = is_array( $frame['result'] ?? null ) ? $frame['result'] : array();
+	$task     = is_array( $result['task'] ?? null ) ? $result['task'] : $result;
+	$metadata = is_array( $task['metadata'] ?? null ) ? $task['metadata'] : array();
+	if ( true === ( $metadata['queued'] ?? false ) && ! headers_sent() ) {
+		status_header( 202 );
+	}
+	\AgentsAPI\AI\agents_api_emit_sse_json_frame( $frame );
+}
+
+/**
+ * Stream one prepared turn directly to the HTTP response.
+ *
+ * @param string|int|null     $rpc_id  JSON-RPC request id.
+ * @param array<string,mixed> $input   Prepared chat input.
+ * @param string              $version Negotiated A2A version.
+ */
+function agents_chat_jsonrpc_stream( $rpc_id, array $input, string $version = AGENTS_A2A_LEGACY_PROTOCOL_VERSION ): void {
+	agents_chat_jsonrpc_stream_turn( $rpc_id, $input, agents_chat_jsonrpc_stream_writer(), $version );
+}
+
+/**
+ * Build a stream result sender that projects legacy-shaped results for the negotiated version.
+ *
+ * @param string|int|null                    $rpc_id  JSON-RPC request id.
+ * @param callable(array<string,mixed>):void $write   Frame writer.
+ * @param string                             $version Negotiated A2A version.
+ * @return \Closure(array<string,mixed>):void
+ */
+function agents_chat_jsonrpc_stream_sender( $rpc_id, callable $write, string $version ): \Closure {
+	return static function ( array $result ) use ( $rpc_id, $write, $version ): void {
+		$write( agents_chat_jsonrpc_success_frame( $rpc_id, AGENTS_A2A_PROTOCOL_VERSION === $version ? agents_a2a_v1_stream_response( $result ) : $result ) );
+	};
 }
 
 /**
  * Run one turn, emitting JSON-RPC frames for the SSE writer.
  *
- * @param string|int|null                  $rpc_id JSON-RPC request id.
- * @param array<string,mixed>             $input Prepared chat input.
- * @param callable(array<string,mixed>):void $write Frame writer.
+ * @param string|int|null                  $rpc_id  JSON-RPC request id.
+ * @param array<string,mixed>             $input   Prepared chat input.
+ * @param callable(array<string,mixed>):void $write   Frame writer.
+ * @param string                           $version Negotiated A2A version.
  */
-function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write ): void {
+function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write, string $version = AGENTS_A2A_LEGACY_PROTOCOL_VERSION ): void {
 	$task_id                    = agents_chat_optional_string( $input['run_id'] ?? null ) ?? WP_Agent_Chat_Run_Control::generate_run_id();
 	$context_id                 = agents_chat_optional_string( $input['session_id'] ?? null );
 	$input['run_id']            = $task_id;
 	$input['token_streaming'] ??= true;
-	$send                       = static function ( array $result ) use ( $rpc_id, $write ): void {
-		$write( array(
-			'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
-			'id'      => $rpc_id,
-			'result'  => $result,
-		) );
-	};
+	$send                       = agents_chat_jsonrpc_stream_sender( $rpc_id, $write, $version );
 	// Hold back one chunk so the last artifact part can carry lastChunk.
 	$stream   = new class() {
 		public bool $started          = false;
@@ -403,7 +608,7 @@ function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write
 		return;
 	}
 	if ( is_array( $output ) && true === ( $output['queued'] ?? false ) ) {
-		$write( agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output, $input ), $output ) );
+		$write( agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output, $input ), $output, $version ) );
 		return;
 	}
 	$task       = is_wp_error( $output )
@@ -690,14 +895,18 @@ function agents_chat_jsonrpc_agent_message( string $text, string $run_id, string
 }
 
 /**
- * Wrap a Task in a JSON-RPC success frame.
+ * Wrap a send result in a JSON-RPC success frame.
  *
- * @param string|int|null     $rpc_id JSON-RPC request id.
- * @param array<string,mixed> $task   Task object.
- * @param array<string,mixed> $output Original canonical agents/chat output.
+ * A2A 1.0 wraps the Task as `{"task": Task}` (SendMessageResponse / StreamResponse);
+ * legacy A2A 0.3 returns the Task itself.
+ *
+ * @param string|int|null     $rpc_id  JSON-RPC request id.
+ * @param array<string,mixed> $task    Task object (internal 0.3 shape).
+ * @param array<string,mixed> $output  Original canonical agents/chat output.
+ * @param string              $version Negotiated A2A version.
  * @return array<string,mixed>
  */
-function agents_chat_jsonrpc_result_frame( $rpc_id, array $task, array $output = array() ): array {
+function agents_chat_jsonrpc_result_frame( $rpc_id, array $task, array $output = array(), string $version = AGENTS_A2A_LEGACY_PROTOCOL_VERSION ): array {
 	if ( isset( $output['responders'] ) ) {
 		$metadata         = is_array( $task['metadata'] ?? null ) ? $task['metadata'] : array();
 		$task['metadata'] = array(
@@ -708,11 +917,12 @@ function agents_chat_jsonrpc_result_frame( $rpc_id, array $task, array $output =
 			$task['metadata']['queued'] = true;
 		}
 	}
-	$frame = array(
-		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
-		'id'      => $rpc_id,
-		'result'  => $task,
-	);
+	if ( AGENTS_A2A_PROTOCOL_VERSION === $version ) {
+		$task  = agents_a2a_v1_task( $task );
+		$frame = agents_chat_jsonrpc_success_frame( $rpc_id, array( 'task' => $task ) );
+	} else {
+		$frame = agents_chat_jsonrpc_success_frame( $rpc_id, $task );
+	}
 
 	/**
 	 * Filters the complete terminal JSON-RPC frame.
@@ -721,34 +931,73 @@ function agents_chat_jsonrpc_result_frame( $rpc_id, array $task, array $output =
 	 * output metadata without replacing input mapping, execution, or streaming.
 	 * Invalid filter values retain the canonical default frame.
 	 *
-	 * @param array<string,mixed> $frame  Default terminal frame.
-	 * @param array<string,mixed> $task   Default Task projection.
-	 * @param array<string,mixed> $output Original canonical agents/chat output.
-	 * @param string|int|null     $rpc_id JSON-RPC request id.
+	 * @param array<string,mixed> $frame   Default terminal frame.
+	 * @param array<string,mixed> $task    Default Task projection for the negotiated version.
+	 * @param array<string,mixed> $output  Original canonical agents/chat output.
+	 * @param string|int|null     $rpc_id  JSON-RPC request id.
+	 * @param string              $version Negotiated A2A version (`1.0`, or `0.3` for header-less requests).
 	 */
 	/** @var mixed $filtered Hosts may return invalid values from this filter. */
-	$filtered = apply_filters( 'agents_chat_jsonrpc_terminal_frame', $frame, $task, $output, $rpc_id );
+	$filtered = apply_filters( 'agents_chat_jsonrpc_terminal_frame', $frame, $task, $output, $rpc_id, $version );
 
 	return is_array( $filtered ) ? \AgentsAPI\AI\agents_api_string_keyed_array( $filtered ) : $frame;
 }
 
 /**
- * Build a JSON-RPC error frame.
+ * Build a JSON-RPC success frame.
  *
- * @param string|int|null $rpc_id  JSON-RPC request id.
- * @param int             $code    JSON-RPC error code.
- * @param string          $message Human-readable error message.
+ * @param string|int|null $rpc_id JSON-RPC request id.
+ * @param array<mixed>    $result Result object.
  * @return array<string,mixed>
  */
-function agents_chat_jsonrpc_error_frame( $rpc_id, int $code, string $message ): array {
+function agents_chat_jsonrpc_success_frame( $rpc_id, array $result ): array {
 	return array(
 		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
 		'id'      => $rpc_id,
-		'error'   => array(
-			'code'    => $code,
-			'message' => $message,
-		),
+		'result'  => $result,
 	);
+}
+
+/**
+ * Build a JSON-RPC error frame.
+ *
+ * @param string|int|null                $rpc_id  JSON-RPC request id.
+ * @param int                            $code    JSON-RPC error code.
+ * @param string                         $message Human-readable error message.
+ * @param list<array<string,mixed>>|null $data    Optional error details (spec §9.5).
+ * @return array<string,mixed>
+ */
+function agents_chat_jsonrpc_error_frame( $rpc_id, int $code, string $message, ?array $data = null ): array {
+	$error = array(
+		'code'    => $code,
+		'message' => $message,
+	);
+	if ( null !== $data ) {
+		$error['data'] = $data;
+	}
+	return array(
+		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
+		'id'      => $rpc_id,
+		'error'   => $error,
+	);
+}
+
+/**
+ * Map a WP_Error to a JSON-RPC error frame, using the A2A error code for A2A task errors.
+ *
+ * @param string|int|null $rpc_id        JSON-RPC request id.
+ * @param \WP_Error       $error         Error.
+ * @param int             $fallback_code Code used for other errors.
+ * @return array<string,mixed>
+ */
+function agents_chat_jsonrpc_wp_error_frame( $rpc_id, \WP_Error $error, int $fallback_code = AGENTS_CHAT_JSONRPC_ERR_INTERNAL ): array {
+	$code = match ( $error->get_error_code() ) {
+		'agents_a2a_task_not_found' => AGENTS_CHAT_JSONRPC_ERR_TASK_NOT_FOUND,
+		'agents_a2a_task_not_cancelable' => AGENTS_CHAT_JSONRPC_ERR_TASK_NOT_CANCELABLE,
+		'agents_a2a_task_terminal' => AGENTS_CHAT_JSONRPC_ERR_UNSUPPORTED_OPERATION,
+		default => $fallback_code,
+	};
+	return agents_chat_jsonrpc_error_frame( $rpc_id, $code, $error->get_error_message() );
 }
 
 /**

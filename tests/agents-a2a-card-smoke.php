@@ -50,7 +50,28 @@ $failures = array();
 $route = $GLOBALS['a2a_routes']['agents-api/v1/agent/(?P<agent_id>[A-Za-z0-9._-]+)/agent-card\.json'];
 $GLOBALS['a2a_plain'] = false;
 $card = $route['callback']( new WP_REST_Request( 'help' ) )->data;
-agents_api_smoke_assert_equals( array( 'GET', '0.3.0', 'JSONRPC', 'https://example.test/wp-json/agents-api/v1/agent/help', array( 'text/plain', 'image/png' ), 'https://example.test/help.png' ), array( $route['methods'], $card['protocolVersion'], $card['preferredTransport'], $card['url'], $card['defaultInputModes'], $card['iconUrl'] ?? null ), 'opted-in agent has a public card with the JSON-RPC endpoint, modes and avatar', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'GET', '0.3.0', 'JSONRPC', 'https://example.test/wp-json/agents-api/v1/agent/help', array( 'text/plain', 'image/png' ), 'https://example.test/help.png' ), array( $route['methods'], $card['protocolVersion'], $card['preferredTransport'], $card['url'], $card['defaultInputModes'], $card['iconUrl'] ?? null ), 'opted-in agent has a public card with the legacy 0.3 JSON-RPC endpoint, modes and avatar', $failures, $passes );
+agents_api_smoke_assert_equals(
+	array(
+		array( 'url' => 'https://example.test/wp-json/agents-api/v1/agent/help', 'protocolBinding' => 'JSONRPC', 'protocolVersion' => '1.0' ),
+		array( 'url' => 'https://example.test/wp-json/agents-api/v1/agent/help', 'protocolBinding' => 'JSONRPC', 'protocolVersion' => '0.3' ),
+	),
+	$card['supportedInterfaces'] ?? null,
+	'card declares the A2A 1.0 JSON-RPC interface first and the legacy 0.3 interface second',
+	$failures,
+	$passes
+);
+agents_api_smoke_assert_equals(
+	array( array( 'scheme' => 'Basic' ), array( 'location' => 'header', 'name' => 'X-WP-Nonce' ), array( array( 'schemes' => array( 'applicationPassword' => array( 'list' => array() ) ) ), array( 'schemes' => array( 'wordpressNonce' => array( 'list' => array() ) ) ) ) ),
+	array(
+		array_intersect_key( $card['securitySchemes']['applicationPassword']['httpAuthSecurityScheme'] ?? array(), array( 'scheme' => true ) ),
+		array_intersect_key( $card['securitySchemes']['wordpressNonce']['apiKeySecurityScheme'] ?? array(), array( 'location' => true, 'name' => true ) ),
+		$card['securityRequirements'] ?? null,
+	),
+	'card declares security schemes and requirements in the A2A 1.0 shape',
+	$failures,
+	$passes
+);
 $hidden = $route['callback']( new WP_REST_Request( 'worker' ) );
 agents_api_smoke_assert_equals( 404, $hidden->data['status'] ?? null, 'non-human-facing agent has no card', $failures, $passes );
 

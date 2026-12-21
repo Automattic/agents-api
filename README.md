@@ -384,12 +384,22 @@ decides access. All other REST routes (including the abilities listing and other
 ability namespaces) and XML-RPC reject it with a 401. It is listed and revocable
 in the user's profile like any application password.
 
-The same JSON-RPC route accepts A2A 1.0 `ListTasks` with optional `contextId`
-(session ID), `pageSize` (1–100, default 50), `pageToken` (opaque; omit or pass
-an empty string for the first page), and `historyLength` (default 0, capped at
-100). It returns one A2A 0.3 Task per readable conversation for that agent, newest
-activity first. The task ID and context ID are both the session ID; pass it as
-`message.contextId` to continue the conversation.
+The route speaks A2A 1.0 (spec v1.0.1) when the request sends
+`A2A-Version: 1.0`: `SendMessage`, `SendStreamingMessage`, `GetTask`,
+`ListTasks`, `CancelTask`, and `SubscribeToTask`, with `TASK_STATE_*` and
+`ROLE_*` enums and 1.0 parts such as `{"text": "Hello"}`. The Agent Card lists
+the endpoint first in `supportedInterfaces` with `protocolVersion: "1.0"`.
+Requests without the header keep the legacy A2A 0.3 methods for released Studio
+builds; that path is scheduled for removal. Any other version returns
+`VersionNotSupportedError`. See [External Clients](docs/external-clients.md#a2a-json-rpc-endpoint)
+for the wire contract.
+
+`ListTasks` accepts optional `contextId` (session ID), `status`, `pageSize`
+(1–100, default 50), `pageToken` (opaque; omit or pass an empty string for the
+first page), and `historyLength` (default 0, capped at 100). It returns one Task
+per readable conversation for that agent, newest activity first. The task ID and
+context ID are both the session ID; pass it as `message.contextId` to continue
+the conversation.
 
 Call the read-only `agents/list-tasks` ability when using the Abilities API
 instead of JSON-RPC. Pass the agent slug as `agent` alongside the same optional
