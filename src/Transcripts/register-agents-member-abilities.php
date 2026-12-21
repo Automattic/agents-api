@@ -193,30 +193,12 @@ function agents_list_members( array $input ): array|\WP_Error {
 		return agents_member_store_unavailable();
 	}
 
-	$scopes = array( $context['scope'] );
-	$solo   = '';
-	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ) {
-		$channel_id = $context['owner']['key'];
-		if ( 'session' === $context['scope']['type'] ) {
-			$scopes[] = array(
-				'type' => 'channel',
-				'id'   => $channel_id,
-			);
-		}
-		$channel = WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $channel_id );
-		if ( 'direct' === ( $channel['kind'] ?? null ) ) {
-			$solo = agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' );
-		}
-		$parent = agents_conversation_sessions_int_value( $channel['parent_id'] ?? 0 );
-		if ( $parent > 0 && (string) $parent !== $channel_id ) {
-			$scopes[] = array(
-				'type' => 'channel',
-				'id'   => (string) $parent,
-			);
-		}
-	} else {
-		$solo = agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' );
-	}
+	$session_id = 'session' === $context['scope']['type'] ? $context['scope']['id'] : '';
+	$scopes     = WP_Agent_Conversation_Member_Store::scopes( $context['owner'], $session_id );
+	$channel    = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'];
+	$solo       = ! $channel || 'direct' === ( WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $context['owner']['key'] )['kind'] ?? null )
+		? agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' )
+		: '';
 	$members = $store->resolve( $scopes, $solo );
 	return null === $members ? agents_member_store_unavailable() : array( 'members' => $members );
 }

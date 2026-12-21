@@ -368,7 +368,9 @@ function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write
 		$stream->pending_chunk = $delta['text'];
 	};
 
-	$handler = apply_filters( 'wp_agent_chat_stream_handler', null, $input );
+	$context = agents_a2a_run_context( $input, true );
+	$routing = is_wp_error( $context ) ? $context : agents_chat_routing_context( $input, $context );
+	$handler = null === $routing ? apply_filters( 'wp_agent_chat_stream_handler', null, $input ) : null;
 	try {
 		$output = is_callable( $handler )
 			? agents_chat_run_claimed(
@@ -379,7 +381,8 @@ function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write
 						$stream->started = true;
 					}
 					return $handler( $claimed, $emit );
-				}
+				},
+				$context
 			)
 			: agents_chat_jsonrpc_run_sync( $input );
 	} catch ( \Throwable $error ) {
@@ -468,6 +471,10 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 	);
 	if ( array() !== $input_messages ) {
 		$input['input_messages'] = $input_messages;
+	}
+	$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+	if ( array_key_exists( 'mentions', $metadata ) ) {
+		$input['mentions'] = agents_chat_mentions( $metadata['mentions'] );
 	}
 
 	if ( array_key_exists( 'tokenStreaming', $body ) ) {
@@ -679,6 +686,13 @@ function agents_chat_jsonrpc_agent_message( string $text, string $run_id, string
  * @return array<string,mixed>
  */
 function agents_chat_jsonrpc_result_frame( $rpc_id, array $task, array $output = array() ): array {
+	if ( isset( $output['responders'] ) ) {
+		$metadata = is_array( $task['metadata'] ?? null ) ? $task['metadata'] : array();
+		$task['metadata'] = array(
+			'responders'       => $output['responders'],
+			'message_appended' => $output['message_appended'] ?? false,
+		) + $metadata;
+	}
 	$frame = array(
 		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
 		'id'      => $rpc_id,

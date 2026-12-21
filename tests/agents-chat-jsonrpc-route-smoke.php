@@ -189,6 +189,7 @@ $params = array(
 		'kind'      => 'message',
 		'messageId' => 'm-1',
 		'contextId' => 'sess-9',
+		'metadata'  => array( 'mentions' => array( array( 'type' => 'agent', 'id' => 'other-agent' ) ) ),
 		'parts'     => array(
 			array( 'type' => 'data', 'data' => array( 'role' => 'user', 'text' => 'Earlier question' ) ),
 			array( 'type' => 'data', 'data' => array( 'role' => 'agent', 'text' => 'Earlier answer' ) ),
@@ -207,6 +208,7 @@ $params = array(
 $input = agents_chat_jsonrpc_input_from_params( $params, 'support-agent', array( 'tokenStreaming' => true ) );
 agents_api_smoke_assert_equals( false, $input instanceof WP_Error, 'input mapping succeeds', $failures, $passes );
 agents_api_smoke_assert_equals( 'support-agent', $input['agent'] ?? null, 'input carries agent slug from URL', $failures, $passes );
+agents_api_smoke_assert_equals( $params['message']['metadata']['mentions'], $input['mentions'] ?? null, 'input maps structured message metadata mentions', $failures, $passes );
 agents_api_smoke_assert_equals( 'Hello world', $input['message'] ?? null, 'input concatenates text parts and skips context parts', $failures, $passes );
 agents_api_smoke_assert_equals( array( array( 'role' => 'user', 'content' => 'Earlier question' ), array( 'role' => 'assistant', 'content' => 'Earlier answer' ) ), $input['history'] ?? null, 'input maps ordered valid client history without duplicating current text', $failures, $passes );
 agents_api_smoke_assert_equals( 'sess-9', $input['session_id'] ?? null, 'input carries contextId', $failures, $passes );

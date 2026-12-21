@@ -37,6 +37,7 @@
 
 namespace AgentsAPI\AI\Connectors;
 
+use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Conversation_Loop;
 use AgentsAPI\AI\WP_Agent_Conversation_Request;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
@@ -121,7 +122,8 @@ class WP_Agent_Default_Chat_Handler {
 	 * @return array<string,mixed>|\WP_Error Canonical agents/chat output, or WP_Error.
 	 */
 	private static function execute_native( array $input, ?callable $delta_sink = null ) {
-		$input_messages = self::input_messages( $input );
+		$routed         = ! empty( $input['_agents_routed_turn'] ) && WP_Agent_Chat_Run_Control::is_active_run_claim( $input['run_id'] ?? '', $input['_agents_run_claim_token'] ?? '' );
+		$input_messages = $routed ? array() : self::input_messages( $input );
 		if ( is_wp_error( $input_messages ) ) {
 			return $input_messages;
 		}
@@ -217,6 +219,7 @@ class WP_Agent_Default_Chat_Handler {
 			'principal'       => $input['principal'] ?? null,
 			'runtime_profile' => $runtime_profile instanceof WP_Agent_Runtime_Profile ? $runtime_profile->to_array() : null,
 			'client_context'  => self::runtime_client_context( $input ),
+			'judge'           => $routed && true === ( $input['judge'] ?? false ),
 		);
 		$executor_registry = WP_Agent_Tool_Executor_Registry::fromFilters( $runtime_context );
 		$tool_declarations = self::resolve_tool_declarations( $config, self::runtime_tool_declarations( $agent, $runtime_context ), $executor_registry );
@@ -265,10 +268,12 @@ class WP_Agent_Default_Chat_Handler {
 				'agent_slug'              => $agent_slug,
 				'run_id'                  => $runtime_context['run_id'],
 				'_agents_run_claim_token' => $input['_agents_run_claim_token'] ?? '',
+				'_agents_run_owner'       => $input['_agents_run_owner'] ?? null,
 				'principal'               => $input['principal'] ?? null,
 				'conversation_store'      => $store,
 				'tool_executor_registry'  => $executor_registry,
 				'runtime_profile'         => $runtime_context['runtime_profile'],
+				'judge'                   => $runtime_context['judge'],
 			),
 		);
 		if ( null !== $structured_output ) {
@@ -301,10 +306,18 @@ class WP_Agent_Default_Chat_Handler {
 
 			// The loop persists before publishing terminal run status. Keep the
 			// session reserved until the turn tail is visible to the next agent.
-			$persist = static function ( array $final_messages, array $result, bool $append ) use ( $store, $session_id, $agent_slug, $user_id, $history_count, $provider, $model ): string {
+			$run_id  = $runtime_context['run_id'];
+			$persist = static function ( array $final_messages, array $result, bool $append ) use ( $store, $session_id, $agent_slug, $user_id, $history_count, $provider, $model, $routed, $run_id ): string {
 				if ( $append ) {
 					$turn_messages = array_map(
-						static fn( array $message ): array => WP_Agent_Message::with_turn_author( $message, $agent_slug, $user_id ),
+						static function ( array $message ) use ( $agent_slug, $user_id, $routed, $run_id ): array {
+							$message = WP_Agent_Message::with_turn_author( $message, $agent_slug, $user_id );
+							if ( $routed ) {
+								$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+								$message['metadata'] = array( '_agents_chat_run_id' => $run_id ) + $metadata;
+							}
+							return $message;
+						},
 						WP_Agent_Message::normalize_many( array_slice( $final_messages, $history_count ) )
 					);
 					foreach ( array_chunk( $turn_messages, 100 ) as $page ) {
@@ -370,7 +383,7 @@ class WP_Agent_Default_Chat_Handler {
 	 * @param array<string,mixed> $input Canonical chat input.
 	 * @return array<int,array<string,mixed>>|\WP_Error
 	 */
-	private static function input_messages( array $input ) {
+	public static function input_messages( array $input ) {
 		$messages = array();
 		$message  = is_string( $input['message'] ?? null ) ? trim( $input['message'] ) : '';
 		if ( '' !== $message ) {

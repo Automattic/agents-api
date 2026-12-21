@@ -7,6 +7,7 @@
 
 namespace AgentsAPI\Core\Database\Chat;
 
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
@@ -51,6 +52,43 @@ final class WP_Agent_Conversation_Sessions {
 		}
 
 		return $session;
+	}
+
+	/**
+	 * Check explicit user membership without giving agent tokens their user's access.
+	 *
+	 * @param array{type:string,key:string} $owner Canonical owner.
+	 */
+	public static function has_user_member( WP_Agent_Execution_Principal $principal, array $owner, string $session_id = '' ): bool {
+		if ( $principal->acting_user_id <= 0 || ! in_array( $principal->auth_source, array( WP_Agent_Execution_Principal::AUTH_SOURCE_USER, WP_Agent_Execution_Principal::AUTH_SOURCE_APPLICATION_PASSWORD ), true ) || ! WP_Agent_Conversation_Member_Store::enabled() ) {
+			return false;
+		}
+		$store = new WP_Agent_Conversation_Member_Store();
+		if ( ! $store->maybe_install_schema() ) {
+			return false;
+		}
+		$members = $store->resolve( WP_Agent_Conversation_Member_Store::scopes( $owner, $session_id ) );
+		return in_array( 'user:' . $principal->acting_user_id, array_column( $members ?? array(), 'member' ), true );
+	}
+
+	/**
+	 * Resolve the canonical owner of an existing session accessible to this user as a member.
+	 *
+	 * @return array{type:string,key:string}|null
+	 */
+	public static function member_session_owner( WP_Agent_Conversation_Store $store, string $session_id, WP_Agent_Workspace_Scope $workspace, WP_Agent_Execution_Principal $principal ): ?array {
+		if ( ! WP_Agent_Conversation_Member_Store::enabled() ) {
+			return null;
+		}
+		$session = $store->get_session( $session_id, false );
+		if ( ! is_array( $session ) || ( $session['session_id'] ?? null ) !== $session_id || ! self::session_matches_workspace( $session, $workspace ) ) {
+			return null;
+		}
+		$owner = agents_conversation_sessions_row_owner( $session );
+		if ( null === $owner || ! in_array( $owner['type'], array( 'user', WP_Agent_Channel_Owner_Access::OWNER_TYPE ), true ) ) {
+			return null;
+		}
+		return agents_conversation_session_owner_allowed( $principal, $owner, 'append', $session ) ? $owner : null;
 	}
 
 	/** @param array<string,mixed> $session */

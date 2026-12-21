@@ -50,6 +50,8 @@ use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
 
+require_once __DIR__ . '/functions-agents-chat-routing.php';
+
 /**
  * The slug under which this ability is registered. Stable. Consumers and
 	 * connectors should target this string rather than a runtime-specific slug.
@@ -113,7 +115,9 @@ add_action(
  * @return array<string,mixed>|\WP_Error Canonical output, or WP_Error if no runtime is registered.
  */
 function agents_chat_dispatch( array $input ) {
-	$principal = agents_chat_principal_from_input( $input );
+	unset( $input['_agents_routed_turn'], $input['_agents_run_owner'], $input['_agents_original_agent'], $input['judge'] );
+	$serialized_principal = is_array( $input['principal'] ?? null );
+	$principal            = agents_chat_principal_from_input( $input );
 	if ( is_wp_error( $principal ) ) {
 		do_action( 'agents_chat_dispatch_failed', $principal->get_error_code(), $input );
 		return $principal;
@@ -127,12 +131,35 @@ function agents_chat_dispatch( array $input ) {
 		$input['principal']             = $principal->to_array();
 	}
 
-	$run_context = WP_Agent_Chat_Run_Control::context_from_input( $run_context_input );
+	$trusted = ! $serialized_principal || (bool) apply_filters( 'agents_chat_runtime_principal_permission', false, $principal, $input );
+	$run_context = WP_Agent_Chat_Run_Control::context_from_input( $run_context_input, $trusted );
 	if ( is_wp_error( $run_context ) ) {
 		do_action( 'agents_chat_dispatch_failed', $run_context->get_error_code(), $input );
 		return $run_context;
 	}
 
+	$routing = agents_chat_routing_context( $input, $run_context );
+	if ( is_wp_error( $routing ) ) {
+		return $routing;
+	}
+	if ( null === $routing ) {
+		return agents_chat_dispatch_turn( $input, $run_context );
+	}
+	if ( ! $trusted ) {
+		return new \WP_Error( 'agents_chat_untrusted_routing_principal', 'A host must attest a serialized chat principal before it can route a conversation.' );
+	}
+	return agents_chat_route_message( $input, $run_context, $routing );
+}
+
+/**
+ * Select and execute one runtime, without routing the input again.
+ *
+ * @param array<mixed> $input Canonical runtime input.
+ * @param array{workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store} $run_context Trusted run context.
+ * @param callable|null $prepare Optional ingress write inside the run claim.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_chat_dispatch_turn( array $input, array $run_context, ?callable $prepare = null ) {
 	// Assign the run_id before handler selection so handlers registered on
 	// wp_agent_chat_handler observe the same run_id the runtime receives.
 	// agents_chat_run_claimed reuses this value rather than regenerating it.
@@ -175,8 +202,13 @@ function agents_chat_dispatch( array $input ) {
 
 	return agents_chat_run_claimed(
 		$input,
-		static function ( array $claimed_input ) use ( $handler ) {
-			return call_user_func( $handler, $claimed_input );
+		static function ( array $claimed_input ) use ( $handler, $prepare, $run_context ) {
+			$error = null === $prepare ? null : $prepare( $claimed_input );
+			if ( is_wp_error( $error ) ) {
+				return $error;
+			}
+			$result = call_user_func( $handler, $claimed_input );
+			return ! empty( $claimed_input['_agents_routed_turn'] ) && is_array( $result ) ? agents_chat_record_reply( $claimed_input, $run_context, agents_chat_string_keyed_array( $result ) ) : $result;
 		},
 		$run_context
 	);
@@ -238,14 +270,20 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		do_action( 'agents_chat_dispatch_failed', $invalid_run_id->get_error_code(), $input );
 		return $invalid_run_id;
 	}
+	$input['_agents_run_owner']      = $run_context['owner'];
 	$run_claim_token                  = WP_Agent_Chat_Run_Control::generate_run_id( 'claim_' );
 	$input['_agents_run_claim_token'] = $run_claim_token;
 
 	$session_id = agents_chat_optional_string( $input['session_id'] ?? null );
 	$agent      = agents_chat_optional_string( $input['agent'] ?? null ) ?? '';
 	$metadata   = array( 'agent' => $agent );
+	if ( ! empty( $input['_agents_routed_turn'] ) ) {
+		$metadata['routed_turn'] = true;
+		$metadata['judge']       = true === ( $input['judge'] ?? false );
+	}
 	if ( ! empty( $input['_a2a_turn'] ) ) {
 		$metadata['a2a_turn'] = true;
+		$metadata['a2a_addressee'] = agents_chat_optional_string( $input['_agents_original_agent'] ?? null ) ?? $agent;
 	}
 	if ( $run_context['principal'] instanceof WP_Agent_Execution_Principal ) {
 		$metadata['principal'] = $run_context['principal']->to_safe_metadata();
@@ -327,8 +365,8 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		}
 	}
 
-	$status = WP_Agent_Run_Outcome::run_control_status( $result );
-	if ( in_array( $status, array( WP_Agent_Chat_Run_Control::STATUS_RUNNING, WP_Agent_Chat_Run_Control::STATUS_QUEUED ), true ) && ( empty( $input['_a2a_turn'] ) || WP_Agent_Run_Outcome::STATUS_PENDING === WP_Agent_Run_Outcome::normalize( $result['run_outcome'] ?? null, $result )['status'] ) ) {
+	$status = ! empty( $input['_agents_routed_turn'] ) ? agents_chat_routed_status( $result ) : WP_Agent_Run_Outcome::run_control_status( $result );
+	if ( in_array( $status, array( WP_Agent_Chat_Run_Control::STATUS_RUNNING, WP_Agent_Chat_Run_Control::STATUS_QUEUED ), true ) && ( ! empty( $input['_agents_routed_turn'] ) || empty( $input['_a2a_turn'] ) || WP_Agent_Run_Outcome::STATUS_PENDING === WP_Agent_Run_Outcome::normalize( $result['run_outcome'] ?? null, $result )['status'] ) ) {
 		// Accepted, pending: the handler handed the turn to an external runtime
 		// that still holds the run claim. Leave the stored run open so the
 		// runtime can append transcript/events and finalize status through the
@@ -545,6 +583,7 @@ function agents_chat_input_schema(): array {
 				'type'        => 'string',
 				'description' => 'User-side text shorthand for the agent to respond to. Required when input_messages is empty.',
 			),
+			'mentions'              => agents_chat_mentions_schema(),
 			'input_messages'        => array(
 				'type'        => 'array',
 				'description' => 'Canonical inbound message envelopes. Used for typed continuations such as paired client tool call/results when no new user text exists.',
@@ -809,6 +848,22 @@ function agents_chat_output_schema(): array {
 				'type'        => 'string',
 				'description' => 'Session ID to thread subsequent turns under.',
 			),
+			'responders'           => array(
+				'type'        => 'array',
+				'description' => 'Ordered responder run results for a routed conversation. An empty list means no agent was selected.',
+				'items'       => array(
+					'type'       => 'object',
+					'required'   => array( 'agent_slug', 'run_id' ),
+					'properties' => array(
+						'agent_slug' => array( 'type' => 'string' ),
+						'run_id'     => array( 'type' => 'string' ),
+						'reply'      => array( 'type' => 'string' ),
+						'status'     => array( 'type' => 'string' ),
+						'declined'   => array( 'type' => 'boolean' ),
+					),
+				),
+			),
+			'message_appended'     => array( 'type' => 'boolean' ),
 			'reply'                => array(
 				'type'        => 'string',
 				'description' => 'Primary assistant text. Must be set even when the runtime supplies multi-message output via `messages`.',

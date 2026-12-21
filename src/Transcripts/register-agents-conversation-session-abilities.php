@@ -560,7 +560,7 @@ function agents_create_conversation_session( array $input ) {
  * @return array<string, mixed>|\WP_Error
  */
 function agents_update_conversation_session_title( array $input ) {
-	$context = agents_conversation_sessions_context( $input, 'append' );
+	$context = agents_conversation_sessions_context( $input, 'update_title' );
 	if ( is_wp_error( $context ) ) {
 		return $context;
 	}
@@ -714,8 +714,12 @@ function agents_conversation_session_owner_allowed( WP_Agent_Execution_Principal
 	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE !== $owner['type'] && null !== $principal_owner && $principal_owner['type'] === $owner['type'] && $principal_owner['key'] === $owner['key'] ) {
 		return true;
 	}
-	if ( ! in_array( $operation, array( 'read', 'append' ), true ) ) {
+	if ( ! in_array( $operation, array( 'read', 'append', 'update_title' ), true ) ) {
 		return false;
+	}
+
+	if ( WP_Agent_Execution_Principal::OWNER_TYPE_USER === $owner['type'] && null !== $session && WP_Agent_Conversation_Sessions::has_user_member( $principal, $owner, agents_conversation_sessions_string_value( $session['session_id'] ?? '' ) ) ) {
+		return true;
 	}
 
 	/**
@@ -727,6 +731,9 @@ function agents_conversation_session_owner_allowed( WP_Agent_Execution_Principal
 	$resolver  = is_array( $resolvers ) ? $resolvers[ $owner['type'] ] ?? null : null;
 	if ( ! $resolver instanceof WP_Agent_Conversation_Owner_Access || $resolver->owner_type() !== $owner['type'] ) {
 		return false;
+	}
+	if ( 'update_title' === $operation && $resolver instanceof WP_Agent_Channel_Owner_Access ) {
+		return $resolver->can_update_title( $principal, $owner, $session );
 	}
 	return 'read' === $operation ? $resolver->can_read( $principal, $owner, $session ) : $resolver->can_append( $principal, $owner, $session );
 }
@@ -892,6 +899,9 @@ function agents_conversation_sessions_owned_session( string $session_id, array $
 				$session['messages'] = $transcript['messages'] ?? array();
 			}
 		}
+	}
+	if ( ! $matches_owner && null !== $actual_owner && $matches_workspace && $allow_shared_lookup && ! $context['explicit_owner'] && in_array( $context['operation'], array( 'read', 'append' ), true ) && WP_Agent_Execution_Principal::OWNER_TYPE_USER === $actual_owner['type'] && WP_Agent_Conversation_Sessions::has_user_member( $context['principal'], $actual_owner, $session_id ) ) {
+		return $session;
 	}
 	if ( ! $matches_owner && null !== $actual_owner && WP_Agent_Execution_Principal::OWNER_TYPE_USER !== $actual_owner['type'] ) {
 		if ( $matches_workspace && $allow_shared_lookup && ! $context['explicit_owner'] && agents_conversation_session_owner_allowed( $context['principal'], $actual_owner, $context['operation'], $session ) ) {

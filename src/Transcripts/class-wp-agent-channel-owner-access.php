@@ -31,6 +31,28 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 			$slug = self::principal_agent_slug( $principal );
 			return null !== $slug && ( null === $session || in_array( $slug, WP_Agent_Conversation_Sessions::participating_agents( $session ), true ) );
 		}
+		return self::is_participant( $store, $channel, $id, $principal )
+			|| WP_Agent_Conversation_Sessions::has_user_member( $principal, $owner, agents_conversation_sessions_string_value( $session['session_id'] ?? '' ) );
+	}
+
+	/**
+	 * Preserve pre-membership title permissions for recorders and observed participants.
+	 *
+	 * @param array{type:string,key:string} $owner Owner identity.
+	 * @param array<string,mixed>|null $session Stored session.
+	 */
+	public function can_update_title( WP_Agent_Execution_Principal $principal, array $owner, ?array $session ): bool {
+		if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+			return $this->can_append( $principal, $owner, $session );
+		}
+		$store   = self::store();
+		$id      = (int) $owner['key'];
+		$channel = $id > 0 && (string) $id === $owner['key'] ? $store?->get_channel( $id ) : null;
+		return null !== $store && null !== $channel && self::is_participant( $store, $channel, $id, $principal );
+	}
+
+	/** @param array<string,mixed> $channel Channel row. */
+	private static function is_participant( WP_Agent_Channel_Store $store, array $channel, int $id, WP_Agent_Execution_Principal $principal ): bool {
 		$connector = agents_conversation_sessions_string_value( $channel['connector'] );
 		return $store->has_participant( $id, self::identities( $principal )[ $connector ] ?? array() );
 	}
