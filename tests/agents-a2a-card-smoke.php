@@ -10,6 +10,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 require_once __DIR__ . '/agents-api-smoke-helpers.php';
 
+use const AgentsAPI\AI\Connectors\AGENTS_A2A_CLIENT_CONTEXT_EXTENSION;
+use const AgentsAPI\AI\Connectors\AGENTS_A2A_DIRECTORY_EXTENSION;
+
 class WP {
 	public string $request = '';
 }
@@ -58,7 +61,9 @@ foreach ( array( false, true ) as $plain ) {
 	$_SERVER['REQUEST_URI'] = '/.well-known/agent-card.json';
 	do_action( 'parse_request', $wp );
 	[ $status, $primary ] = $GLOBALS['a2a_sent'];
-	$urls = $primary['capabilities']['extensions'][0]['params']['agentCardUrls'] ?? array();
+	$extensions = array_column( $primary['capabilities']['extensions'] ?? array(), null, 'uri' );
+	$urls       = $extensions[ AGENTS_A2A_DIRECTORY_EXTENSION ]['params']['agentCardUrls'] ?? array();
+	agents_api_smoke_assert_equals( false, $extensions[ AGENTS_A2A_CLIENT_CONTEXT_EXTENSION ]['required'] ?? null, 'card declares the optional client-context extension', $failures, $passes );
 	agents_api_smoke_assert_equals( array( 200, 'Help', array( rest_url( 'agents-api/v1/agent/guide/agent-card.json' ) ) ), array( $status, $primary['name'], $urls ), 'well-known card lists the other human-facing agents with ' . ( $plain ? 'plain' : 'pretty' ) . ' permalinks', $failures, $passes );
 }
 add_filter( 'agents_a2a_primary_agent', static fn(): string => 'guide' );

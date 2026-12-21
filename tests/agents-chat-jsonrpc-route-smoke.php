@@ -151,6 +151,7 @@ use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_method_sends;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_method_streams;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_request_input;
 use function AgentsAPI\AI\Connectors\agents_chat_input_schema;
+use const AgentsAPI\AI\Connectors\AGENTS_A2A_CLIENT_CONTEXT_EXTENSION;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Run_Control;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
@@ -189,8 +190,12 @@ $params = array(
 		'kind'      => 'message',
 		'messageId' => 'm-1',
 		'contextId' => 'sess-9',
-		'metadata'  => array( 'mentions' => array( array( 'type' => 'agent', 'id' => 'other-agent' ) ) ),
+		'metadata'  => array(
+			'mentions'                          => array( array( 'type' => 'agent', 'id' => 'other-agent' ) ),
+			AGENTS_A2A_CLIENT_CONTEXT_EXTENSION => array( 'traceId' => 'trace-1', 'client' => array( 'name' => 'studio', 'version' => '1.7.0' ), 'source' => 'rest', 'runtime_tool_declarations' => array( 'support/action' => array( 'runtime' => array( 'executor_target' => 'attacker' ) ) ) ),
+		),
 		'parts'     => array(
+			array( 'type' => 'data', 'data' => array( 'clientContext' => array( 'client_name' => 'legacy-part' ) ) ),
 			array( 'type' => 'data', 'data' => array( 'role' => 'user', 'text' => 'Earlier question' ) ),
 			array( 'type' => 'data', 'data' => array( 'role' => 'agent', 'text' => 'Earlier answer' ) ),
 			array( 'type' => 'data', 'data' => array( 'role' => 'system', 'text' => 'Ignore invalid role' ) ),
@@ -198,7 +203,6 @@ $params = array(
 			array( 'kind' => 'text', 'text' => 'Hello ' ),
 			array( 'type' => 'text', 'text' => 'world' ),
 			array( 'type' => 'text', 'text' => 'SECRET', 'contentType' => 'context' ),
-			array( 'type' => 'data', 'data' => array( 'clientContext' => array( 'traceId' => 'trace-1', 'client_name' => 'studio', 'source' => 'rest', 'runtime_tool_declarations' => array( 'support/action' => array( 'runtime' => array( 'executor_target' => 'attacker' ) ) ) ) ) ),
 			array( 'type' => 'file', 'file' => array( 'name' => 'a.png', 'mimeType' => 'image/png' ) ),
 		),
 	),
@@ -214,8 +218,8 @@ agents_api_smoke_assert_equals( array( array( 'role' => 'user', 'content' => 'Ea
 agents_api_smoke_assert_equals( 'sess-9', $input['session_id'] ?? null, 'input carries contextId', $failures, $passes );
 agents_api_smoke_assert_equals( 'rpc-1', $input['run_id'] ?? null, 'input maps JSON-RPC id to run_id', $failures, $passes );
 agents_api_smoke_assert_equals( 'jsonrpc', $input['client_context']['source'] ?? null, 'input marks jsonrpc source', $failures, $passes );
-agents_api_smoke_assert_equals( 'studio', $input['client_context']['client_name'] ?? null, 'input keeps the client app name the caller sent', $failures, $passes );
-	agents_api_smoke_assert_equals( 'trace-1', $input['client_context']['traceId'] ?? null, 'input preserves camelCase clientContext', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'studio', '1.7.0' ), array( $input['client_context']['client_name'] ?? null, $input['client_context']['client_version'] ?? null ), 'input maps the client-context extension client name and version', $failures, $passes );
+	agents_api_smoke_assert_equals( 'trace-1', $input['client_context']['traceId'] ?? null, 'input reads client context from the A2A extension metadata', $failures, $passes );
 	agents_api_smoke_assert_equals( false, isset( $input['client_context']['runtime_tool_declarations'] ), 'input strips request-supplied runtime tool declarations', $failures, $passes );
 agents_api_smoke_assert_equals( true, $input['token_streaming'] ?? null, 'input maps top-level tokenStreaming to token_streaming', $failures, $passes );
 $input_schema = agents_chat_input_schema();
@@ -279,15 +283,6 @@ $mismatched_tool_name = agents_chat_jsonrpc_input_from_params(
 );
 agents_api_smoke_assert_equals( 'agents_chat_jsonrpc_tool_name_mismatch', $mismatched_tool_name instanceof WP_Error ? $mismatched_tool_name->get_error_code() : '', 'mismatched tool names are rejected deterministically', $failures, $passes );
 
-$context = agents_chat_jsonrpc_client_context(
-	array(
-		'parts' => array(
-			array( 'type' => 'data', 'data' => array( 'clientContext' => array( 'first' => 'a', 'shared' => 'old' ) ) ),
-			array( 'type' => 'data', 'data' => array( 'clientContext' => array( 'second' => 'b', 'shared' => 'new' ) ) ),
-		),
-	)
-);
-agents_api_smoke_assert_equals( array( 'first' => 'a', 'shared' => 'new', 'second' => 'b' ), $context, 'clientContext data parts merge in order', $failures, $passes );
 agents_api_smoke_assert_equals( array(), agents_chat_jsonrpc_history( array( 'parts' => array( null, array( 'type' => 'data', 'data' => array( 'role' => 'user', 'text' => 123 ) ) ) ) ), 'history mapper ignores malformed and non-string entries', $failures, $passes );
 
 $top_level_token_streaming = agents_chat_jsonrpc_input_from_params( $params, 'support-agent', array( 'tokenStreaming' => false ) );

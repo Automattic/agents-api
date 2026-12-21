@@ -154,6 +154,37 @@ agents are discoverable, the primary card includes an optional
 `https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-agent-directory`.
 Its `params.agentCardUrls` is a list of absolute URLs for the other agents' cards.
 
+#### A2A client context v1
+
+Every card declares the optional A2A extension
+`https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-client-context-v1`.
+It uses only standard A2A extension mechanics: a client activates it with the
+`A2A-Extensions` header and `message.extensions`, and puts an object under the
+URI in `message.metadata`:
+
+```json
+{
+  "message": {
+    "role": "user",
+    "parts": [{ "kind": "text", "text": "What changed on the site today?" }],
+    "extensions": ["https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-client-context-v1"],
+    "metadata": {
+      "https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-client-context-v1": {
+        "client": { "name": "studio", "version": "1.7.0" }
+      }
+    }
+  }
+}
+```
+
+- `client.name`: lowercase slug of the app the user is talking from. The
+  `turn-surface` context section renders it, for example `You are replying in Studio.`
+- `client.version`: optional app version.
+- Other keys are app-owned and reach the turn's `client_context` unchanged.
+
+The server sets `source` to `jsonrpc`. Channel and thread details come from the
+stored session, never from this object.
+
 #### Sending a message and recovering a task
 
 POST a JSON-RPC request to the card URL. For instance:

@@ -614,27 +614,29 @@ function agents_chat_jsonrpc_history( array $message ): array {
 }
 
 /**
- * Extract client context from Agent Protocol data parts.
+ * Extract client context from the A2A client-context extension in message metadata.
  *
  * @param array<mixed> $message JSON-RPC Message.
  * @return array<string,mixed>
  */
 function agents_chat_jsonrpc_client_context( array $message ): array {
-	$parts          = isset( $message['parts'] ) && is_array( $message['parts'] ) ? $message['parts'] : array();
-	$client_context = array();
+	$metadata = isset( $message['metadata'] ) && is_array( $message['metadata'] ) ? $message['metadata'] : array();
+	$context  = $metadata[ AGENTS_A2A_CLIENT_CONTEXT_EXTENSION ] ?? null;
+	if ( ! is_array( $context ) ) {
+		return array();
+	}
 
-	foreach ( $parts as $part ) {
-		if ( ! is_array( $part ) || 'data' !== ( $part['kind'] ?? $part['type'] ?? null ) ) {
-			continue;
-		}
-
-		$data = isset( $part['data'] ) && is_array( $part['data'] ) ? $part['data'] : array();
-		if ( isset( $data['clientContext'] ) && is_array( $data['clientContext'] ) ) {
-			$client_context = array_merge( $client_context, \AgentsAPI\AI\agents_api_string_keyed_array( $data['clientContext'] ) );
+	$context = \AgentsAPI\AI\agents_api_string_keyed_array( $context );
+	$client  = is_array( $context['client'] ?? null ) ? $context['client'] : array();
+	unset( $context['client'] );
+	foreach ( array( 'name', 'version' ) as $field ) {
+		$value = \AgentsAPI\AI\agents_api_scalar_to_string( $client[ $field ] ?? null );
+		if ( '' !== trim( $value ) ) {
+			$context[ 'client_' . $field ] = $value;
 		}
 	}
 
-	return $client_context;
+	return $context;
 }
 
 /**
