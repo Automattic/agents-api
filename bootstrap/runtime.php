@@ -51,6 +51,7 @@ require_once $agents_api_root . 'src/Connectors/register-frontend-chat-rest-rout
 require_once $agents_api_root . 'src/Connectors/register-frontend-chat-session-list-rest-route.php';
 require_once $agents_api_root . 'src/Connectors/register-agents-chat-jsonrpc-route.php';
 require_once $agents_api_root . 'src/Connectors/register-agents-a2a-card.php';
+require_once $agents_api_root . 'src/Connectors/register-agents-chat-context-ability.php';
 require_once $agents_api_root . 'src/Connectors/functions-agents-a2a-tasks.php';
 require_once $agents_api_root . 'src/Connectors/register-agents-dispatch-message-ability.php';
 require_once $agents_api_root . 'src/Workflows/register-workflow-step-types.php';
