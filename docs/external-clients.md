@@ -100,7 +100,7 @@ the URL includes the `rest_route` query string on plain-permalink sites.
 | `A2A-Version` header | Behavior |
 | --- | --- |
 | `1.0` | A2A 1.0 methods and JSON shapes, described below. |
-| absent or empty | Legacy A2A 0.3 (`message/send`, `message/stream`, `tasks/get`, `ListTasks`), kept only for released Studio builds and **scheduled for removal**. New clients must send `1.0`. |
+| `0.3`, absent or empty | Legacy A2A 0.3 (`message/send`, `message/stream`, `tasks/get`, `ListTasks`), kept only for released Studio builds and **scheduled for removal**. New clients must send `1.0`. |
 | anything else | `VersionNotSupportedError` (`-32009`), with `error.data` `[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VERSION_NOT_SUPPORTED","domain":"a2a-protocol.org","metadata":{"requestedVersion":"…","supportedVersions":"1.0"}}]`. |
 
 `tasks/send` and `tasks/sendSubscribe` are not supported in either version.
@@ -283,15 +283,22 @@ discovery and selection are not part of this A2A contract yet.
 running task through the canonical `agents/cancel-chat-run` path and returns the
 Task. A task in a terminal state returns `TaskNotCancelableError` (`-32002`).
 
-#### Listing conversations with `ListTasks`
+#### Listing tasks with `ListTasks`
 
-Call `ListTasks` on the same JSON-RPC endpoint to list readable conversations for
-this agent, newest activity first. Each task's `id` and `contextId` are both the
-session ID, and its state is `TASK_STATE_COMPLETED`. Use `contextId` to filter
-to one session, `status` to filter by state, `pageSize` (1–100, default 50) and
-`pageToken` to paginate, and `historyLength` (default 0, capped at 100) to
-include recent messages. Requests without `A2A-Version` get the same list in the
-legacy 0.3 task shape.
+`ListTasks` lists the caller's own tasks on this agent, most recently updated
+first. Every `id` can be read with `GetTask`. Filter with `contextId`, `status`
+and `statusTimestampAfter`; paginate with `pageSize` (1–100, default 50) and
+`pageToken`. `historyLength` (default 0, capped at 100) and `includeArtifacts`
+(default `false`) add messages and replies. Finished tasks are kept for one day,
+up to the site's 100 most recent, so use `agents/list-tasks` below to list
+conversations.
+
+#### Listing conversations with `agents/list-tasks`
+
+The `agents/list-tasks` ability lists readable conversations for an agent,
+newest activity first, in the legacy 0.3 task shape. Each task's `id` and
+`contextId` are both the session ID, and its state is `completed`. It takes the
+same params as `ListTasks`. Legacy 0.3 `ListTasks` requests return the same list.
 
 To sync, pass `statusTimestampAfter` (ISO 8601, for example
 `2026-01-02T12:00:00Z`). Only tasks whose `status.timestamp` is at or after it
@@ -302,13 +309,11 @@ conversation's latest activity, to the second, so pass the newest
 timestamp; refetch without the filter when `agents/list-channels` shows a new
 channel.
 
-If your caller can only use the Abilities API, run `agents/list-tasks` with GET
-at `/wp-abilities/v1/abilities/agents/list-tasks/run`. Pass the agent slug as
+Run the ability with GET at
+`/wp-abilities/v1/abilities/agents/list-tasks/run`. Pass the agent slug as
 `agent` in the ability input along with any ListTasks params (for example,
 `?input[agent]=support-agent&input[pageSize]=20`, with the brackets URL-encoded).
-The response is the JSON-RPC `result` object (`tasks`, `nextPageToken`,
-`pageSize`, `totalSize`) of a header-less (legacy 0.3) request, without the
-JSON-RPC envelope.
+The response contains `tasks`, `nextPageToken`, `pageSize` and `totalSize`.
 
 For a channel-owned session, `metadata.channel` identifies the channel and its
 immediate parent (for example, a Discord server):
@@ -334,7 +339,8 @@ field does not include stored channel metadata or participant information.
 `data:` frames. Each `result` is a 1.0 `StreamResponse`: a `task` comes first,
 followed by `artifactUpdate` text chunks and/or `statusUpdate` events. The
 stream closes after a terminal state (for example `TASK_STATE_COMPLETED`); 1.0
-has no `final` flag.
+has no `final` flag. A completed reply is always an artifact with the ID
+`<task-id>-reply`, in streams and in `SendMessage` and `GetTask` results.
 
 ```text
 data: {"jsonrpc":"2.0","id":1,"result":{"task":{"id":"run-1","contextId":"ctx-1","status":{"state":"TASK_STATE_WORKING","timestamp":"2026-01-01T00:00:00Z"}}}}
@@ -349,7 +355,7 @@ task: it streams the current `task`, then `statusUpdate` events until the task
 ends or the bounded wait expires. A task already in a terminal state returns
 `UnsupportedOperationError` (`-32004`); call `GetTask` instead.
 
-Legacy 0.3 requests (no `A2A-Version`) keep `message/stream` with
+Legacy 0.3 requests (`A2A-Version: 0.3` or none) keep `message/stream` with
 `kind`-discriminated results (`task`, `artifact-update`, `status-update` with
 `final: true`) until the 0.3 path is removed.
 

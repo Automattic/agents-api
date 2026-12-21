@@ -699,6 +699,23 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
+	 * List an owner's stored chat runs, most recently updated first.
+	 *
+	 * @param array<string,mixed>|null $owner Canonical conversation owner.
+	 * @return list<array<string,mixed>> Normalized runs.
+	 */
+	public static function list_runs( ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null ): array {
+		$runs = array();
+		foreach ( array_reverse( self::state( $workspace )['runs'] ) as $run ) {
+			if ( self::owner_matches( $run['_owner'] ?? '', $owner ) ) {
+				$runs[] = self::normalize_run( $run );
+			}
+		}
+		usort( $runs, static fn( array $a, array $b ): int => (int) strtotime( self::string_value( $b['updated_at'] ?? '' ) ) <=> (int) strtotime( self::string_value( $a['updated_at'] ?? '' ) ) );
+		return $runs;
+	}
+
+	/**
 	 * Request cancellation of a stored chat run.
 	 *
 	 * @param string $run_id Run ID.

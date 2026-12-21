@@ -156,16 +156,16 @@ function agents_chat_jsonrpc_permission( \WP_REST_Request $request ): bool|\WP_E
 /**
  * Resolve the A2A protocol version requested by the `A2A-Version` header (spec §3.6).
  *
- * `1.0` (patch versions are ignored) selects the A2A 1.0 binding. An empty
- * header selects legacy A2A 0.3, which the spec assumes for header-less
- * clients. Any other value is unsupported.
+ * `1.0` (patch versions are ignored) selects the A2A 1.0 binding. `0.3` or an
+ * empty header, which the spec defines as 0.3, selects the legacy binding the
+ * Agent Card also advertises. Any other value is unsupported.
  *
  * @param \WP_REST_Request $request REST request.
  * @return string|null Supported `Major.Minor` version, or null when unsupported.
  */
 function agents_chat_jsonrpc_protocol_version( \WP_REST_Request $request ): ?string {
 	$requested = agents_chat_jsonrpc_requested_version( $request );
-	if ( '' === $requested ) {
+	if ( '' === $requested || 1 === preg_match( '/^0\.3(?:\.\d+)?$/D', $requested ) ) {
 		// Legacy A2A 0.3 for released Studio builds. Remove with the 0.3 path.
 		return AGENTS_A2A_LEGACY_PROTOCOL_VERSION;
 	}
@@ -397,7 +397,7 @@ function agents_chat_jsonrpc_task_reference( array $input, array $params, array 
  * @return array<string,mixed>
  */
 function agents_chat_jsonrpc_list_tasks( $rpc_id, mixed $params, array $scope, string $version = AGENTS_A2A_LEGACY_PROTOCOL_VERSION ): array {
-	$result = agents_a2a_list_tasks_from_params( $params, $scope );
+	$result = agents_a2a_list_tasks_from_params( $params, $scope, $version );
 	if ( is_wp_error( $result ) ) {
 		if ( 'agents_a2a_list_tasks_invalid_params' === $result->get_error_code() ) {
 			return agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS, $result->get_error_message() );
@@ -516,14 +516,44 @@ function agents_chat_jsonrpc_stream( $rpc_id, array $input, string $version = AG
 /**
  * Build a stream result sender that projects legacy-shaped results for the negotiated version.
  *
+ * A 1.0 stream delivers the reply as an artifact: when no chunk was streamed,
+ * the completed status's reply is sent as one artifactUpdate before the status.
+ *
  * @param string|int|null                    $rpc_id  JSON-RPC request id.
  * @param callable(array<string,mixed>):void $write   Frame writer.
  * @param string                             $version Negotiated A2A version.
  * @return \Closure(array<string,mixed>):void
  */
 function agents_chat_jsonrpc_stream_sender( $rpc_id, callable $write, string $version ): \Closure {
-	return static function ( array $result ) use ( $rpc_id, $write, $version ): void {
-		$write( agents_chat_jsonrpc_success_frame( $rpc_id, AGENTS_A2A_PROTOCOL_VERSION === $version ? agents_a2a_v1_stream_response( $result ) : $result ) );
+	$has_artifact = false;
+	return static function ( array $result ) use ( $rpc_id, $write, $version, &$has_artifact ): void {
+		if ( AGENTS_A2A_PROTOCOL_VERSION !== $version ) {
+			$write( agents_chat_jsonrpc_success_frame( $rpc_id, $result ) );
+			return;
+		}
+		$kind = $result['kind'] ?? null;
+		if ( 'artifact-update' === $kind ) {
+			$has_artifact = true;
+		} elseif ( 'status-update' === $kind ) {
+			$status   = is_array( $result['status'] ?? null ) ? $result['status'] : array();
+			$artifact = agents_a2a_reply_artifact( \AgentsAPI\AI\agents_api_scalar_to_string( $result['taskId'] ?? null ), $status );
+			if ( null !== $artifact ) {
+				if ( ! $has_artifact ) {
+					$write( agents_chat_jsonrpc_success_frame( $rpc_id, agents_a2a_v1_stream_response( array(
+						'kind'      => 'artifact-update',
+						'taskId'    => $result['taskId'] ?? '',
+						'contextId' => $result['contextId'] ?? '',
+						'artifact'  => $artifact,
+						'append'    => false,
+						'lastChunk' => true,
+					) ) ) );
+					$has_artifact = true;
+				}
+				unset( $status['message'] );
+				$result['status'] = $status;
+			}
+		}
+		$write( agents_chat_jsonrpc_success_frame( $rpc_id, agents_a2a_v1_stream_response( $result ) ) );
 	};
 }
 

@@ -145,10 +145,11 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
  * Validate A2A ListTasks params and list session-backed tasks for either transport.
  *
  * @param mixed               $params Decoded ListTasks params.
- * @param array<string,mixed> $scope  Canonical request scope.
+ * @param array<string,mixed> $scope   Canonical request scope.
+ * @param string              $version Negotiated A2A version; 1.0 lists runs, 0.3 lists conversations.
  * @return array<string,mixed>|\WP_Error
  */
-function agents_a2a_list_tasks_from_params( mixed $params, array $scope ): array|\WP_Error {
+function agents_a2a_list_tasks_from_params( mixed $params, array $scope, string $version = AGENTS_A2A_LEGACY_PROTOCOL_VERSION ): array|\WP_Error {
 	$defaults = array(
 		'contextId'            => null,
 		'pageSize'             => 50,
@@ -200,6 +201,19 @@ function agents_a2a_list_tasks_from_params( mixed $params, array $scope ): array
 	}
 
 	$context_id = is_string( $params['contextId'] ) ? $params['contextId'] : null;
+	if ( AGENTS_A2A_PROTOCOL_VERSION === $version ) {
+		// Proto3 JSON treats an empty or unspecified filter as unset.
+		return agents_a2a_list_run_tasks(
+			$scope,
+			'' === $context_id ? null : $context_id,
+			'TASK_STATE_UNSPECIFIED' === $status ? null : $status,
+			$page_size,
+			$offset,
+			min( 100, $history_length ),
+			$after,
+			$params['includeArtifacts']
+		);
+	}
 	if ( null !== $status && ! in_array( $status, array( 'TASK_STATE_UNSPECIFIED', 'TASK_STATE_COMPLETED' ), true ) ) {
 		// Listed conversation tasks are always completed.
 		return array(
@@ -210,6 +224,62 @@ function agents_a2a_list_tasks_from_params( mixed $params, array $scope ): array
 		);
 	}
 	return agents_a2a_list_tasks( $scope, $context_id, $page_size, $offset, min( 100, $history_length ), $after );
+}
+
+/**
+ * List the caller's own tasks on this agent, newest update first (A2A 1.0 ListTasks).
+ *
+ * Every id is readable with GetTask. Finished tasks stay listed as long as run
+ * control retains them.
+ *
+ * @param array<string,mixed> $scope          Canonical route scope.
+ * @param string|null         $context_id     Optional context filter.
+ * @param mixed               $status         Optional 1.0 TaskState filter.
+ * @param int                 $page_size      Requested page size.
+ * @param int                 $offset         Offset into the matching tasks.
+ * @param int                 $history_length Maximum number of history messages per task.
+ * @param int|null            $after          Only tasks updated at or after this Unix time.
+ * @param bool                $artifacts      Whether to include artifacts.
+ * @return array<string,mixed>
+ */
+function agents_a2a_list_run_tasks( array $scope, ?string $context_id, mixed $status, int $page_size, int $offset, int $history_length, ?int $after, bool $artifacts ): array {
+	$tasks   = array();
+	$context = agents_a2a_run_context( $scope );
+	$runs    = is_wp_error( $context ) || null === $context['owner'] ? array() : WP_Agent_Chat_Run_Control::list_runs( $context['workspace'], $context['owner'] );
+	foreach ( $runs as $run ) {
+		if ( ( null !== $context_id && $context_id !== $run['session_id'] )
+			|| ( null !== $status && agents_a2a_v1_state( agents_a2a_state( $run['status'] ) ) !== $status )
+			|| ( null !== $after && ( agents_a2a_utc_timestamp( $run['updated_at'] ) ?? 0 ) < $after )
+		) {
+			continue;
+		}
+		// Reads the same agent, ownership and session rules as GetTask.
+		$task = agents_a2a_get_task( agents_api_scalar_to_string( $run['run_id'] ), $scope );
+		if ( null !== $task ) {
+			$tasks[] = $task;
+		}
+	}
+
+	$total = count( $tasks );
+	$page  = array();
+	foreach ( array_slice( $tasks, $offset, $page_size ) as $task ) {
+		$history = array_slice( $task['history'] ?? array(), -max( 1, $history_length ) );
+		unset( $task['history'] );
+		if ( $history_length > 0 && array() !== $history ) {
+			$task['history'] = $history;
+		}
+		$task = agents_a2a_v1_task( $task );
+		if ( ! $artifacts ) {
+			unset( $task['artifacts'] );
+		}
+		$page[] = $task;
+	}
+	return array(
+		'tasks'         => $page,
+		'nextPageToken' => $offset + $page_size < $total ? 'offset:' . ( $offset + $page_size ) : '',
+		'pageSize'      => $page_size,
+		'totalSize'     => $total,
+	);
 }
 
 /**
@@ -770,14 +840,41 @@ function agents_a2a_v1_status( array $status ): array {
 }
 
 /**
- * Project a 0.3 Task onto the 1.0 Task.
+ * Build the reply artifact of a completed task; other states keep their status message.
+ *
+ * A2A 1.0 returns results as artifacts, not messages (spec §3.7). Streams use
+ * the same artifact id.
+ *
+ * @param string       $task_id Task id.
+ * @param array<mixed> $status  Task status.
+ * @return array<string,mixed>|null
+ */
+function agents_a2a_reply_artifact( string $task_id, array $status ): ?array {
+	$state = agents_a2a_v1_state( agents_api_scalar_to_string( $status['state'] ?? null ) );
+	$parts = is_array( $status['message'] ?? null ) ? ( $status['message']['parts'] ?? null ) : null;
+	return 'TASK_STATE_COMPLETED' !== $state || ! is_array( $parts ) || array() === $parts
+		? null
+		: array(
+			'artifactId' => $task_id . '-reply',
+			'parts'      => $parts,
+		);
+}
+
+/**
+ * Project a 0.3 Task onto the 1.0 Task, moving a completed reply into an artifact.
  *
  * @param array<mixed> $task Task.
  * @return array<mixed>
  */
 function agents_a2a_v1_task( array $task ): array {
 	unset( $task['kind'] );
-	$task['status'] = agents_a2a_v1_status( is_array( $task['status'] ?? null ) ? $task['status'] : array() );
+	$status = is_array( $task['status'] ?? null ) ? $task['status'] : array();
+	$reply  = agents_a2a_reply_artifact( agents_api_scalar_to_string( $task['id'] ?? null ), $status );
+	if ( null !== $reply ) {
+		$task['artifacts'] = array_merge( is_array( $task['artifacts'] ?? null ) ? $task['artifacts'] : array(), array( $reply ) );
+		unset( $status['message'] );
+	}
+	$task['status'] = agents_a2a_v1_status( $status );
 	if ( is_array( $task['history'] ?? null ) ) {
 		$task['history'] = array_map(
 			static fn( $message ) => is_array( $message ) ? agents_a2a_v1_message( $message ) : $message,
