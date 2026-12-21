@@ -629,7 +629,7 @@ function agents_chat_jsonrpc_client_context( array $message ): array {
 	$context = \AgentsAPI\AI\agents_api_string_keyed_array( $context );
 	$client  = is_array( $context['client'] ?? null ) ? $context['client'] : array();
 	unset( $context['client'] );
-	foreach ( array( 'name', 'version' ) as $field ) {
+	foreach ( array( 'name', 'label', 'version' ) as $field ) {
 		$value = \AgentsAPI\AI\agents_api_scalar_to_string( $client[ $field ] ?? null );
 		if ( '' !== trim( $value ) ) {
 			$context[ 'client_' . $field ] = $value;
