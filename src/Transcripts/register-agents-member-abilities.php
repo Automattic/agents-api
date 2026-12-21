@@ -199,7 +199,7 @@ function agents_list_members( array $input ): array|\WP_Error {
 	$solo       = ! $channel || 'direct' === ( WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $context['owner']['key'] )['kind'] ?? null )
 		? agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' )
 		: '';
-	$members = $store->resolve( $scopes, $solo );
+	$members    = $store->resolve( $scopes, $solo );
 	return null === $members ? agents_member_store_unavailable() : array( 'members' => $members );
 }
 

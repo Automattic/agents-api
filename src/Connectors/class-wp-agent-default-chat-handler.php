@@ -313,7 +313,7 @@ class WP_Agent_Default_Chat_Handler {
 						static function ( array $message ) use ( $agent_slug, $user_id, $routed, $run_id ): array {
 							$message = WP_Agent_Message::with_turn_author( $message, $agent_slug, $user_id );
 							if ( $routed ) {
-								$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+								$metadata            = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
 								$message['metadata'] = array( '_agents_chat_run_id' => $run_id ) + $metadata;
 							}
 							return $message;

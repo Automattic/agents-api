@@ -116,9 +116,9 @@ class WP_Agent_Chat_Run_Control {
 			}
 		}
 
-		$owner         = $principal instanceof WP_Agent_Execution_Principal ? $principal->conversation_owner() : null;
-		$store         = WP_Agent_Conversation_Sessions::get_store( WP_Agent_Run_Control::string_keyed_array( $input ) );
-		$session_id    = self::string_value( $input['session_id'] ?? '' );
+		$owner      = $principal instanceof WP_Agent_Execution_Principal ? $principal->conversation_owner() : null;
+		$store      = WP_Agent_Conversation_Sessions::get_store( WP_Agent_Run_Control::string_keyed_array( $input ) );
+		$session_id = self::string_value( $input['session_id'] ?? '' );
 		if ( $allow_member_append && '' !== $session_id && null !== $store && $principal instanceof WP_Agent_Execution_Principal ) {
 			$site_scope = $workspace ?? WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' );
 			$owner      = WP_Agent_Conversation_Sessions::member_session_owner( $store, $session_id, $site_scope, $principal ) ?? $owner;
@@ -493,7 +493,10 @@ class WP_Agent_Chat_Run_Control {
 				static function ( array $state ) use ( $run_id, $continuation ): array {
 					$run = $state['runs'][ $run_id ] ?? null;
 					if ( ! is_array( $run ) || isset( $run['_continuation'] ) ) {
-						return array( 'state' => $state, 'result' => null );
+						return array(
+							'state'  => $state,
+							'result' => null,
+						);
 					}
 					$run['_continuation'] = $continuation;
 					if ( self::is_terminal_status( $run['status'] ?? null ) ) {
@@ -502,7 +505,10 @@ class WP_Agent_Chat_Run_Control {
 						return $ready;
 					}
 					$state['runs'][ $run_id ] = $run;
-					return array( 'state' => $state, 'result' => true );
+					return array(
+						'state'  => $state,
+						'result' => true,
+					);
 				},
 				$workspace,
 				null === $workspace && ( ! class_exists( '\wpdb' ) || self::run_is_unowned( $run_id, $workspace ) )
@@ -530,7 +536,10 @@ class WP_Agent_Chat_Run_Control {
 			$view['_continuation']        = $run['_continuation'] ?? null;
 			unset( $state['runs'][ self::string_value( $view['run_id'] ) ]['_continuation'] );
 		}
-		return array( 'state' => $state, 'result' => $view );
+		return array(
+			'state'  => $state,
+			'result' => $view,
+		);
 	}
 
 	/**
