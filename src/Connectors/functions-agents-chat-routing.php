@@ -261,7 +261,7 @@ function agents_chat_run_responders( array $input, array $context, array $turns,
 	);
 	$responders = array();
 	while ( array() !== $turns ) {
-		$turn = array_shift( $turns );
+		$turn          = array_shift( $turns );
 		$runtime_input = array_replace( $input, array(
 			'agent'                  => $turn['agent_slug'],
 			'run_id'                 => $turn['run_id'],
