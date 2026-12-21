@@ -495,17 +495,15 @@ function agents_append_conversation_session( array $input ) {
 		}
 	}
 	unset( $item );
-	if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
-		$channels = $trusted && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Owner_Access::store() : null;
-		$appended = $store->append_messages_with_owner(
-			$session_id,
-			$page,
-			$owner,
-			null === $channels ? null : static fn( array $messages ): bool => $channels->record_message_authors( (int) $owner['key'], array_values( $messages ) )
-		);
-	} else {
-		$appended = $store->append_messages( $session_id, $page );
-	}
+	$channels = $store instanceof WP_Agent_Table_Conversation_Store && $trusted && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Owner_Access::store() : null;
+	$appended = WP_Agent_Conversation_Events::append(
+		$store,
+		$session_id,
+		$page,
+		run: array( 'metadata' => array( 'message_author_user_id' => $trusted ? 0 : $context['principal']->acting_user_id ) ),
+		owner: $owner,
+		record_authors: null === $channels ? null : static fn( array $messages ): bool => $channels->record_message_authors( (int) $owner['key'], array_values( $messages ) )
+	);
 	if ( ! $appended ) {
 		return new \WP_Error( 'agents_conversation_session_append_failed', 'The conversation session store did not append the messages.' );
 	}

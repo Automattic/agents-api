@@ -213,11 +213,11 @@ class WP_Agent_Conversation_Loop {
 		// guard below must let this specific throw keep escaping rather than
 		// convert it into a structured failure result.
 		$loop_contract_error = null;
+		$conversation_store  = ( $context['conversation_store'] ?? null ) instanceof \AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store ? $context['conversation_store'] : null;
 
 		try {
 			if ( '' !== $run_id && '' !== $lock_session_id ) {
-				$conversation_store = ( $context['conversation_store'] ?? null ) instanceof \AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store ? $context['conversation_store'] : null;
-				$run_metadata       = array(
+				$run_metadata = array(
 					'source'       => 'conversation_loop',
 					'_claim_token' => WP_Agent_Run_Control::string_value( $context['_agents_run_claim_token'] ?? '' ),
 				);
@@ -640,7 +640,7 @@ class WP_Agent_Conversation_Loop {
 
 			if ( '' !== $run_id && '' !== $lock_session_id ) {
 				$requested_status = WP_Agent_Run_Outcome::run_control_status( $final_result );
-				$finished_run     = self::finish_run_or_throw( $run_id, $requested_status, $run_workspace );
+				$finished_run     = self::finish_run_or_throw( $run_id, $requested_status, $run_workspace, $conversation_store );
 				$authoritative    = WP_Agent_Chat_Run_Control::normalize_status( $finished_run['status'] ?? null );
 
 				// A cancellation that commits after the candidate result was built wins the
@@ -1435,8 +1435,8 @@ class WP_Agent_Conversation_Loop {
 	 *
 	 * @return array<string,mixed> Authoritative stored run.
 	 */
-	private static function finish_run_or_throw( string $run_id, string $status, ?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope $workspace ): array {
-		$finished = WP_Agent_Chat_Run_Control::finish_run( $run_id, $status, $workspace );
+	private static function finish_run_or_throw( string $run_id, string $status, ?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope $workspace, ?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store $store = null ): array {
+		$finished = WP_Agent_Chat_Run_Control::finish_run( $run_id, $status, $workspace, conversation_store: $store );
 		if ( is_wp_error( $finished ) ) {
 			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Preserve the store error as exception text, not HTML.
 			throw new WP_Agent_Run_Control_Store_Exception( $finished->get_error_message() );

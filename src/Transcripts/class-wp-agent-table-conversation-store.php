@@ -352,8 +352,11 @@ UNIQUE KEY session_sequence (session_id,sequence)
 	 * @param list<array<string,mixed>>        $messages Items to append.
 	 * @param array{type:string,key:string}|null $owner Expected owner, when authorized by an ability.
 	 * @param callable(list<mixed>):bool|null $record_authors Optional trusted participant write.
+	 * @param list<array<string,mixed>>|null $appended Items accepted by the committed append.
+	 * @param-out list<array<string,mixed>> $appended
 	 */
-	public function append_messages_with_owner( string $session_id, array $messages, ?array $owner = null, ?callable $record_authors = null ): bool {
+	public function append_messages_with_owner( string $session_id, array $messages, ?array $owner = null, ?callable $record_authors = null, ?array &$appended = null ): bool {
+		$appended = array();
 		if ( count( $messages ) > 100 ) {
 			return false;
 		}
@@ -361,8 +364,9 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			return null !== $this->find_row( $session_id );
 		}
 
-		return $this->transaction(
-			function () use ( $session_id, $messages, $owner, $record_authors ): bool {
+		$inserted = array();
+		$written  = $this->transaction(
+			function () use ( $session_id, $messages, $owner, $record_authors, &$inserted ): bool {
 				$row = $this->lock_transcript_row( $session_id );
 				if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time()
 					|| ( null !== $owner && ( $row['owner_type'] !== $owner['type'] || $row['owner_key'] !== $owner['key'] ) ) ) {
@@ -403,10 +407,19 @@ UNIQUE KEY session_sequence (session_id,sequence)
 				if ( 1 !== $this->execute( $db->prepare( 'UPDATE %i SET message_count = message_count + %d, updated_gmt = %s, last_activity_gmt = %s WHERE id = %d', $this->table_name(), count( $messages ), $now, $now, $id ) ) ) {
 					return false;
 				}
-				return $this->insert_message_tail( $id, self::int_value( $count ), $messages, $now )
+				$inserted = $messages;
+				foreach ( $inserted as &$message ) {
+					if ( ! is_string( $message['id'] ?? null ) || '' === $message['id'] ) {
+						$message['id'] = self::uuid4();
+					}
+				}
+				unset( $message );
+				return $this->insert_message_tail( $id, self::int_value( $count ), $inserted, $now )
 					&& ( null === $record_authors || $record_authors( $messages ) );
 			}
 		);
+		$appended = $written ? $inserted : array();
+		return $written;
 	}
 
 	/**

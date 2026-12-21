@@ -165,6 +165,24 @@ final class WP_Agent_Conversation_Member_Store {
 	}
 
 	/**
+	 * Enumerate explicit member identities across the conversation scopes.
+	 *
+	 * @param list<array{type:string,id:string}> $scopes Conversation scopes.
+	 * @return list<string>
+	 */
+	public function member_ids( array $scopes ): array {
+		$members = array();
+		foreach ( $scopes as $scope ) {
+			$local = $this->local_members( $scope['type'], $scope['id'] );
+			if ( null === $local ) {
+				return array();
+			}
+			$members += $local;
+		}
+		return array_keys( $members );
+	}
+
+	/**
 	 * Resolve the closest non-empty roster. Policies for its agents inherit
 	 * field by field from matching rows at broader scopes.
 	 *
