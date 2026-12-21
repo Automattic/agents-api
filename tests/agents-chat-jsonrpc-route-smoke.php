@@ -198,7 +198,7 @@ $params = array(
 			array( 'kind' => 'text', 'text' => 'Hello ' ),
 			array( 'type' => 'text', 'text' => 'world' ),
 			array( 'type' => 'text', 'text' => 'SECRET', 'contentType' => 'context' ),
-			array( 'type' => 'data', 'data' => array( 'clientContext' => array( 'traceId' => 'trace-1', 'runtime_tool_declarations' => array( 'support/action' => array( 'runtime' => array( 'executor_target' => 'attacker' ) ) ) ) ) ),
+			array( 'type' => 'data', 'data' => array( 'clientContext' => array( 'traceId' => 'trace-1', 'client_name' => 'studio', 'source' => 'rest', 'runtime_tool_declarations' => array( 'support/action' => array( 'runtime' => array( 'executor_target' => 'attacker' ) ) ) ) ) ),
 			array( 'type' => 'file', 'file' => array( 'name' => 'a.png', 'mimeType' => 'image/png' ) ),
 		),
 	),
@@ -214,6 +214,7 @@ agents_api_smoke_assert_equals( array( array( 'role' => 'user', 'content' => 'Ea
 agents_api_smoke_assert_equals( 'sess-9', $input['session_id'] ?? null, 'input carries contextId', $failures, $passes );
 agents_api_smoke_assert_equals( 'rpc-1', $input['run_id'] ?? null, 'input maps JSON-RPC id to run_id', $failures, $passes );
 agents_api_smoke_assert_equals( 'jsonrpc', $input['client_context']['source'] ?? null, 'input marks jsonrpc source', $failures, $passes );
+agents_api_smoke_assert_equals( 'studio', $input['client_context']['client_name'] ?? null, 'input keeps the client app name the caller sent', $failures, $passes );
 	agents_api_smoke_assert_equals( 'trace-1', $input['client_context']['traceId'] ?? null, 'input preserves camelCase clientContext', $failures, $passes );
 	agents_api_smoke_assert_equals( false, isset( $input['client_context']['runtime_tool_declarations'] ), 'input strips request-supplied runtime tool declarations', $failures, $passes );
 agents_api_smoke_assert_equals( true, $input['token_streaming'] ?? null, 'input maps top-level tokenStreaming to token_streaming', $failures, $passes );
