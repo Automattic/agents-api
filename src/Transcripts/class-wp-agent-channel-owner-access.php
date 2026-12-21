@@ -63,7 +63,7 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		if ( null === $store || WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 			return array();
 		}
-		$ids = $store->participant_channel_ids( self::identities( $principal ) );
+		$ids  = $store->participant_channel_ids( self::identities( $principal ) );
 		$site = $store->site_channel_ids();
 		if ( array() !== $site && self::is_site_user( $principal ) ) {
 			$ids = array_merge( $ids, $site );
