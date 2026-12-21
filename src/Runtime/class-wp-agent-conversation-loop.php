@@ -124,9 +124,12 @@ class WP_Agent_Conversation_Loop {
 		$principal             = $request->principal();
 		$run_workspace         = $request->workspace();
 		$run_owner             = $principal instanceof WP_Agent_Execution_Principal ? $principal->conversation_owner() : null;
-		$claimed_owner = $context['_agents_run_owner'] ?? null;
+		$claimed_owner         = $context['_agents_run_owner'] ?? null;
 		if ( is_array( $claimed_owner ) && is_string( $claimed_owner['type'] ?? null ) && is_string( $claimed_owner['key'] ?? null ) && WP_Agent_Chat_Run_Control::is_active_run_claim( $context['run_id'] ?? '', $context['_agents_run_claim_token'] ?? '' ) ) {
-			$run_owner = array( 'type' => $claimed_owner['type'], 'key' => $claimed_owner['key'] );
+			$run_owner = array(
+				'type' => $claimed_owner['type'],
+				'key'  => $claimed_owner['key'],
+			);
 		}
 		if ( $principal instanceof WP_Agent_Execution_Principal && ! isset( $context['principal'] ) ) {
 			// Thread the resolved execution principal into the run context so it

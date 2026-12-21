@@ -120,14 +120,25 @@ final class WP_Agent_Conversation_Member_Store {
 	 * @return list<array{type:string,id:string}>
 	 */
 	public static function scopes( array $owner, string $session_id = '' ): array {
-		$scopes = '' === $session_id ? array() : array( array( 'type' => 'session', 'id' => $session_id ) );
+		$scopes = '' === $session_id ? array() : array(
+			array(
+				'type' => 'session',
+				'id'   => $session_id,
+			),
+		);
 		if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ) {
 			$id       = $owner['key'];
-			$scopes[] = array( 'type' => 'channel', 'id' => $id );
+			$scopes[] = array(
+				'type' => 'channel',
+				'id'   => $id,
+			);
 			$channel  = WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $id );
 			$parent   = agents_conversation_sessions_int_value( $channel['parent_id'] ?? 0 );
 			if ( $parent > 0 && (string) $parent !== $id ) {
-				$scopes[] = array( 'type' => 'channel', 'id' => (string) $parent );
+				$scopes[] = array(
+					'type' => 'channel',
+					'id'   => (string) $parent,
+				);
 			}
 		}
 		return $scopes;

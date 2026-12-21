@@ -687,7 +687,7 @@ function agents_chat_jsonrpc_agent_message( string $text, string $run_id, string
  */
 function agents_chat_jsonrpc_result_frame( $rpc_id, array $task, array $output = array() ): array {
 	if ( isset( $output['responders'] ) ) {
-		$metadata = is_array( $task['metadata'] ?? null ) ? $task['metadata'] : array();
+		$metadata         = is_array( $task['metadata'] ?? null ) ? $task['metadata'] : array();
 		$task['metadata'] = array(
 			'responders'       => $output['responders'],
 			'message_appended' => $output['message_appended'] ?? false,

@@ -32,7 +32,10 @@ function agents_chat_mentions_schema(): array {
 			'type'       => 'object',
 			'required'   => array( 'type', 'id' ),
 			'properties' => array(
-				'type' => array( 'type' => 'string', 'enum' => array( 'agent', 'user' ) ),
+				'type' => array(
+					'type' => 'string',
+					'enum' => array( 'agent', 'user' ),
+				),
 				'id'   => array( 'type' => array( 'string', 'integer' ) ),
 			),
 		),
@@ -50,7 +53,10 @@ function agents_chat_mentions( mixed $value ): array {
 		$type = is_array( $entry ) ? $entry['type'] ?? null : null;
 		$id   = is_array( $entry ) ? $entry['id'] ?? null : null;
 		if ( in_array( $type, array( 'agent', 'user' ), true ) && ( is_string( $id ) || is_int( $id ) ) && WP_Agent_Response_Policy::is_member( $type . ':' . $id ) ) {
-			$mentions[] = array( 'type' => $type, 'id' => (string) $id );
+			$mentions[] = array(
+				'type' => $type,
+				'id'   => (string) $id,
+			);
 		}
 	}
 	return $mentions;
@@ -89,7 +95,12 @@ function agents_chat_routing_context( array $input, array $context ) {
 	if ( ! is_array( $session['messages'] ?? null ) ) {
 		return new \WP_Error( 'agents_chat_run_session_unreadable', 'The conversation transcript could not be read.' );
 	}
-	return array( 'roster' => $roster, 'scope' => $scope, 'members' => $members, 'messages' => $session['messages'] );
+	return array(
+		'roster'   => $roster,
+		'scope'    => $scope,
+		'members'  => $members,
+		'messages' => $session['messages'],
+	);
 }
 
 /**
@@ -139,7 +150,10 @@ function agents_chat_response_plan( array $input, array $routing, array $facts, 
 	}
 	$allowed = array_column( $turns, 'agent_slug' );
 	$add     = array_values( array_filter( $decision['to_add'], static fn( array $entry ): bool => in_array( substr( $entry['member'], 6 ), $allowed, true ) ) );
-	return array( 'turns' => $turns, 'add' => $add );
+	return array(
+		'turns' => $turns,
+		'add'   => $add,
+	);
 }
 
 /**
@@ -151,26 +165,29 @@ function agents_chat_response_plan( array $input, array $routing, array $facts, 
  * @return array<string,mixed>|\WP_Error
  */
 function agents_chat_route_message( array $input, array $context, array $routing ) {
-	$principal  = $context['principal'];
-	$is_agent   = $principal instanceof WP_Agent_Execution_Principal && WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source;
-	$agent      = $is_agent ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal ) : null;
-	$user_id    = $principal instanceof WP_Agent_Execution_Principal && ! $is_agent ? $principal->acting_user_id : 0;
-	$user       = $user_id > 0 && function_exists( 'get_userdata' ) ? get_userdata( $user_id ) : null;
-	$mentions   = agents_chat_mentions( $input['mentions'] ?? null );
-	$facts      = array(
+	$principal = $context['principal'];
+	$is_agent  = $principal instanceof WP_Agent_Execution_Principal && WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source;
+	$agent     = $is_agent ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal ) : null;
+	$user_id   = $principal instanceof WP_Agent_Execution_Principal && ! $is_agent ? $principal->acting_user_id : 0;
+	$user      = $user_id > 0 && function_exists( 'get_userdata' ) ? get_userdata( $user_id ) : null;
+	$mentions  = agents_chat_mentions( $input['mentions'] ?? null );
+	$facts     = array(
 		'author'   => $is_agent ? 'agent:' . $agent : 'user:' . $user_id,
 		'roles'    => $user instanceof \WP_User ? array_values( $user->roles ) : array(),
 		'is_owner' => $principal instanceof WP_Agent_Execution_Principal && $principal->conversation_owner() === $context['owner'],
 		'mentions' => $mentions,
 	);
-	$plan = $is_agent && null === $agent ? array( 'turns' => array(), 'add' => array() ) : agents_chat_response_plan( $input, $routing, $facts, 0 );
+	$plan      = $is_agent && null === $agent ? array(
+		'turns' => array(),
+		'add'   => array(),
+	) : agents_chat_response_plan( $input, $routing, $facts, 0 );
 
 	$messages = WP_Agent_Default_Chat_Handler::input_messages( agents_chat_string_keyed_array( $input ) );
 	if ( is_wp_error( $messages ) ) {
 		return $messages;
 	}
 	foreach ( $messages as &$message ) {
-		$message = WP_Agent_Message::with_turn_author( $message, '', $user_id );
+		$message  = WP_Agent_Message::with_turn_author( $message, '', $user_id );
 		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
 		unset( $metadata['mentions'], $metadata['_agents_chat_run_id'] );
 		if ( null !== $agent ) {
@@ -199,7 +216,12 @@ function agents_chat_route_message( array $input, array $context, array $routing
 	if ( array() === $plan['turns'] ) {
 		return agents_chat_run_claimed(
 			$input,
-			static fn() => $prepare() ?? array( 'session_id' => $input['session_id'], 'reply' => '', 'responders' => array(), 'message_appended' => true ),
+			static fn() => $prepare() ?? array(
+				'session_id'       => $input['session_id'],
+				'reply'            => '',
+				'responders'       => array(),
+				'message_appended' => true,
+			),
 			$context
 		);
 	}
@@ -233,9 +255,13 @@ function agents_chat_add_members( array $routing, array $add ): bool {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_chat_run_responders( array $input, array $context, array $turns, ?callable $prepare = null ) {
-	$output     = array( 'session_id' => $input['session_id'], 'reply' => '' );
+	$output     = array(
+		'session_id' => $input['session_id'],
+		'reply'      => '',
+	);
 	$responders = array();
-	while ( null !== ( $turn = array_shift( $turns ) ) ) {
+	while ( array() !== $turns ) {
+		$turn = array_shift( $turns );
 		$runtime_input = array_replace( $input, array(
 			'agent'                  => $turn['agent_slug'],
 			'run_id'                 => $turn['run_id'],
@@ -243,7 +269,7 @@ function agents_chat_run_responders( array $input, array $context, array $turns,
 			'_agents_routed_turn'    => true,
 			'_agents_original_agent' => $input['agent'],
 		) );
-		$result = agents_chat_dispatch_turn( $runtime_input, $context, $prepare );
+		$result        = agents_chat_dispatch_turn( $runtime_input, $context, $prepare );
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
@@ -252,8 +278,13 @@ function agents_chat_run_responders( array $input, array $context, array $turns,
 		if ( WP_Agent_Chat_Run_Control::STATUS_QUEUED === $status ) {
 			$result['status'] = WP_Agent_Run_Outcome::STATUS_PENDING;
 		}
-		$output = array() === $responders ? $result + $output : $output;
-		$responders[]  = array( 'agent_slug' => $turn['agent_slug'], 'run_id' => $turn['run_id'], 'reply' => $result['reply'] ?? '', 'status' => $status );
+		$output       = array() === $responders ? $result + $output : $output;
+		$responders[] = array(
+			'agent_slug' => $turn['agent_slug'],
+			'run_id'     => $turn['run_id'],
+			'reply'      => $result['reply'] ?? '',
+			'status'     => $status,
+		);
 		if ( ! WP_Agent_Chat_Run_Control::is_terminal_status( $status ) ) {
 			$deferred = $input;
 			unset( $deferred['conversation_store'], $deferred['message'], $deferred['input_messages'], $deferred['history'], $deferred['attachments'], $deferred['mentions'] );
@@ -269,7 +300,11 @@ function agents_chat_run_responders( array $input, array $context, array $turns,
 				return $pending;
 			}
 			foreach ( $turns as $next ) {
-				$responders[] = array( 'agent_slug' => $next['agent_slug'], 'run_id' => $next['run_id'], 'status' => WP_Agent_Chat_Run_Control::STATUS_QUEUED );
+				$responders[] = array(
+					'agent_slug' => $next['agent_slug'],
+					'run_id'     => $next['run_id'],
+					'status'     => WP_Agent_Chat_Run_Control::STATUS_QUEUED,
+				);
 			}
 			break;
 		}
@@ -308,15 +343,21 @@ function agents_chat_routed_status( array $result ): string {
 function agents_chat_record_reply( array $input, array $context, array $result ) {
 	if ( true === ( $input['judge'] ?? false ) && true === ( $result['declined'] ?? false ) ) {
 		unset( $result['run_outcome'] );
-		return array_replace( $result, array( 'reply' => '', 'status' => 'completed', 'completed' => true, 'messages' => array() ) );
+		return array_replace( $result, array(
+			'reply'     => '',
+			'status'    => 'completed',
+			'completed' => true,
+			'messages'  => array(),
+		) );
 	}
-	if ( WP_Agent_Chat_Run_Control::STATUS_COMPLETED !== agents_chat_routed_status( $result ) || '' === ( $reply = agents_chat_optional_string( $result['reply'] ?? null ) ?? '' ) ) {
+	$reply = agents_chat_optional_string( $result['reply'] ?? null ) ?? '';
+	if ( WP_Agent_Chat_Run_Control::STATUS_COMPLETED !== agents_chat_routed_status( $result ) || '' === $reply ) {
 		return $result;
 	}
-	$store    = $context['conversation_store'];
-	$id       = agents_chat_optional_string( $input['session_id'] ?? null );
-	$run_id   = agents_chat_optional_string( $input['run_id'] ?? null );
-	$token    = agents_chat_optional_string( $input['_agents_run_claim_token'] ?? null );
+	$store  = $context['conversation_store'];
+	$id     = agents_chat_optional_string( $input['session_id'] ?? null );
+	$run_id = agents_chat_optional_string( $input['run_id'] ?? null );
+	$token  = agents_chat_optional_string( $input['_agents_run_claim_token'] ?? null );
 	if ( null === $store || null === $id || null === $run_id || null === $token ) {
 		return new \WP_Error( 'agents_chat_run_session_unreadable', 'The reply has no claimed conversation session.' );
 	}
@@ -329,7 +370,7 @@ function agents_chat_record_reply( array $input, array $context, array $result )
 		}
 	}
 	$message = WP_Agent_Message::text( 'assistant', $reply, array( 'mentions' => agents_chat_mentions( $result['mentions'] ?? null ) ) );
-	$write = WP_Agent_Chat_Run_Control::append_run_messages( $run_id, $token, array( $message ), $context['workspace'], $store );
+	$write   = WP_Agent_Chat_Run_Control::append_run_messages( $run_id, $token, array( $message ), $context['workspace'], $store );
 	return is_wp_error( $write ) ? $write : $result;
 }
 
@@ -364,7 +405,10 @@ function agents_chat_reply_turns( array $input, array $context, array $turn ): a
 	if ( array() === $mentions ) {
 		return array();
 	}
-	$plan = agents_chat_response_plan( $input, $routing, array( 'author' => 'agent:' . $turn['agent_slug'], 'mentions' => $mentions ), $turn['depth'] + 1 );
+	$plan = agents_chat_response_plan( $input, $routing, array(
+		'author'   => 'agent:' . $turn['agent_slug'],
+		'mentions' => $mentions,
+	), $turn['depth'] + 1 );
 	return agents_chat_add_members( $routing, $plan['add'] ) ? $plan['turns'] : array();
 }
 

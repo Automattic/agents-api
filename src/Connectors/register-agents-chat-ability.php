@@ -131,7 +131,7 @@ function agents_chat_dispatch( array $input ) {
 		$input['principal']             = $principal->to_array();
 	}
 
-	$trusted = ! $serialized_principal || (bool) apply_filters( 'agents_chat_runtime_principal_permission', false, $principal, $input );
+	$trusted     = ! $serialized_principal || (bool) apply_filters( 'agents_chat_runtime_principal_permission', false, $principal, $input );
 	$run_context = WP_Agent_Chat_Run_Control::context_from_input( $run_context_input, $trusted );
 	if ( is_wp_error( $run_context ) ) {
 		do_action( 'agents_chat_dispatch_failed', $run_context->get_error_code(), $input );
@@ -270,7 +270,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		do_action( 'agents_chat_dispatch_failed', $invalid_run_id->get_error_code(), $input );
 		return $invalid_run_id;
 	}
-	$input['_agents_run_owner']      = $run_context['owner'];
+	$input['_agents_run_owner']       = $run_context['owner'];
 	$run_claim_token                  = WP_Agent_Chat_Run_Control::generate_run_id( 'claim_' );
 	$input['_agents_run_claim_token'] = $run_claim_token;
 
@@ -282,7 +282,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		$metadata['judge']       = true === ( $input['judge'] ?? false );
 	}
 	if ( ! empty( $input['_a2a_turn'] ) ) {
-		$metadata['a2a_turn'] = true;
+		$metadata['a2a_turn']      = true;
 		$metadata['a2a_addressee'] = agents_chat_optional_string( $input['_agents_original_agent'] ?? null ) ?? $agent;
 	}
 	if ( $run_context['principal'] instanceof WP_Agent_Execution_Principal ) {
