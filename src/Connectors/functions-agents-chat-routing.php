@@ -129,8 +129,8 @@ function agents_chat_transcript_authors( array $messages ): array {
  *
  * @param array<mixed> $input Original chat input.
  * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,messages:array<mixed>} $routing Resolved roster and transcript.
- * @param array{author:string,mentions:list<array{type:string,id:string}>,roles?:list<string>,is_owner?:bool} $facts Trusted message facts.
- * @param int $depth Mention depth.
+ * @param array{author:string,mentions:list<array{type:string,id:string}>,roles?:list<string>,is_owner?:bool,hops?:int,hop_limit?:int} $facts Trusted message facts.
+ * @param int $depth Agent-triggered hops since the user message.
  * @return array{turns:list<array{agent_slug:string,run_id:string,judge:bool,depth:int}>,add:list<array{member:string,policy:array{respond:string}}>}
  */
 function agents_chat_response_plan( array $input, array $routing, array $facts, int $depth ): array {
@@ -311,6 +311,7 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 			'judge'                  => $turn['judge'],
 			'_agents_routed_turn'    => true,
 			'_agents_reply_to_agent' => $turn['depth'] > 0,
+			'_agents_hops'           => $turn['depth'],
 			'_agents_original_agent' => $turn_input['agent'],
 		) );
 		$result        = agents_chat_dispatch_turn( $runtime_input, $turn_context, $prepare, $pending_ingress, $previous );
@@ -435,12 +436,14 @@ function agents_chat_record_reply( array $input, array $context, array $result )
  * @return list<array{agent_slug:string,run_id:string,judge:bool,depth:int}>
  */
 function agents_chat_reply_turns( array $input, array $context, array $turn ): array {
-	/** @param int $max_depth Maximum number of agent-to-agent hops after a user turn. */
-	$max_depth = apply_filters( 'agents_chat_mention_depth_limit', 3 );
-	if ( $turn['depth'] >= max( 0, $max_depth ) ) {
-		return array();
-	}
-	$routing = agents_chat_routing_context( $input, $context );
+	/**
+	 * Maximum number of agent-triggered hops after each user message.
+	 *
+	 * @param int          $hop_limit Hop limit.
+	 * @param array<mixed> $input     Chat input, including session_id for per-conversation limits.
+	 */
+	$hop_limit = (int) apply_filters( 'agents_chat_mention_depth_limit', WP_Agent_Response_Router::DEFAULT_HOP_LIMIT, $input );
+	$routing   = agents_chat_routing_context( $input, $context );
 	if ( ! is_array( $routing ) ) {
 		return array();
 	}
@@ -454,12 +457,12 @@ function agents_chat_reply_turns( array $input, array $context, array $turn ): a
 			$mentions = array_merge( $mentions, agents_chat_mentions( $metadata['mentions'] ?? null ) );
 		}
 	}
-	if ( array() === $mentions ) {
-		return array();
-	}
+	// The router applies each member's `agents` policy and stops the chain at the hop limit.
 	$plan = agents_chat_response_plan( $input, $routing, array(
-		'author'   => 'agent:' . $turn['agent_slug'],
-		'mentions' => $mentions,
+		'author'    => 'agent:' . $turn['agent_slug'],
+		'mentions'  => $mentions,
+		'hops'      => $turn['depth'],
+		'hop_limit' => max( 0, $hop_limit ),
 	), $turn['depth'] + 1 );
 	return agents_chat_add_members( $routing, $plan['add'] ) ? $plan['turns'] : array();
 }

@@ -16,6 +16,7 @@ final class WP_Agent_Response_Policy {
 		'continue' => array( 'eligible', 'starter', 'participants', 'mention', 'judge' ),
 		'join'     => array( 'mention', 'message', 'never' ),
 		'other'    => array( 'context', 'ignore' ),
+		'agents'   => array( 'mention', 'message', 'never' ),
 	);
 
 	public static function is_member( string $member ): bool {
@@ -96,6 +97,7 @@ final class WP_Agent_Response_Policy {
 			'continue' => 'eligible',
 			'join'     => 'mention',
 			'other'    => 'ignore',
+			'agents'   => 'mention',
 		);
 	}
 }

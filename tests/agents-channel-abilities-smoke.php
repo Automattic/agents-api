@@ -309,7 +309,7 @@ $assert( 'agents_member_invalid_policy', $run( 'update-member', $session_scope +
 $GLOBALS['channel_smoke_user'] = 2;
 $GLOBALS['channel_smoke_links'][2][] = array( 'connector' => 'discord', 'external_user_id' => $author );
 $assert( 'permission_denied', $run( 'update-member', $session_scope + $set_a ), 'linked reader cannot change membership' );
-$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention' ) ) ), $run( 'list-members', $session_scope )['members'], 'linked reader sees policy merged across all four levels' );
+$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ) ) ), $run( 'list-members', $session_scope )['members'], 'linked reader sees policy merged across all four levels' );
 $solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
 $solo_scope = $member_scope( 'session', $solo['session_id'] );
 $assert( 'always', $run( 'list-members', $solo_scope )['members'][0]['policy']['respond'], 'empty 1:1 session defaults to always' );
@@ -389,6 +389,16 @@ $reply_mentions = array( 'bot-a' => array( $mention( 'bot-b' ) ), 'bot-b' => arr
 $called = array();
 $run( 'chat', $chat + array( 'message' => 'bounded chain' ) );
 $assert( array( 'bot-a', 'bot-b', 'bot-a', 'bot-b' ), $called, 'structured reply mentions route up to three hops' );
+
+// An editor set to `agents: message` reviews every writer reply without a mention.
+$reply_mentions = array();
+$called = array();
+$run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'always', 'agents' => 'message', 'who' => array( 'agent:bot-a' ) ) ) );
+$result = $run( 'chat', $chat + array( 'message' => 'writer then editor' ) );
+$assert( array( 'bot-a', 'bot-b' ), $called, 'agents: message answers the writer reply' );
+$editor_run = is_array( $result ) ? AgentsAPI\AI\WP_Agent_Chat_Run_Control::get_run( $result['responders'][1]['run_id'] ?? '', null, array( 'type' => 'user', 'key' => '1' ) ) : null;
+$assert( 1, $editor_run['metadata']['hops'] ?? null, 'the editor run records its hop count' );
+$run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'mention' ) ) );
 
 $reply_mentions = array();
 $called = array();

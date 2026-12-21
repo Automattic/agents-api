@@ -118,12 +118,19 @@ management access. Removing the entry revokes that grant. Owners and observed
 channel participants keep their existing access.
 
 The closest non-empty roster wins. For each agent on that roster, the flat
-policy fields (`respond`, `who`, `start`, `continue`, `join`, `other`) inherit
+policy fields (`respond`, `who`, `start`, `continue`, `join`, `other`, `agents`) inherit
 independently from session → thread → parent channel → site. Deleting the last
 local entry restores inheritance. Set site defaults in the
 `agents_api_default_response_policy` option or filter. Explicit agents default
 to `respond: mention`; an otherwise unconfigured 1:1 session lists its starting
 agent as `respond: always`.
+
+`agents` sets what a message from another agent can trigger: `mention` (the
+default) answers only when this agent is mentioned, `message` answers any agent
+message that otherwise passes `respond`, `who`, and `continue`, and `never`
+ignores agent messages even when mentioned. For example, an editor with
+`respond: always`, `agents: message`, and `who: ["agent:writer"]` reviews every
+reply from the writer agent.
 
 On an explicit roster, `agents/chat` uses the message author, prior transcript
 authors, and structured `mentions: [{type, id}]` to choose responders. The A2A
@@ -139,9 +146,13 @@ structured `mentions`), or append replies through the claim-bound transcript
 write ability with `metadata.mentions`. For a turn marked `judge: true`, a
 runtime can return `declined: true` without writing a reply.
 
-Queued runs must reach a terminal status before the next responder starts. Only
-structured reply mentions can trigger more agents; the
-`agents_chat_mention_depth_limit` filter controls the default three-hop limit.
+Queued runs must reach a terminal status before the next responder starts. A
+completed reply can trigger more agents through structured mentions or their
+`agents: message` policy. Each user message allows at most three agent-triggered
+hops; the `agents_chat_mention_depth_limit` filter (which receives the chat input,
+so it can vary per conversation) changes the limit. Later agent replies are kept
+as context and not dispatched. Routed runs record their hop count in
+`metadata.hops` (0 for a direct answer to the user).
 
 ### Superseded direction
 
