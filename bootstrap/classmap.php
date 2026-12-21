@@ -24,6 +24,7 @@ return array(
 	'agentsapi\\ai\\connectors\\wp_agent_bridge_queue_item' => 'src/Connectors/class-wp-agent-bridge-queue-item.php',
 	'agentsapi\\ai\\connectors\\wp_agent_bridge_store' => 'src/Connectors/class-wp-agent-bridge-store.php',
 	'agentsapi\\ai\\connectors\\wp_agent_bridge_store_lock' => 'src/Connectors/class-wp-agent-bridge-store-lock.php',
+	'agentsapi\\ai\\connectors\\wp_agent_chat_context_cli_command' => 'src/Connectors/class-wp-agent-chat-context-cli-command.php',
 	'agentsapi\\ai\\connectors\\wp_agent_connector' => 'src/Connectors/class-wp-agent-connector.php',
 	'agentsapi\\ai\\connectors\\wp_agent_connector_session_map' => 'src/Connectors/class-wp-agent-connector-session-map.php',
 	'agentsapi\\ai\\connectors\\wp_agent_connector_session_store' => 'src/Connectors/class-wp-agent-connector-session-store.php',
