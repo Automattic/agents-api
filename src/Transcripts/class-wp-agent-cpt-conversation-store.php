@@ -149,6 +149,16 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 
 	/** @inheritdoc */
 	public function append_messages( string $session_id, array $messages ): bool {
+		return $this->append_message_page( $session_id, $messages, $appended );
+	}
+
+	/**
+	 * @param list<array<string,mixed>> $messages Items to append.
+	 * @param list<array<string,mixed>>|null $appended Items accepted by the append.
+	 * @param-out list<array<string,mixed>> $appended
+	 */
+	public function append_message_page( string $session_id, array $messages, ?array &$appended ): bool {
+		$appended = array();
 		if ( count( $messages ) > 100 ) {
 			return false;
 		}
@@ -177,6 +187,7 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 					$seen[ $id ] = true;
 				}
 			}
+			$inserted = array();
 			foreach ( $messages as $message ) {
 				$id = $message['id'] ?? null;
 				if ( is_string( $id ) && '' !== $id ) {
@@ -186,8 +197,13 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 					$seen[ $id ] = true;
 				}
 				$existing[] = $message;
+				$inserted[] = $message;
 			}
-			return count( $existing ) === $count || $this->write_messages( $post, $existing );
+			if ( count( $existing ) !== $count && ! $this->write_messages( $post, $existing ) ) {
+				return false;
+			}
+			$appended = $inserted;
+			return true;
 		} finally {
 			$this->release_session_lock( $session_id, $lock );
 		}

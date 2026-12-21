@@ -49,6 +49,7 @@ use AgentsAPI\AI\Tools\WP_Agent_Ability_Tool_Executor;
 use AgentsAPI\AI\Tools\WP_Agent_Default_Chat_Tool_Executor;
 use AgentsAPI\AI\Tools\WP_Agent_Tool_Declaration;
 use AgentsAPI\AI\Tools\WP_Agent_Tool_Executor_Registry;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Summary_Store;
@@ -306,8 +307,11 @@ class WP_Agent_Default_Chat_Handler {
 
 			// The loop persists before publishing terminal run status. Keep the
 			// session reserved until the turn tail is visible to the next agent.
-			$run_id  = $runtime_context['run_id'];
-			$persist = static function ( array $final_messages, array $result, bool $append ) use ( $store, $session_id, $agent_slug, $user_id, $history_count, $provider, $model, $routed, $run_id ): string {
+			$run_id    = $runtime_context['run_id'];
+			$workspace = $loop_options['workspace'];
+			$principal = $input['principal'] ?? null;
+			$owner     = $input['_agents_run_owner'] ?? ( $principal instanceof WP_Agent_Execution_Principal ? $principal->conversation_owner() : null );
+			$persist   = static function ( array $final_messages, array $result, bool $append ) use ( $store, $session_id, $agent_slug, $user_id, $history_count, $provider, $model, $routed, $run_id, $workspace, $owner ): string {
 				if ( $append ) {
 					$turn_messages = array_map(
 						static function ( array $message ) use ( $agent_slug, $user_id, $routed, $run_id ): array {
@@ -320,8 +324,9 @@ class WP_Agent_Default_Chat_Handler {
 						},
 						WP_Agent_Message::normalize_many( array_slice( $final_messages, $history_count ) )
 					);
+					$run           = '' !== $run_id ? WP_Agent_Chat_Run_Control::get_run( $run_id, $workspace, is_array( $owner ) ? agents_chat_string_keyed_array( $owner ) : null ) : null;
 					foreach ( array_chunk( $turn_messages, 100 ) as $page ) {
-						if ( ! $store->append_messages( $session_id, $page ) ) {
+						if ( ! WP_Agent_Conversation_Events::append( $store, $session_id, $page, $run ?? array( 'run_id' => $run_id ) ) ) {
 							throw new \RuntimeException( 'The conversation store rejected the transcript write.' );
 						}
 					}
@@ -387,7 +392,8 @@ class WP_Agent_Default_Chat_Handler {
 		$messages = array();
 		$message  = is_string( $input['message'] ?? null ) ? trim( $input['message'] ) : '';
 		if ( '' !== $message ) {
-			$messages[] = WP_Agent_Message::text( 'user', $message );
+			$mentions   = agents_chat_mentions( $input['mentions'] ?? null );
+			$messages[] = WP_Agent_Message::text( 'user', $message, array() === $mentions ? array() : array( 'mentions' => $mentions ) );
 		}
 
 		if ( is_array( $input['input_messages'] ?? null ) && array() !== $input['input_messages'] ) {

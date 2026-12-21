@@ -7,6 +7,7 @@
 
 namespace AgentsAPI\AI;
 
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
@@ -261,7 +262,7 @@ class WP_Agent_Chat_Run_Control {
 	 * @param string              $session_id Session ID.
 	 * @param array<string,mixed> $metadata   Run metadata.
 	 * @param array<string,mixed>|null $owner Canonical conversation owner.
-	 * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending Routed ingress to append if busy.
+	 * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending Routed ingress to append if busy.
 	 * @param string|null $previous Terminal run handing off the session claim.
 	 * @return array<string,mixed>|\WP_Error Normalized run or queued ingress receipt.
 	 */
@@ -281,10 +282,14 @@ class WP_Agent_Chat_Run_Control {
 		unset( $metadata['_claim_token'] );
 
 		/** Filter the maximum number of pending routed messages per session. */
-		$cap = null === $pending ? 0 : max( 0, self::int_value( apply_filters( 'agents_chat_pending_message_limit', self::MAX_QUEUED_ITEMS_PER_SESSION, $session_id ) ) );
+		$cap     = null === $pending ? 0 : max( 0, self::int_value( apply_filters( 'agents_chat_pending_message_limit', self::MAX_QUEUED_ITEMS_PER_SESSION, $session_id ) ) );
+		$publish = null;
+		$defer   = static function ( \Closure $notify ) use ( &$publish ): void {
+			$publish = $notify;
+		};
 		try {
 			$result = self::mutate_state(
-				static function ( array $state ) use ( $run_id, $session_id, $metadata, $canonical_owner, $claim_token, $pending, $previous, $cap ): array {
+				static function ( array $state ) use ( $run_id, $session_id, $metadata, $canonical_owner, $claim_token, $pending, $previous, $cap, $defer ): array {
 					$existing = $state['runs'][ $run_id ] ?? null;
 					if ( is_array( $existing ) && ! self::fingerprint_matches( $existing['_owner'] ?? null, $canonical_owner ) ) {
 						return array(
@@ -344,9 +349,9 @@ class WP_Agent_Chat_Run_Control {
 					}
 					$active = self::active_session_claim( $state['runs'], $session_id, $previous ?? $run_id );
 					if ( '' !== $claim_token && null !== $active ) {
-						return self::enqueue_routed_message( $state, $active, $run_id, $session_id, $canonical_owner, $pending, $cap );
+						return self::enqueue_routed_message( $state, $active, $run_id, $session_id, $canonical_owner, $pending, $cap, $defer );
 					}
-					if ( null !== $pending && ! $pending['append']() ) {
+					if ( null !== $pending && ! $pending['append']( $defer ) ) {
 						return array(
 							'state'  => $state,
 							'result' => self::transcript_write_failed(),
@@ -390,6 +395,9 @@ class WP_Agent_Chat_Run_Control {
 		if ( ! is_array( $result ) ) {
 			throw new \RuntimeException( 'Atomic chat run creation returned an invalid result.' );
 		}
+		if ( null !== $publish ) {
+			$publish();
+		}
 		return ! empty( $result['queued'] ) ? WP_Agent_Run_Control::string_keyed_array( $result ) : self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) );
 	}
 
@@ -398,17 +406,18 @@ class WP_Agent_Chat_Run_Control {
 	 * Pending routing is private to the session claim, not interactive run input.
 	 *
 	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
-	 * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending Routed ingress.
+	 * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending Routed ingress.
+	 * @param callable(\Closure():void):void $defer Capture post-commit notification.
 	 * @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:array<string,mixed>|\WP_Error}
 	 */
-	private static function enqueue_routed_message( array $state, string $active, string $run_id, string $session_id, string $owner, ?array $pending, int $cap ): array {
+	private static function enqueue_routed_message( array $state, string $active, string $run_id, string $session_id, string $owner, ?array $pending, int $cap, callable $defer ): array {
 		$run   = $state['runs'][ $active ];
 		$items = is_array( $run['_pending_messages'] ?? null ) ? $run['_pending_messages'] : array();
 		if ( null === $pending || ! self::fingerprint_matches( $run['_owner'] ?? null, $owner ) || count( $items ) >= $cap || self::encoded_size( $pending['entry'] ) > self::MAX_QUEUED_ITEM_BYTES ) {
 			$result = self::session_busy();
 		} elseif ( isset( $items[ $run_id ] ) ) {
 			$result = new \WP_Error( 'agents_chat_run_already_started', 'The run_id has already been queued for routing.' );
-		} elseif ( ! $pending['append']() ) {
+		} elseif ( ! $pending['append']( $defer ) ) {
 			$result = self::transcript_write_failed();
 		} else {
 			$items[ $run_id ]                              = $pending['entry'];
@@ -490,7 +499,7 @@ class WP_Agent_Chat_Run_Control {
 	 * @param array<string,mixed> $metadata Server-side result metadata.
 	 * @return array<string,mixed>|null|\WP_Error Normalized run, null when absent, or a storage error.
 	 */
-	public static function finish_run( string $run_id, string $status = self::STATUS_COMPLETED, ?WP_Agent_Workspace_Scope $workspace = null, array $metadata = array() ) {
+	public static function finish_run( string $run_id, string $status = self::STATUS_COMPLETED, ?WP_Agent_Workspace_Scope $workspace = null, array $metadata = array(), ?WP_Agent_Conversation_Store $conversation_store = null ) {
 		$allow_legacy = null === $workspace && ( ! class_exists( '\wpdb' ) || self::run_is_unowned( $run_id, $workspace ) );
 		try {
 			$result = self::mutate_state(
@@ -517,6 +526,7 @@ class WP_Agent_Chat_Run_Control {
 				// A committed cancellation request wins over a success claim, but a
 				// caller that already terminalized the run as cancelled or interrupted
 				// keeps its own, more specific cancellation representation.
+				$previous_status          = $run['status'] ?? null;
 				$requested                = self::normalize_status( $status );
 				$honors_cancellation      = in_array( $requested, array( self::STATUS_CANCELLED, self::STATUS_INTERRUPTED ), true );
 				$run['status']            = self::is_cancellation_requested( $run ) && ! $honors_cancellation
@@ -526,7 +536,7 @@ class WP_Agent_Chat_Run_Control {
 				$run                      = self::normalize_cancellation_state( $run );
 				$state['runs'][ $run_id ] = $run;
 				$state                    = self::record_event( $state, $run_id, 'run_finished', array( 'status' => $run['status'] ) );
-				return self::transition_result( $state, $run );
+				return self::transition_result( $state, $run, false, $previous_status );
 			},
 				$workspace,
 				$allow_legacy
@@ -534,7 +544,7 @@ class WP_Agent_Chat_Run_Control {
 		} catch ( \RuntimeException $error ) {
 			return self::atomic_unavailable( $error );
 		}
-		return is_array( $result ) ? self::publish_transition( $result, $workspace ) : null;
+		return is_array( $result ) ? self::publish_transition( $result, $workspace, $conversation_store ) : null;
 	}
 
 	/**
@@ -585,8 +595,11 @@ class WP_Agent_Chat_Run_Control {
 	 * @param array<string,mixed> $run Stored run.
 	 * @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:array<string,mixed>}
 	 */
-	private static function transition_result( array $state, array $run, bool $claimed = false ): array {
+	private static function transition_result( array $state, array $run, bool $claimed = false, mixed $previous_status = null ): array {
 		$view = $claimed ? self::claimed_run_view( $run ) : self::normalize_run( $run );
+		if ( self::STATUS_APPROVAL_REQUIRED === ( $run['status'] ?? null ) && self::STATUS_APPROVAL_REQUIRED !== $previous_status ) {
+			$view['_approval_transition'] = true;
+		}
 		if ( self::is_terminal_status( $run['status'] ?? null ) ) {
 			$view['_terminal_transition'] = true;
 			$view['_continuation']        = $run['_continuation'] ?? null;
@@ -611,11 +624,15 @@ class WP_Agent_Chat_Run_Control {
 	 * @param array<mixed> $result Transition result.
 	 * @return array<string,mixed>
 	 */
-	private static function publish_transition( array $result, ?WP_Agent_Workspace_Scope $workspace ): array {
+	private static function publish_transition( array $result, ?WP_Agent_Workspace_Scope $workspace, ?WP_Agent_Conversation_Store $conversation_store = null ): array {
 		$terminal     = $result['_terminal_transition'] ?? false;
+		$approval     = $result['_approval_transition'] ?? false;
 		$continuation = $result['_continuation'] ?? null;
 		$drain        = $result['_drain_pending'] ?? false;
-		unset( $result['_terminal_transition'], $result['_continuation'], $result['_drain_pending'] );
+		unset( $result['_terminal_transition'], $result['_approval_transition'], $result['_continuation'], $result['_drain_pending'] );
+		if ( $approval ) {
+			WP_Agent_Conversation_Events::approval_required( WP_Agent_Run_Control::string_keyed_array( $result ), $workspace, $conversation_store );
+		}
 		if ( $terminal && function_exists( 'do_action' ) ) {
 			do_action( 'agents_chat_run_terminal', $result, $workspace );
 		}
@@ -966,7 +983,7 @@ class WP_Agent_Chat_Run_Control {
 			unset( $message );
 		}
 		$appended = array_map( static fn( array $message ): array => self::attribute_run_message( $message, $target ), $appended );
-		if ( ! $target['store']->append_messages( $target['session_id'], $appended ) ) {
+		if ( ! WP_Agent_Conversation_Events::append( $target['store'], $target['session_id'], $appended, $target['run'] ) ) {
 			return new \WP_Error( 'agents_chat_run_transcript_write_failed', 'The conversation store rejected the transcript write.' );
 		}
 
@@ -1197,6 +1214,7 @@ class WP_Agent_Chat_Run_Control {
 						);
 					}
 
+					$previous_status     = $run['status'] ?? null;
 					$honors_cancellation = in_array( $requested, array( self::STATUS_CANCELLED, self::STATUS_INTERRUPTED ), true );
 					$next                = $requested;
 					if ( self::is_cancellation_requested( $run ) && ! $honors_cancellation ) {
@@ -1208,7 +1226,7 @@ class WP_Agent_Chat_Run_Control {
 					$run                      = self::normalize_cancellation_state( $run );
 					$state['runs'][ $run_id ] = $run;
 					$state                    = self::record_event( $state, $run_id, self::is_terminal_status( $next ) ? 'run_finished' : 'run_updated', array( 'status' => $next ) );
-					return self::transition_result( $state, $run, true );
+					return self::transition_result( $state, $run, true, $previous_status );
 				},
 				$workspace,
 				$allow_legacy

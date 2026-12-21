@@ -12,6 +12,7 @@ use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\AI\WP_Agent_Run_Outcome;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
@@ -210,7 +211,7 @@ function agents_chat_route_message( array $input, array $context, array $routing
 	}
 	$prepare = static fn() => agents_chat_add_members( $routing, $plan['add'] ) ? null : agents_member_store_unavailable();
 	$pending = array(
-		'append' => static fn(): bool => $store->append_messages( $id, array_values( $messages ) ),
+		'append' => static fn( callable $defer ): bool => WP_Agent_Conversation_Events::append( $store, $id, array_values( $messages ), array( 'run_id' => $input['run_id'] ), $defer ),
 		'entry'  => agents_chat_routing_source( $input, $principal ) + array(
 			'facts'      => $facts,
 			'route'      => ! $is_agent || null !== $agent,
@@ -261,7 +262,7 @@ function agents_chat_add_members( array $routing, array $add ): bool {
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
  * @param list<array{agent_slug:string,run_id:string,judge:bool,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
  * @param callable|null $prepare Write to execute when the first claim is held.
- * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending_ingress Routed ingress.
+ * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending_ingress Routed ingress.
  * @param string|null $previous Terminal run handing off its claim.
  * @return array<string,mixed>|\WP_Error
  */
@@ -283,7 +284,7 @@ function agents_chat_run_responders( array $input, array $context, array $turns,
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
  * @param list<array{agent_slug:string,run_id:string,judge:bool,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
  * @param callable|null $prepare First-turn preparation.
- * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending_ingress Routed ingress.
+ * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending_ingress Routed ingress.
  * @param string|null $previous Terminal run holding the session claim.
  * @return array<string,mixed>|\WP_Error
  */
@@ -309,6 +310,7 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 			'run_id'                 => $turn['run_id'],
 			'judge'                  => $turn['judge'],
 			'_agents_routed_turn'    => true,
+			'_agents_reply_to_agent' => $turn['depth'] > 0,
 			'_agents_original_agent' => $turn_input['agent'],
 		) );
 		$result        = agents_chat_dispatch_turn( $runtime_input, $turn_context, $prepare, $pending_ingress, $previous );

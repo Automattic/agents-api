@@ -210,6 +210,16 @@ Authorization is bound to the run claim: the presented `claim_token` must match 
 
 To return immediately with an accepted-pending run, an external handler returns the canonical output with `status => 'pending'` and `completed => false`. The dispatcher then leaves the stored run open (`running`) instead of terminalizing it, and the runtime finalizes status later through `agents/set-chat-run-status`. A committed cancellation request still wins over a late success claim, exactly like the in-process finish path.
 
+### Conversation notification events
+
+Listen to `agents_api_conversation_event` with two arguments, `$type` and `$event`. Both the built-in and claim-bound runtimes publish from the transcript append path, after the write commits. Routed messages accepted while a run is active can emit a mention immediately, not when the queue drains. Replaying an appended ID or editing a message in place does not notify again.
+
+- `reply`: an attributed assistant message was appended. The prompting user is excluded unless the run elapsed time exceeds `agents_api_conversation_event_away_seconds` (default 60 seconds).
+- `mention`: an appended message carries a structured `user` mention. Plain-text `@` names do not qualify.
+- `approval`: a run enters `approval_required`. Only the user owner and readers with `agents_api_approval_capability` (default `manage_options`) are eligible.
+
+Each event contains `type`, `session_id`, `channel` (the same shape as `ListTasks`'s `metadata.channel`, or `null`), `agent_slug`, `message_id`, `run_id`, `preview` (at most 140 plain-text characters), and `recipients` (unique WordPress user IDs with read access). The action is not fired for an empty recipient list or a message whose only recipient wrote it. Delivery and preferences are the listener's responsibility.
+
 ## Outbound message dispatch
 
 `agents/dispatch-message` requires `connector`, `recipient`, and `message`. The `connector` is an opaque, product-defined outbound identifier and is also required in the result. The host supplies the sender through `wp_agent_dispatch_message_handler`.

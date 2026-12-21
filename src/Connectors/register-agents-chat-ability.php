@@ -131,7 +131,7 @@ add_filter(
  * @return array<string,mixed>|\WP_Error Canonical output, or WP_Error if no runtime is registered.
  */
 function agents_chat_dispatch( array $input ) {
-	unset( $input['_agents_routed_turn'], $input['_agents_run_owner'], $input['_agents_original_agent'], $input['judge'] );
+	unset( $input['_agents_routed_turn'], $input['_agents_reply_to_agent'], $input['_agents_run_owner'], $input['_agents_original_agent'], $input['judge'] );
 	$serialized_principal = is_array( $input['principal'] ?? null );
 	$principal            = agents_chat_principal_from_input( $input );
 	if ( is_wp_error( $principal ) ) {
@@ -173,7 +173,7 @@ function agents_chat_dispatch( array $input ) {
  * @param array<mixed> $input Canonical runtime input.
  * @param array{workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store} $run_context Trusted run context.
  * @param callable|null $prepare Optional ingress write inside the run claim.
- * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending Routed ingress.
+ * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending Routed ingress.
  * @param string|null $previous Terminal run handing off its claim.
  * @return array<string,mixed>|\WP_Error
  */
@@ -258,7 +258,7 @@ function agents_chat_dispatch_turn( array $input, array $run_context, ?callable 
  *                                            returns canonical output array or WP_Error.
 	 * @param array{workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store}|null $run_context
  *                                            Pre-resolved context when the caller must validate before handler selection.
- * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending_ingress Routed ingress.
+ * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending_ingress Routed ingress.
  * @param string|null $previous Terminal run handing off its claim.
  * @return array<string,mixed>|\WP_Error Canonical output, or WP_Error when the run cannot be claimed
  *                                       (e.g. a replayed run_id) or the runtime fails.
@@ -302,6 +302,9 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	if ( ! empty( $input['_agents_routed_turn'] ) ) {
 		$metadata['routed_turn'] = true;
 		$metadata['judge']       = true === ( $input['judge'] ?? false );
+		if ( ! empty( $input['_agents_reply_to_agent'] ) ) {
+			$metadata['reply_to_user_id'] = 0;
+		}
 	}
 	if ( ! empty( $input['_a2a_turn'] ) ) {
 		$metadata['a2a_turn']      = true;
@@ -412,7 +415,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 			$status = WP_Agent_Chat_Run_Control::STATUS_RUNTIME_TOOL_PENDING;
 		}
 	}
-	$finished = WP_Agent_Chat_Run_Control::finish_run( $run_id, $status, $run_context['workspace'], $finish_metadata );
+	$finished = WP_Agent_Chat_Run_Control::finish_run( $run_id, $status, $run_context['workspace'], $finish_metadata, $run_context['conversation_store'] );
 	if ( is_wp_error( $finished ) ) {
 		do_action( 'agents_chat_dispatch_failed', $finished->get_error_code(), $input );
 		return $finished;

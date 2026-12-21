@@ -146,6 +146,7 @@ return array(
 	'agentsapi\\core\\database\\chat\\wp_agent_channel_owner_access' => 'src/Transcripts/class-wp-agent-channel-owner-access.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_channel_store' => 'src/Transcripts/class-wp-agent-channel-store.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_channels_cli_command' => 'src/Transcripts/class-wp-agent-channels-cli-command.php',
+	'agentsapi\\core\\database\\chat\\wp_agent_conversation_events' => 'src/Transcripts/class-wp-agent-conversation-events.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_conversation_lock' => 'src/Transcripts/class-wp-agent-conversation-lock.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_conversation_member_store' => 'src/Transcripts/class-wp-agent-conversation-member-store.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_conversation_owner_access' => 'src/Transcripts/class-wp-agent-conversation-owner-access.php',

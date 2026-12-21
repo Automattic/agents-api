@@ -446,4 +446,89 @@ $stored = WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['ses
 $assert( true, is_array( $result ) ? ( $result['responders'][0]['declined'] ?? false ) : $result, 'judge flag allows a runtime to decline' );
 $assert( 'Side conversation', end( $stored )['content'], 'declining adds no reply to the transcript' );
 
+// Exercise conversation notifications through routed ingress and claim-bound writes.
+function has_action( string $hook ): bool {
+	return ! empty( $GLOBALS['__agents_api_smoke_actions'][ $hook ] );
+}
+function wp_strip_all_tags( string $text, bool $remove_breaks = false ): string {
+	return strip_tags( $text );
+}
+function wp_html_excerpt( string $text, int $length ): string {
+	return mb_substr( $text, 0, $length );
+}
+function get_users( array $args ): array {
+	return array( '1', '3' ); // User 3 can decide but has no conversation access.
+}
+function user_can( int $id, string $capability ): bool {
+	return ( 'read' === $capability && in_array( $id, array( 1, 2, 3 ), true ) ) || ( 'manage_options' === $capability && in_array( $id, array( 1, 3 ), true ) );
+}
+
+$GLOBALS['channel_smoke_user'] = 1;
+$event_session = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
+$event_scope = $member_scope( 'session', $event_session );
+$run( 'update-member', $event_scope + array( 'operation' => 'set', 'member' => 'user:2' ) );
+$run( 'update-member', $event_scope + $set_a + array( 'policy' => array( 'respond' => 'always' ) ) );
+$event_chat = array( 'agent' => 'bot-a', 'session_id' => $event_session );
+$events = array();
+add_action( 'agents_api_conversation_event', static function ( string $type, array $event ) use ( &$events, $assert, $event_session ): void {
+	$assert( $event_session, $event['session_id'], 'event identifies its session' );
+	$assert( $type, $event['type'], 'event type matches the action argument' );
+	$assert( null, $event['channel'], 'user-owned event has no channel' );
+	if ( null !== $event['message_id'] ) {
+		$committed = WP_Agent_Conversation_Sessions::get_store()->get_session( $event_session )['messages'];
+		$assert( true, in_array( $event['message_id'], array_column( $committed, 'id' ), true ), 'listener sees the committed append' );
+	}
+	$events[] = $event;
+}, 10, 2 );
+$slow = false;
+$event_runtime_input = null;
+add_filter( 'agents_api_conversation_event_away_seconds', static function ( int $seconds ) use ( &$slow ): int {
+	return $slow ? 0 : $seconds;
+} );
+add_filter( 'wp_agent_chat_handler', static function ( $handler, array $input ) use ( $event_session, &$event_runtime_input, $runtime, &$slow, $assert ) {
+	if ( $event_session !== ( $input['session_id'] ?? null ) ) {
+		return $handler;
+	}
+	return static function ( array $input ) use ( &$event_runtime_input, $runtime, &$slow, $assert ): array {
+		$event_runtime_input = $input;
+		if ( $slow ) {
+			sleep( 1 );
+		}
+		$message = array( 'id' => $input['run_id'] . '-reply', 'role' => 'assistant', 'content' => '<b>' . str_repeat( 'x', 150 ) . '</b>' );
+		foreach ( array( 'append', 'replay' ) as $write ) {
+			$result = $runtime::append_run_messages( $input['run_id'], $input['_agents_run_claim_token'], array( $message ) );
+			$assert( 1, $result['count'] ?? $result, "external {$write} of reply succeeds" );
+		}
+		return array( 'session_id' => $input['session_id'], 'reply' => '', 'status' => 'pending' );
+	};
+}, 90, 2 );
+$run( 'chat', $event_chat + array( 'message' => 'Quick reply' ) );
+$assert( array( 'reply' ), array_column( $events, 'type' ), 'external reply fires only once even when retried' );
+$assert( array( 2 ), $events[0]['recipients'] ?? null, 'quick reply excludes the prompting user' );
+$assert( 'bot-a', $events[0]['agent_slug'] ?? null, 'reply identifies the responding agent' );
+$assert( $event_runtime_input['run_id'] ?? '', $events[0]['run_id'] ?? null, 'reply identifies the run' );
+$assert( str_repeat( 'x', 140 ), $events[0]['preview'] ?? null, 'preview is truncated plain text' );
+$events = array();
+$run( 'chat', $event_chat + array( 'message' => 'Queued mention', 'mentions' => array( array( 'type' => 'user', 'id' => 2 ) ) ) );
+$assert( array( 'mention' ), array_column( $events, 'type' ), 'queued ingress emits one mention when written, not when drained' );
+$assert( array( 2 ), $events[0]['recipients'] ?? null, 'mention goes to the mentioned member' );
+$events = array();
+foreach ( array( 3, 1 ) as $id_to_mention ) {
+	$run( 'chat', $event_chat + array( 'message' => 'Suppressed mention', 'mentions' => array( array( 'type' => 'user', 'id' => $id_to_mention ) ) ) );
+}
+$assert( array(), $events, 'unreadable mentions and self-only mentions emit nothing' );
+$active = $event_runtime_input;
+$runtime::set_run_status( $active['run_id'], $active['_agents_run_claim_token'], 'completed' );
+$assert( array(), $events, 'draining queued ingress does not replay mentions' );
+$slow = true;
+$run( 'chat', $event_chat + array( 'message' => 'Slow reply' ) );
+$assert( array( array( 1, 2 ) ), array_column( $events, 'recipients' ), 'slow reply includes the prompting user' );
+$slow = false;
+$events = array();
+$active = $event_runtime_input;
+$runtime::set_run_status( $active['run_id'], $active['_agents_run_claim_token'], 'approval_required' );
+$runtime::set_run_status( $active['run_id'], $active['_agents_run_claim_token'], 'approval_required' );
+$assert( array( 'approval' ), array_column( $events, 'type' ), 'entering approval emits once, not on repeated status writes' );
+$assert( array( 1 ), $events[0]['recipients'] ?? null, 'approval goes to the owner, not an unreadable administrator' );
+
 exit( array() === $failures ? 0 : 1 );
