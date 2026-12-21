@@ -109,7 +109,12 @@ For external clients such as Studio, `wp_create_agent_application_password()`
 creates a credential scoped to `/agents-api/v1/agent/` and
 `/wp-abilities/v1/abilities/agents/`. For example, a client can call
 `/wp-abilities/v1/abilities/agents/list-channels/run` to list channels the user
-can read. Each ability's permission callback still decides access. The
+can read. A user can read a channel they've posted in, a channel where they're a
+`user:` member (set with `agents/update-member`, directly or on a parent
+channel), and a native channel whose `visibility` is `site`, which any logged-in
+user with the site's `read` capability can read and post in. Native channels
+default to `members`. Bridged channels keep their platform's access and can't be
+opened to the site. Each ability's permission callback still decides access. The
 credential cannot authenticate other REST routes (including the abilities listing
 and other ability namespaces) or XML-RPC.
 

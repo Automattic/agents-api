@@ -31,7 +31,8 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 			$slug = self::principal_agent_slug( $principal );
 			return null !== $slug && ( null === $session || in_array( $slug, WP_Agent_Conversation_Sessions::participating_agents( $session ), true ) );
 		}
-		return self::is_participant( $store, $channel, $id, $principal )
+		return ( WP_Agent_Channel_Store::VISIBILITY_SITE === ( $channel['visibility'] ?? null ) && '' === ( $channel['connector'] ?? null ) && self::is_site_user( $principal ) )
+			|| self::is_participant( $store, $channel, $id, $principal )
 			|| WP_Agent_Conversation_Sessions::has_user_member( $principal, $owner, agents_conversation_sessions_string_value( $session['session_id'] ?? '' ) );
 	}
 
@@ -49,6 +50,47 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		$id      = (int) $owner['key'];
 		$channel = $id > 0 && (string) $id === $owner['key'] ? $store?->get_channel( $id ) : null;
 		return null !== $store && null !== $channel && self::is_participant( $store, $channel, $id, $principal );
+	}
+
+	/**
+	 * Channels a person can read: participation, explicit membership (including
+	 * a parent channel's roster), and site-visible native channels.
+	 *
+	 * @return list<int>
+	 */
+	public static function readable_channel_ids( WP_Agent_Execution_Principal $principal ): array {
+		$store = self::store();
+		if ( null === $store || WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+			return array();
+		}
+		$ids = $store->participant_channel_ids( self::identities( $principal ) );
+		$site = $store->site_channel_ids();
+		if ( array() !== $site && self::is_site_user( $principal ) ) {
+			$ids = array_merge( $ids, $site );
+		}
+		$members = new WP_Agent_Conversation_Member_Store();
+		if ( $principal->acting_user_id > 0 && WP_Agent_Conversation_Member_Store::enabled() && $members->maybe_install_schema() ) {
+			$member     = $members->channel_ids_for_member( 'user:' . $principal->acting_user_id );
+			$candidates = array_diff( array_unique( array_merge( $member, $store->child_channel_ids( $member ) ) ), $ids );
+			$access     = new self();
+			foreach ( $candidates as $id ) {
+				$owner = array(
+					'type' => self::OWNER_TYPE,
+					'key'  => (string) $id,
+				);
+				if ( $access->can_read( $principal, $owner ) ) {
+					$ids[] = $id;
+				}
+			}
+		}
+		return array_values( array_unique( $ids ) );
+	}
+
+	/** A logged-in person (not an agent token) who can read this site. */
+	private static function is_site_user( WP_Agent_Execution_Principal $principal ): bool {
+		return $principal->acting_user_id > 0
+			&& in_array( $principal->auth_source, array( WP_Agent_Execution_Principal::AUTH_SOURCE_USER, WP_Agent_Execution_Principal::AUTH_SOURCE_APPLICATION_PASSWORD ), true )
+			&& user_can( $principal->acting_user_id, 'read' );
 	}
 
 	/** @param array<string,mixed> $channel Channel row. */

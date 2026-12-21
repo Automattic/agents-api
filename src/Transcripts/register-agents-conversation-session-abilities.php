@@ -374,7 +374,7 @@ function agents_search_conversation_sessions( array $input ) {
 			}
 			$ids = $channels?->channel_ids() ?? array();
 		} elseif ( WP_Agent_Execution_Principal::OWNER_TYPE_USER === $owner['type'] ) {
-			$ids = $channels?->participant_channel_ids( WP_Agent_Channel_Owner_Access::identities( $principal ) ) ?? array();
+			$ids = WP_Agent_Channel_Owner_Access::readable_channel_ids( $principal );
 		}
 		foreach ( $ids as $id ) {
 			$owners[] = array(

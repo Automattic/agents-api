@@ -12,7 +12,9 @@ namespace AgentsAPI\Core\Database\Chat;
 final class WP_Agent_Channel_Store {
 	public const TABLE_SUFFIX              = 'agents_api_channels';
 	public const PARTICIPANTS_TABLE_SUFFIX = 'agents_api_channel_participants';
-	public const SCHEMA_VERSION            = '1';
+	public const SCHEMA_VERSION            = '2';
+	public const VISIBILITY_MEMBERS        = 'members';
+	public const VISIBILITY_SITE           = 'site';
 	public const SCHEMA_VERSION_OPTION     = 'agents_api_channels_schema_version';
 
 	private \wpdb $db;
@@ -25,6 +27,39 @@ final class WP_Agent_Channel_Store {
 
 	public function table_name(): string {
 		return $this->db->prefix . self::TABLE_SUFFIX;
+	}
+
+	/**
+	 * Set who can read a native channel. Bridged channels keep their platform's access.
+	 *
+	 * @param int    $id         Channel ID.
+	 * @param string $visibility VISIBILITY_MEMBERS or VISIBILITY_SITE.
+	 */
+	public function set_visibility( int $id, string $visibility ): bool {
+		if ( ! in_array( $visibility, array( self::VISIBILITY_MEMBERS, self::VISIBILITY_SITE ), true ) ) {
+			return false;
+		}
+		$prepared = $this->db->prepare( "UPDATE %i SET visibility = %s, updated_gmt = %s WHERE id = %d AND connector = ''", $this->table_name(), $visibility, gmdate( 'Y-m-d H:i:s' ), $id );
+		$updated  = null === $prepared ? false : $this->db->query( $prepared );
+		return is_int( $updated ) && $updated > 0;
+	}
+
+	/** @return list<int> Native channels every site user can read. */
+	public function site_channel_ids(): array {
+		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $this->db->get_col( $this->db->prepare( "SELECT id FROM %i WHERE connector = '' AND visibility = %s", $this->table_name(), self::VISIBILITY_SITE ) ) ) );
+	}
+
+	/**
+	 * @param list<int> $ids Parent channel IDs.
+	 * @return list<int> Direct child channel IDs.
+	 */
+	public function child_channel_ids( array $ids ): array {
+		if ( array() === $ids ) {
+			return array();
+		}
+		$sql = 'SELECT id FROM %i WHERE parent_id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ')';
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
+		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $this->db->get_col( $this->db->prepare( $sql, $this->table_name(), ...$ids ) ) ) );
 	}
 
 	/** @return list<int> Recorded channel IDs (not an access grant). */
@@ -107,12 +142,14 @@ final class WP_Agent_Channel_Store {
  external_id varchar(191) BINARY NOT NULL DEFAULT '',
  parent_id bigint(20) unsigned DEFAULT NULL,
  kind varchar(20) NOT NULL DEFAULT 'channel',
+ visibility varchar(10) NOT NULL DEFAULT 'members',
  name varchar(255) NOT NULL DEFAULT '',
  metadata longtext NOT NULL,
  created_gmt datetime NOT NULL,
  updated_gmt datetime NOT NULL,
  PRIMARY KEY  (id),
- UNIQUE KEY connector_external (connector,external_id)
+ UNIQUE KEY connector_external (connector,external_id),
+ KEY connector_visibility (connector,visibility)
 ) {$collate};"
 		);
 		dbDelta(

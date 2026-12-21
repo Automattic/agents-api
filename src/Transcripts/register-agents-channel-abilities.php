@@ -43,6 +43,7 @@ add_action(
 				'external_id'       => $string,
 				'parent_id'         => array( 'type' => array( 'integer', 'null' ) ),
 				'kind'              => $string,
+				'visibility'        => $string + array( 'enum' => array( 'members', 'site' ) ),
 				'name'              => $string,
 				'metadata'          => $metadata,
 				'last_activity_gmt' => array( 'type' => array( 'string', 'null' ) ),
@@ -231,7 +232,7 @@ function agents_list_channels( array $input ) {
 	if ( null === $slug && WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
 	}
-	$ids    = null === $slug ? $store->participant_channel_ids( WP_Agent_Channel_Owner_Access::identities( $principal ) ) : null;
+	$ids    = null === $slug ? WP_Agent_Channel_Owner_Access::readable_channel_ids( $principal ) : null;
 	$cursor = max( 0, agents_conversation_sessions_int_value( $input['cursor'] ?? 0 ) );
 	$limit  = max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 50 ) ) );
 	$rows   = $store->list_channels( $ids, $cursor, $limit + 1, $slug );

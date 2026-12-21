@@ -541,4 +541,30 @@ $runtime::set_run_status( $active['run_id'], $active['_agents_run_claim_token'],
 $assert( array( 'approval' ), array_column( $events, 'type' ), 'entering approval emits once, not on repeated status writes' );
 $assert( array( 1 ), $events[0]['recipients'] ?? null, 'approval goes to the owner, not an unreadable administrator' );
 
+// Native channels: membership and site visibility decide who can find, read and search them.
+$GLOBALS['channel_smoke_user'] = 1;
+$native = $store->upsert_channel( '', '', 'general' );
+$native_scope = $member_scope( 'channel', $native['id'] );
+$native_session = $transcripts->create_session_for_owner( AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope::from_parts( 'site', AgentsAPI\Core\Database\Chat\agents_conversation_sessions_default_workspace_id() ), array( 'type' => 'channel', 'key' => (string) $native['id'] ), 'bot-a' );
+$transcripts->append_messages( $native_session, array( array( 'id' => 'native-hit', 'content' => 'native roadmap' ) ) );
+$run( 'update-member', $native_scope + array( 'operation' => 'set', 'member' => 'user:2' ) );
+$native_access = static function ( int $user ) use ( $run, $native, $native_session ): array {
+	$GLOBALS['channel_smoke_user'] = $user;
+	$channel = $run( 'get-channel', array( 'id' => $native['id'] ) );
+	return array(
+		'listed'   => in_array( $native['id'], array_column( $run( 'list-channels' )['channels'] ?? array(), 'id' ), true ),
+		'readable' => ! $channel instanceof WP_Error,
+		'searched' => in_array( $native_session, array_column( $run( 'search-conversation-sessions', array( 'query' => 'roadmap' ) )['hits'] ?? array(), 'session_id' ), true ),
+	);
+};
+$all = array( 'listed' => true, 'readable' => true, 'searched' => true );
+$none = array( 'listed' => false, 'readable' => false, 'searched' => false );
+$assert( 'members', $native['visibility'], 'native channels default to members-only' );
+$assert( $all, $native_access( 2 ), 'a member who never posted finds, reads and searches the channel' );
+$assert( $none, $native_access( 3 ), 'a site user who is not a member cannot see a members-only channel' );
+$assert( false, $store->set_visibility( $channel['id'], 'site' ), 'bridged channels keep their platform access' );
+$assert( true, $store->set_visibility( $native['id'], 'site' ), 'a native channel can be opened to the site' );
+$assert( $all, $native_access( 3 ), 'any site user finds, reads and searches a site channel' );
+$assert( $none, $native_access( 4 ), 'a user without read on this site cannot see a site channel' );
+
 exit( array() === $failures ? 0 : 1 );
