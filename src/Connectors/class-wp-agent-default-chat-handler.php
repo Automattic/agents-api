@@ -182,6 +182,7 @@ class WP_Agent_Default_Chat_Handler {
 		$session_id      = is_string( $input['session_id'] ?? null ) ? trim( $input['session_id'] ) : '';
 		$messages        = array();
 		$persist_session = false;
+		$loaded          = null;
 
 		if ( $store instanceof WP_Agent_Conversation_Store ) {
 			$loaded = ( '' !== $session_id ) ? $store->get_session( $session_id ) : null;
@@ -246,6 +247,13 @@ class WP_Agent_Default_Chat_Handler {
 
 		$history_count = count( $messages );
 		$messages      = WP_Agent_Message::normalize_many( array_merge( $messages, $input_messages ) );
+
+		// Canonical dispatch has already composed this context. Direct in-process
+		// calls can compose it from the same store row used to load history.
+		$context_sections = is_string( $input['context_sections'] ?? null ) ? $input['context_sections'] : agents_chat_compose_context( $input, $loaded );
+		if ( '' !== $context_sections ) {
+			$system_prompt = '' === $system_prompt ? $context_sections : $system_prompt . "\n\n" . $context_sections;
+		}
 
 		$loop_options = array(
 			'system_prompt' => $system_prompt,

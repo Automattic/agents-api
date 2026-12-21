@@ -235,6 +235,7 @@ return array(
 	'wp_agent_tool_policy_filter' => 'src/Tools/class-wp-agent-tool-policy-filter.php',
 	'wp_agent_tool_tier_resolver' => 'src/Tools/class-wp-agent-tool-tier-resolver.php',
 	'wp_agent_tool_usage_tracker' => 'src/Tools/class-wp-agent-tool-usage-tracker.php',
+	'wp_agent_turn_surface' => 'src/Context/class-wp-agent-turn-surface.php',
 	'wp_agent_wordpress_authorization_policy' => 'src/Auth/class-wp-agent-wordpress-authorization-policy.php',
 	'wp_agent_workspace_preload_artifact' => 'src/Packages/class-wp-agent-workspace-preload-artifact.php',
 	'wp_agents_registry' => 'src/Registry/class-wp-agents-registry.php',

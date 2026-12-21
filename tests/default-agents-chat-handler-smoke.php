@@ -1259,7 +1259,8 @@ namespace {
 	AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::register();
 	$reset_provider();
 	$GLOBALS['__chat_handler_ability_calls'] = array();
-	$dispatched_default = agents_chat_dispatch( array( 'agent' => 'kitchen-brain', 'message' => 'native please' ) );
+	$dispatched_default = agents_chat_dispatch( array( 'agent' => 'kitchen-brain', 'message' => 'native please', 'client_context' => array( 'client_name' => 'studio' ) ) );
+	agents_api_smoke_assert_equals( "You are the kitchen brain.\n\nYou are replying in Studio.", $GLOBALS['__adapter_smoke']['system'] ?? '', 'native dispatch appends the Studio section to the provider system prompt', $failures, $passes );
 	agents_api_smoke_assert_equals( false, $dispatched_default instanceof WP_Error, 'dispatch resolves to the default native handler with no consumer present', $failures, $passes );
 	agents_api_smoke_assert_equals( 'All set, chef.', $dispatched_default['reply'] ?? null, 'the default native handler answers through agents/chat dispatch', $failures, $passes );
 	agents_api_smoke_assert_equals( 1, count( $GLOBALS['__chat_handler_ability_calls'] ), 'the default native loop mediated the tool call via dispatch', $failures, $passes );
