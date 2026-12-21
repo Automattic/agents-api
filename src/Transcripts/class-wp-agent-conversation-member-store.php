@@ -144,6 +144,15 @@ final class WP_Agent_Conversation_Member_Store {
 		return $scopes;
 	}
 
+	/** @return list<int> Channels with an explicit row for this member (candidates, not an access grant). */
+	public function channel_ids_for_member( string $member ): array {
+		if ( ! self::enabled() ) {
+			return array();
+		}
+		$ids = $this->db->get_col( $this->db->prepare( "SELECT scope_id FROM %i WHERE scope_type = 'channel' AND member = %s", $this->table_name(), $member ) );
+		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $ids ) );
+	}
+
 	/** @return array<string,array<string,mixed>>|null Ordered policies keyed by member, or null on read failure. */
 	private function local_members( string $type, string $id ): ?array {
 		if ( ! self::enabled() ) {
