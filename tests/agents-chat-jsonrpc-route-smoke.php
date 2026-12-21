@@ -42,13 +42,15 @@ if ( ! class_exists( 'WP_REST_Request' ) ) {
 	class WP_REST_Request {
 		private array $params;
 		private array $query = array();
+		private array $headers = array();
 
 		public function __construct( array|string $params = array(), private array|string $json = array() ) {
 			$this->params = is_array( $params ) ? $params : array();
 		}
 		public function set_url_params( array $params ): void { $this->params = $params; }
 		public function set_query_params( array $params ): void { $this->query = $params; }
-		public function set_header( string $key, string $value ): void {}
+		public function set_header( string $key, string $value ): void { $this->headers[ strtolower( str_replace( '-', '_', $key ) ) ] = $value; }
+		public function get_header( string $key ): ?string { return $this->headers[ strtolower( str_replace( '-', '_', $key ) ) ] ?? null; }
 		public function set_body( string $body ): void { $this->json = (array) json_decode( $body, true ); }
 		public function get_param( string $key ) {
 			return $this->query[ $key ] ?? $this->params[ $key ] ?? null;
@@ -147,8 +149,8 @@ use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_error_frame;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_extract_text;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_client_context;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_history;
-use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_method_sends;
-use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_method_streams;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_operation;
+use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_handle;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_request_input;
 use function AgentsAPI\AI\Connectors\agents_chat_input_schema;
 use const AgentsAPI\AI\Connectors\AGENTS_A2A_CLIENT_CONTEXT_EXTENSION;
@@ -320,11 +322,27 @@ agents_api_smoke_assert_equals( true, AgentsAPI\AI\Connectors\agents_chat_jsonrp
 $invalid_version_response = agents_chat_jsonrpc_dispatch( $invalid_version_request );
 agents_api_smoke_assert_equals( -32600, $invalid_version_response->data['error']['code'] ?? null, 'malformed request retains JSON-RPC invalid-request frame', $failures, $passes );
 
-// --- Legacy Agent Protocol method aliases -----------------------------------
-agents_api_smoke_assert_equals( true, agents_chat_jsonrpc_method_sends( 'message/send' ), 'message/send maps to sync send', $failures, $passes );
-agents_api_smoke_assert_equals( true, agents_chat_jsonrpc_method_sends( 'tasks/send' ), 'tasks/send maps to sync send', $failures, $passes );
-agents_api_smoke_assert_equals( true, agents_chat_jsonrpc_method_streams( 'message/stream' ), 'message/stream maps to stream', $failures, $passes );
-agents_api_smoke_assert_equals( true, agents_chat_jsonrpc_method_streams( 'tasks/sendSubscribe' ), 'tasks/sendSubscribe maps to stream', $failures, $passes );
+// --- Method mapping per negotiated A2A version ------------------------------
+foreach (
+	array(
+		array( '1.0', 'SendMessage', 'send' ),
+		array( '1.0', 'SendStreamingMessage', 'stream' ),
+		array( '1.0', 'GetTask', 'get' ),
+		array( '1.0', 'ListTasks', 'list' ),
+		array( '1.0', 'CancelTask', 'cancel' ),
+		array( '1.0', 'SubscribeToTask', 'subscribe' ),
+		array( '1.0', 'message/send', null ),
+		array( '0.3', 'message/send', 'send' ),
+		array( '0.3', 'message/stream', 'stream' ),
+		array( '0.3', 'tasks/get', 'get' ),
+		array( '0.3', 'ListTasks', 'list' ),
+		array( '0.3', 'SendMessage', null ),
+		array( '0.3', 'tasks/send', null ),
+		array( '0.3', 'tasks/sendSubscribe', null ),
+	) as list( $method_version, $method_name, $expected_operation )
+) {
+	agents_api_smoke_assert_equals( $expected_operation, agents_chat_jsonrpc_operation( $method_name, $method_version ), sprintf( 'A2A %s maps %s', $method_version, $method_name ), $failures, $passes );
+}
 
 // extract_text directly
 agents_api_smoke_assert_equals( 'ab', agents_chat_jsonrpc_extract_text( array( 'parts' => array( array( 'type' => 'text', 'text' => 'a' ), array( 'type' => 'text', 'text' => 'b' ) ) ) ), 'extract_text concatenates', $failures, $passes );
@@ -620,5 +638,193 @@ agents_api_smoke_assert_equals(
 	$failures,
 	$passes
 );
+
+// --- A2A 1.0 binding (A2A-Version: 1.0) ---------------------------------------
+// One table of client calls; later rows read ids produced by earlier rows.
+$a2a = new ArrayObject( array( 'task' => '', 'ctx' => '' ) );
+$v1_call = static function ( string $method, array $params, ?string $version ): array {
+	$v1_request = new WP_REST_Request( array( 'agent_id' => 'support-agent' ), array( 'jsonrpc' => '2.0', 'id' => 'v1-' . $method, 'method' => $method, 'params' => $params ) );
+	if ( null !== $version ) {
+		$v1_request->set_header( 'A2A-Version', $version );
+	}
+	$frames   = array();
+	$response = agents_chat_jsonrpc_handle(
+		$v1_request,
+		static function ( array $frame ) use ( &$frames ): void {
+			$frames[] = $frame;
+		}
+	);
+	return null === $response ? array( 'frames' => $frames ) : (array) $response->data;
+};
+$v1_message = static fn( string $text, array $extra = array() ): array => array(
+	'message' => array(
+		'role'      => 'ROLE_USER',
+		'messageId' => 'msg-' . md5( $text . wp_json_encode( $extra ) ),
+		'parts'     => array( array( 'text' => $text ) ),
+	) + $extra,
+);
+$v1_has_kind = static function ( mixed $value ) use ( &$v1_has_kind ): bool {
+	if ( ! is_array( $value ) ) {
+		return false;
+	}
+	foreach ( $value as $key => $item ) {
+		if ( 'kind' === $key || $v1_has_kind( $item ) ) {
+			return true;
+		}
+	}
+	return false;
+};
+$v1_cases = array(
+	array(
+		'label'  => 'SendStreamingMessage without contextId streams task, artifactUpdate chunks, then a completed statusUpdate in a generated context',
+		'method' => 'SendStreamingMessage',
+		'params' => static fn(): array => $v1_message( 'Hello' ),
+		'check'  => static function ( array $response ) use ( $a2a, $v1_has_kind ): array {
+			$results     = array_column( $response['frames'] ?? array(), 'result' );
+			$task        = $results[0]['task'] ?? array();
+			$a2a['task'] = $task['id'] ?? '';
+			$a2a['ctx']  = $task['contextId'] ?? '';
+			$last        = end( $results );
+			return array(
+				array_map( 'array_keys', $results ),
+				'TASK_STATE_WORKING' === ( $task['status']['state'] ?? null ),
+				array( array( 'text' => 'Hel' ) ) === ( $results[1]['artifactUpdate']['artifact']['parts'] ?? null ),
+				array( true, true ) === array( $results[2]['artifactUpdate']['append'] ?? null, $results[2]['artifactUpdate']['lastChunk'] ?? null ),
+				'TASK_STATE_COMPLETED' === ( $last['statusUpdate']['status']['state'] ?? null ),
+				str_ends_with( (string) ( $last['statusUpdate']['status']['timestamp'] ?? '' ), 'Z' ),
+				array_key_exists( 'final', $last['statusUpdate'] ?? array() ),
+				$v1_has_kind( $results ),
+				str_starts_with( $a2a['ctx'], 'ctx_' ),
+				array( $a2a['ctx'] ) === array_values( array_unique( array( $a2a['ctx'], $results[1]['artifactUpdate']['contextId'] ?? '', $last['statusUpdate']['contextId'] ?? '' ) ) ),
+			);
+		},
+		'expect' => array( array( array( 'task' ), array( 'artifactUpdate' ), array( 'artifactUpdate' ), array( 'statusUpdate' ) ), true, true, true, true, true, false, false, true, true ),
+	),
+	array(
+		'label'  => 'GetTask recovers the streamed turn with its agent reply',
+		'method' => 'GetTask',
+		'params' => static fn(): array => array( 'id' => $a2a['task'] ),
+		'check'  => static fn( array $response ): array => array(
+			$response['result']['id'] ?? null,
+			$response['result']['contextId'] ?? null,
+			$response['result']['status']['state'] ?? null,
+			$response['result']['artifacts'] ?? null,
+			isset( $response['result']['status']['message'] ),
+			$v1_has_kind( $response['result'] ?? array() ),
+		),
+		'expect' => static fn(): array => array( $a2a['task'], $a2a['ctx'], 'TASK_STATE_COMPLETED', array( array( 'artifactId' => $a2a['task'] . '-reply', 'parts' => array( array( 'text' => 'Hello' ) ) ) ), false, false ),
+	),
+	array(
+		'label'  => 'SendMessage continues the same context as a new task',
+		'method' => 'SendMessage',
+		'params' => static fn(): array => $v1_message( 'Second turn', array( 'contextId' => $a2a['ctx'] ) ),
+		'check'  => static fn( array $response ): array => array(
+			array_keys( $response['result'] ?? array() ),
+			$response['result']['task']['contextId'] ?? null,
+			$a2a['task'] !== ( $response['result']['task']['id'] ?? $a2a['task'] ),
+			$response['result']['task']['status']['state'] ?? null,
+			$response['result']['task']['artifacts'][0]['parts'] ?? null,
+		),
+		'expect' => static fn(): array => array( array( 'task' ), $a2a['ctx'], true, 'TASK_STATE_COMPLETED', array( array( 'text' => 'sync reply' ) ) ),
+	),
+	array(
+		'label'  => 'ListTasks lists each turn in the context under the id GetTask reads',
+		'method' => 'ListTasks',
+		'params' => static fn(): array => array( 'contextId' => $a2a['ctx'], 'status' => 'TASK_STATE_COMPLETED' ),
+		'check'  => static fn( array $response ): array => array(
+			count( $response['result']['tasks'] ?? array() ),
+			in_array( $a2a['task'], array_column( $response['result']['tasks'] ?? array(), 'id' ), true ),
+			$response['result']['tasks'][0]['status']['state'] ?? null,
+			array_key_exists( 'artifacts', $response['result']['tasks'][0] ?? array() ),
+			$v1_has_kind( $response['result'] ?? array() ),
+		),
+		'expect' => array( 2, true, 'TASK_STATE_COMPLETED', false, false ),
+	),
+	array(
+		'label'  => 'ListTasks includes history and artifacts on request',
+		'method' => 'ListTasks',
+		'params' => static fn(): array => array( 'contextId' => $a2a['ctx'], 'historyLength' => 2, 'includeArtifacts' => true, 'pageSize' => 1 ),
+		'check'  => static fn( array $response ): array => array(
+			array_column( $response['result']['tasks'][0]['history'] ?? array(), 'role' ),
+			count( $response['result']['tasks'][0]['artifacts'] ?? array() ),
+			$response['result']['nextPageToken'] ?? null,
+			$v1_has_kind( $response['result'] ?? array() ),
+		),
+		'expect' => array( array( 'ROLE_AGENT' ), 1, 'offset:1', false ),
+	),
+	array(
+		'label'  => 'ListTasks status filter excludes other states',
+		'method' => 'ListTasks',
+		'params' => static fn(): array => array( 'contextId' => $a2a['ctx'], 'status' => 'TASK_STATE_WORKING' ),
+		'check'  => static fn( array $response ): array => array( $response['result']['totalSize'] ?? null ),
+		'expect' => array( 0 ),
+	),
+	array(
+		'label'  => 'CancelTask refuses a completed task',
+		'method' => 'CancelTask',
+		'params' => static fn(): array => array( 'id' => $a2a['task'] ),
+		'check'  => static fn( array $response ): array => array( $response['error']['code'] ?? null ),
+		'expect' => array( -32002 ),
+	),
+	array(
+		'label'  => 'SubscribeToTask refuses a terminal task',
+		'method' => 'SubscribeToTask',
+		'params' => static fn(): array => array( 'id' => $a2a['task'] ),
+		'check'  => static fn( array $response ): array => array( $response['error']['code'] ?? null ),
+		'expect' => array( -32004 ),
+	),
+	array(
+		'label'  => 'GetTask reports TaskNotFoundError for an unknown task',
+		'method' => 'GetTask',
+		'params' => static fn(): array => array( 'id' => 'run_missing' ),
+		'check'  => static fn( array $response ): array => array( $response['error']['code'] ?? null ),
+		'expect' => array( -32001 ),
+	),
+	array(
+		'label'  => 'SendMessage refuses a message.taskId that references a terminal task',
+		'method' => 'SendMessage',
+		'params' => static fn(): array => $v1_message( 'Refine', array( 'taskId' => $a2a['task'] ) ),
+		'check'  => static fn( array $response ): array => array( $response['error']['code'] ?? null ),
+		'expect' => array( -32004 ),
+	),
+	array(
+		'label'   => 'A2A-Version 9.9 gets VersionNotSupportedError',
+		'method'  => 'SendMessage',
+		'version' => '9.9',
+		'params'  => static fn(): array => $v1_message( 'Hello' ),
+		'check'   => static fn( array $response ): array => array( $response['error']['code'] ?? null, $response['error']['data'][0]['reason'] ?? null ),
+		'expect'  => array( -32009, 'VERSION_NOT_SUPPORTED' ),
+	),
+	array(
+		'label'   => 'A2A-Version 0.3, which the card advertises, selects the 0.3 methods',
+		'method'  => 'message/send',
+		'version' => '0.3',
+		'params'  => static fn(): array => array( 'message' => array( 'role' => 'user', 'parts' => array( array( 'kind' => 'text', 'text' => 'Hello' ) ) ) ),
+		'check'   => static fn( array $response ): array => array( $response['result']['kind'] ?? null ),
+		'expect'  => array( 'task' ),
+	),
+	array(
+		'label'   => 'Requests without A2A-Version keep the 0.3 methods only',
+		'method'  => 'SendMessage',
+		'version' => null,
+		'params'  => static fn(): array => $v1_message( 'Hello' ),
+		'check'   => static fn( array $response ): array => array( $response['error']['code'] ?? null ),
+		'expect'  => array( -32601 ),
+	),
+	array(
+		'label'   => 'tasks/send is removed',
+		'method'  => 'tasks/send',
+		'version' => null,
+		'params'  => static fn(): array => $params,
+		'check'   => static fn( array $response ): array => array( $response['error']['code'] ?? null ),
+		'expect'  => array( -32601 ),
+	),
+);
+foreach ( $v1_cases as $v1_case ) {
+	$v1_response = $v1_call( $v1_case['method'], $v1_case['params'](), array_key_exists( 'version', $v1_case ) ? $v1_case['version'] : '1.0' );
+	$v1_actual   = $v1_case['check']( $v1_response );
+	$v1_expected = is_callable( $v1_case['expect'] ) ? $v1_case['expect']() : $v1_case['expect'];
+	agents_api_smoke_assert_equals( $v1_expected, $v1_actual, 'A2A 1.0: ' . $v1_case['label'], $failures, $passes );
+}
 
 agents_api_smoke_finish( 'JSON-RPC chat adapter', $failures, $passes );

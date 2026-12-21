@@ -97,6 +97,7 @@ function agents_a2a_site_workspace(): WP_Agent_Workspace_Scope {
  * @param string              $run_id Run id.
  * @param array<string,mixed> $input  Canonical access and store scope.
  * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>}|null
+ * @phpstan-impure Reads live run state, which changes between calls.
  */
 function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	$context = agents_a2a_run_context( $input );
@@ -144,16 +145,21 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
  * Validate A2A ListTasks params and list session-backed tasks for either transport.
  *
  * @param mixed               $params Decoded ListTasks params.
- * @param array<string,mixed> $scope  Canonical request scope.
+ * @param array<string,mixed> $scope   Canonical request scope.
+ * @param string              $version Negotiated A2A version; 1.0 lists runs, 0.3 lists conversations.
  * @return array<string,mixed>|\WP_Error
  */
-function agents_a2a_list_tasks_from_params( mixed $params, array $scope ): array|\WP_Error {
+function agents_a2a_list_tasks_from_params( mixed $params, array $scope, string $version = AGENTS_A2A_LEGACY_PROTOCOL_VERSION ): array|\WP_Error {
 	$defaults = array(
 		'contextId'            => null,
 		'pageSize'             => 50,
 		'pageToken'            => '',
 		'historyLength'        => 0,
 		'statusTimestampAfter' => null,
+		// A2A 1.0 ListTasksRequest fields.
+		'status'               => null,
+		'includeArtifacts'     => false,
+		'tenant'               => '',
 	);
 	if ( ! is_array( $params ) || array_diff_key( $params, $defaults ) || ( array_key_exists( 'contextId', $params ) && ! is_string( $params['contextId'] ) ) ) {
 		return new \WP_Error( 'agents_a2a_list_tasks_invalid_params', 'Invalid ListTasks params.', array( 'status' => 400 ) );
@@ -185,8 +191,95 @@ function agents_a2a_list_tasks_from_params( mixed $params, array $scope ): array
 		}
 	}
 
+	$status = $params['status'];
+	$states = array( 'TASK_STATE_UNSPECIFIED', 'TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING', 'TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_INPUT_REQUIRED', 'TASK_STATE_REJECTED', 'TASK_STATE_AUTH_REQUIRED' );
+	if ( null !== $status && ! in_array( $status, $states, true ) ) {
+		return new \WP_Error( 'agents_a2a_list_tasks_invalid_params', 'Invalid ListTasks status.', array( 'status' => 400 ) );
+	}
+	if ( ! is_bool( $params['includeArtifacts'] ) || ! is_string( $params['tenant'] ) ) {
+		return new \WP_Error( 'agents_a2a_list_tasks_invalid_params', 'Invalid ListTasks params.', array( 'status' => 400 ) );
+	}
+
 	$context_id = is_string( $params['contextId'] ) ? $params['contextId'] : null;
+	if ( AGENTS_A2A_PROTOCOL_VERSION === $version ) {
+		// Proto3 JSON treats an empty or unspecified filter as unset.
+		return agents_a2a_list_run_tasks(
+			$scope,
+			'' === $context_id ? null : $context_id,
+			'TASK_STATE_UNSPECIFIED' === $status ? null : $status,
+			$page_size,
+			$offset,
+			min( 100, $history_length ),
+			$after,
+			$params['includeArtifacts']
+		);
+	}
+	if ( null !== $status && ! in_array( $status, array( 'TASK_STATE_UNSPECIFIED', 'TASK_STATE_COMPLETED' ), true ) ) {
+		// Listed conversation tasks are always completed.
+		return array(
+			'tasks'         => array(),
+			'nextPageToken' => '',
+			'pageSize'      => $page_size,
+			'totalSize'     => 0,
+		);
+	}
 	return agents_a2a_list_tasks( $scope, $context_id, $page_size, $offset, min( 100, $history_length ), $after );
+}
+
+/**
+ * List the caller's own tasks on this agent, newest update first (A2A 1.0 ListTasks).
+ *
+ * Every id is readable with GetTask. Finished tasks stay listed as long as run
+ * control retains them.
+ *
+ * @param array<string,mixed> $scope          Canonical route scope.
+ * @param string|null         $context_id     Optional context filter.
+ * @param mixed               $status         Optional 1.0 TaskState filter.
+ * @param int                 $page_size      Requested page size.
+ * @param int                 $offset         Offset into the matching tasks.
+ * @param int                 $history_length Maximum number of history messages per task.
+ * @param int|null            $after          Only tasks updated at or after this Unix time.
+ * @param bool                $artifacts      Whether to include artifacts.
+ * @return array<string,mixed>
+ */
+function agents_a2a_list_run_tasks( array $scope, ?string $context_id, mixed $status, int $page_size, int $offset, int $history_length, ?int $after, bool $artifacts ): array {
+	$tasks   = array();
+	$context = agents_a2a_run_context( $scope );
+	$runs    = is_wp_error( $context ) || null === $context['owner'] ? array() : WP_Agent_Chat_Run_Control::list_runs( $context['workspace'], $context['owner'] );
+	foreach ( $runs as $run ) {
+		if ( ( null !== $context_id && $context_id !== $run['session_id'] )
+			|| ( null !== $status && agents_a2a_v1_state( agents_a2a_state( $run['status'] ) ) !== $status )
+			|| ( null !== $after && ( agents_a2a_utc_timestamp( $run['updated_at'] ) ?? 0 ) < $after )
+		) {
+			continue;
+		}
+		// Reads the same agent, ownership and session rules as GetTask.
+		$task = agents_a2a_get_task( agents_api_scalar_to_string( $run['run_id'] ), $scope );
+		if ( null !== $task ) {
+			$tasks[] = $task;
+		}
+	}
+
+	$total = count( $tasks );
+	$page  = array();
+	foreach ( array_slice( $tasks, $offset, $page_size ) as $task ) {
+		$history = array_slice( $task['history'] ?? array(), -max( 1, $history_length ) );
+		unset( $task['history'] );
+		if ( $history_length > 0 && array() !== $history ) {
+			$task['history'] = $history;
+		}
+		$task = agents_a2a_v1_task( $task );
+		if ( ! $artifacts ) {
+			unset( $task['artifacts'] );
+		}
+		$page[] = $task;
+	}
+	return array(
+		'tasks'         => $page,
+		'nextPageToken' => $offset + $page_size < $total ? 'offset:' . ( $offset + $page_size ) : '',
+		'pageSize'      => $page_size,
+		'totalSize'     => $total,
+	);
 }
 
 /**
@@ -507,7 +600,7 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 	);
 }
 
-/** Map the canonical run lifecycle to A2A 0.3 TaskState values. */
+/** Map the canonical run lifecycle to internal (A2A 0.3) TaskState values; see agents_a2a_v1_state(). */
 function agents_a2a_state( mixed $status ): string {
 	return match ( $status ) {
 		'queued' => 'submitted',
@@ -585,5 +678,301 @@ function agents_a2a_stream_status( string $task_id, string $context_id, array $t
 		usleep( (int) min( 250000, $remaining * 1000000 ) );
 	} while ( microtime( true ) <= $deadline );
 
-	// Timeout is not a task transition. Reconnect with tasks/get.
+	// Timeout is not a task transition. Reconnect with GetTask or SubscribeToTask (0.3: tasks/get).
+}
+
+/**
+ * Whether a (legacy-shaped) task state is terminal (spec §3.1.1).
+ *
+ * @param string $state A2A 0.3 or 1.0 task state.
+ */
+function agents_a2a_is_terminal_state( string $state ): bool {
+	return in_array( agents_a2a_v1_state( $state ), array( 'TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED' ), true );
+}
+
+/**
+ * Request cancellation of a task this principal can read on this agent (A2A 1.0 CancelTask).
+ *
+ * @param string              $run_id Task (run) id.
+ * @param array<string,mixed> $scope  Canonical request scope.
+ * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>}|\WP_Error Updated Task.
+ */
+function agents_a2a_cancel_task( string $run_id, array $scope ): array|\WP_Error {
+	$task = agents_a2a_get_task( $run_id, $scope );
+	if ( null === $task ) {
+		return new \WP_Error( 'agents_a2a_task_not_found', 'Task not found.' );
+	}
+	if ( agents_a2a_is_terminal_state( $task['status']['state'] ) ) {
+		return new \WP_Error( 'agents_a2a_task_not_cancelable', 'The task is in a terminal state and cannot be canceled.' );
+	}
+
+	// The canonical cancel ability honors host cancel handlers and run ownership.
+	$result = agents_cancel_chat_run(
+		array(
+			'run_id'     => $run_id,
+			'session_id' => $task['contextId'],
+		) + $scope
+	);
+	if ( is_wp_error( $result ) ) {
+		return 'agents_chat_run_not_found' === $result->get_error_code()
+			? new \WP_Error( 'agents_a2a_task_not_found', 'Task not found.' )
+			: $result;
+	}
+
+	// Re-read so the Task reflects the cancel handler's state transition.
+	$canceled = agents_a2a_get_task( $run_id, $scope );
+	return null === $canceled ? new \WP_Error( 'agents_a2a_task_not_found', 'Task not found.' ) : $canceled;
+}
+
+/*
+ * A2A 1.0 wire projection (spec v1.0.1 §5.5, a2a.proto).
+ *
+ * Task, Message and event producers build the internal A2A 0.3 shape; these
+ * helpers project it onto the 1.0 JSON (no `kind` discriminators, TASK_STATE_*
+ * and ROLE_* enums, oneof member names for parts and stream events). Requests
+ * are normalized the other way. When the legacy 0.3 path is removed, the
+ * producers can emit 1.0 directly.
+ */
+
+/**
+ * Map a task state to the 1.0 TaskState enum. Already-mapped values pass through.
+ *
+ * @param string $state A2A 0.3 or 1.0 task state.
+ */
+function agents_a2a_v1_state( string $state ): string {
+	if ( str_starts_with( $state, 'TASK_STATE_' ) ) {
+		return $state;
+	}
+	return match ( $state ) {
+		'submitted' => 'TASK_STATE_SUBMITTED',
+		'working' => 'TASK_STATE_WORKING',
+		'completed' => 'TASK_STATE_COMPLETED',
+		'failed' => 'TASK_STATE_FAILED',
+		'canceled' => 'TASK_STATE_CANCELED',
+		'input-required' => 'TASK_STATE_INPUT_REQUIRED',
+		'rejected' => 'TASK_STATE_REJECTED',
+		'auth-required' => 'TASK_STATE_AUTH_REQUIRED',
+		default => 'TASK_STATE_UNSPECIFIED',
+	};
+}
+
+/**
+ * Map a message role to the 1.0 Role enum. Already-mapped values pass through.
+ *
+ * @param mixed $role A2A 0.3 or 1.0 role.
+ */
+function agents_a2a_v1_role( mixed $role ): string {
+	return match ( $role ) {
+		'user', 'ROLE_USER' => 'ROLE_USER',
+		'agent', 'ROLE_AGENT' => 'ROLE_AGENT',
+		default => 'ROLE_UNSPECIFIED',
+	};
+}
+
+/**
+ * Format a timestamp as UTC with a `Z` suffix (spec §5.6.1).
+ *
+ * @param mixed $timestamp ISO 8601 timestamp.
+ */
+function agents_a2a_v1_timestamp( mixed $timestamp ): mixed {
+	$time = agents_a2a_utc_timestamp( $timestamp );
+	return null === $time ? $timestamp : gmdate( 'Y-m-d\TH:i:s\Z', $time );
+}
+
+/**
+ * Project a 0.3 Part onto the 1.0 Part oneof (`text`, `raw`, `url`, `data`).
+ *
+ * @param array<mixed> $part Part.
+ * @return array<mixed>
+ */
+function agents_a2a_v1_part( array $part ): array {
+	$kind = $part['kind'] ?? null;
+	unset( $part['kind'] );
+	if ( 'file' !== $kind ) {
+		return $part;
+	}
+
+	$file = is_array( $part['file'] ?? null ) ? $part['file'] : array();
+	unset( $part['file'] );
+	$v1 = array_filter(
+		array(
+			'url'       => $file['uri'] ?? null,
+			'raw'       => isset( $file['uri'] ) ? null : ( $file['bytes'] ?? null ),
+			'filename'  => $file['name'] ?? null,
+			'mediaType' => $file['mimeType'] ?? null,
+		),
+		static fn( $value ): bool => null !== $value
+	);
+	return $v1 + $part;
+}
+
+/**
+ * Project a 0.3 Message onto the 1.0 Message.
+ *
+ * @param array<mixed> $message Message.
+ * @return array<mixed>
+ */
+function agents_a2a_v1_message( array $message ): array {
+	unset( $message['kind'] );
+	$message['role']  = agents_a2a_v1_role( $message['role'] ?? null );
+	$message['parts'] = array_map(
+		static fn( $part ) => is_array( $part ) ? agents_a2a_v1_part( $part ) : $part,
+		is_array( $message['parts'] ?? null ) ? array_values( $message['parts'] ) : array()
+	);
+	return $message;
+}
+
+/**
+ * Project a 0.3 TaskStatus onto the 1.0 TaskStatus.
+ *
+ * @param array<mixed> $status Task status.
+ * @return array<mixed>
+ */
+function agents_a2a_v1_status( array $status ): array {
+	$status['state'] = agents_a2a_v1_state( \AgentsAPI\AI\agents_api_scalar_to_string( $status['state'] ?? null ) );
+	if ( isset( $status['timestamp'] ) ) {
+		$status['timestamp'] = agents_a2a_v1_timestamp( $status['timestamp'] );
+	}
+	if ( is_array( $status['message'] ?? null ) ) {
+		$status['message'] = agents_a2a_v1_message( $status['message'] );
+	}
+	return $status;
+}
+
+/**
+ * Build the reply artifact of a completed task; other states keep their status message.
+ *
+ * A2A 1.0 returns results as artifacts, not messages (spec §3.7). Streams use
+ * the same artifact id.
+ *
+ * @param string       $task_id Task id.
+ * @param array<mixed> $status  Task status.
+ * @return array<string,mixed>|null
+ */
+function agents_a2a_reply_artifact( string $task_id, array $status ): ?array {
+	$state = agents_a2a_v1_state( agents_api_scalar_to_string( $status['state'] ?? null ) );
+	$parts = is_array( $status['message'] ?? null ) ? ( $status['message']['parts'] ?? null ) : null;
+	return 'TASK_STATE_COMPLETED' !== $state || ! is_array( $parts ) || array() === $parts
+		? null
+		: array(
+			'artifactId' => $task_id . '-reply',
+			'parts'      => $parts,
+		);
+}
+
+/**
+ * Project a 0.3 Task onto the 1.0 Task, moving a completed reply into an artifact.
+ *
+ * @param array<mixed> $task Task.
+ * @return array<mixed>
+ */
+function agents_a2a_v1_task( array $task ): array {
+	unset( $task['kind'] );
+	$status = is_array( $task['status'] ?? null ) ? $task['status'] : array();
+	$reply  = agents_a2a_reply_artifact( agents_api_scalar_to_string( $task['id'] ?? null ), $status );
+	if ( null !== $reply ) {
+		$task['artifacts'] = array_merge( is_array( $task['artifacts'] ?? null ) ? $task['artifacts'] : array(), array( $reply ) );
+		unset( $status['message'] );
+	}
+	$task['status'] = agents_a2a_v1_status( $status );
+	if ( is_array( $task['history'] ?? null ) ) {
+		$task['history'] = array_map(
+			static fn( $message ) => is_array( $message ) ? agents_a2a_v1_message( $message ) : $message,
+			array_values( $task['history'] )
+		);
+	}
+	if ( is_array( $task['artifacts'] ?? null ) ) {
+		$task['artifacts'] = array_map(
+			static fn( $artifact ) => is_array( $artifact ) ? agents_a2a_v1_artifact( $artifact ) : $artifact,
+			array_values( $task['artifacts'] )
+		);
+	}
+	return $task;
+}
+
+/**
+ * @param array<mixed> $artifact Artifact.
+ * @return array<mixed>
+ */
+function agents_a2a_v1_artifact( array $artifact ): array {
+	$artifact['parts'] = array_map(
+		static fn( $part ) => is_array( $part ) ? agents_a2a_v1_part( $part ) : $part,
+		is_array( $artifact['parts'] ?? null ) ? array_values( $artifact['parts'] ) : array()
+	);
+	return $artifact;
+}
+
+/**
+ * Project a 0.3 stream result (`kind`-discriminated) onto a 1.0 StreamResponse.
+ *
+ * @param array<mixed> $result Task, Message, status-update or artifact-update.
+ * @return array<string,mixed> `{task}`, `{message}`, `{statusUpdate}` or `{artifactUpdate}`.
+ */
+function agents_a2a_v1_stream_response( array $result ): array {
+	$kind = $result['kind'] ?? 'task';
+	unset( $result['kind'] );
+	switch ( $kind ) {
+		case 'status-update':
+			// 1.0 has no `final`; the stream closes after a terminal or interrupted state.
+			unset( $result['final'] );
+			$result['status'] = agents_a2a_v1_status( is_array( $result['status'] ?? null ) ? $result['status'] : array() );
+			return array( 'statusUpdate' => $result );
+		case 'artifact-update':
+			$result['artifact'] = agents_a2a_v1_artifact( is_array( $result['artifact'] ?? null ) ? $result['artifact'] : array() );
+			return array( 'artifactUpdate' => $result );
+		case 'message':
+			return array( 'message' => agents_a2a_v1_message( $result ) );
+		default:
+			return array( 'task' => agents_a2a_v1_task( $result ) );
+	}
+}
+
+/**
+ * Normalize 1.0 SendMessageRequest params onto the internal 0.3 MessageSendParams shape.
+ *
+ * Parts are discriminated by their oneof member (`text`, `data`, `url`, `raw`).
+ * Task ids are server-generated in 1.0 (spec §3.4.2), so `params.id` is not read.
+ *
+ * @param array<mixed> $params SendMessageRequest params.
+ * @return array<mixed>
+ */
+function agents_a2a_v1_send_params( array $params ): array {
+	unset( $params['id'] );
+	if ( is_array( $params['message'] ?? null ) && is_array( $params['message']['parts'] ?? null ) ) {
+		$params['message']['parts'] = array_map( __NAMESPACE__ . '\\agents_a2a_v1_inbound_part', array_values( $params['message']['parts'] ) );
+	}
+	return $params;
+}
+
+/**
+ * Map one 1.0 Part onto the internal 0.3 Part shape.
+ *
+ * @param mixed $part 1.0 Part.
+ * @return mixed
+ */
+function agents_a2a_v1_inbound_part( mixed $part ): mixed {
+	if ( ! is_array( $part ) || isset( $part['kind'] ) ) {
+		return $part;
+	}
+	if ( array_key_exists( 'text', $part ) ) {
+		return array( 'kind' => 'text' ) + $part;
+	}
+	if ( array_key_exists( 'data', $part ) ) {
+		return array( 'kind' => 'data' ) + $part;
+	}
+	if ( array_key_exists( 'url', $part ) || array_key_exists( 'raw', $part ) ) {
+		return array(
+			'kind' => 'file',
+			'file' => array_filter(
+				array(
+					'name'     => $part['filename'] ?? null,
+					'mimeType' => $part['mediaType'] ?? null,
+					'uri'      => $part['url'] ?? null,
+					'bytes'    => $part['raw'] ?? null,
+				),
+				static fn( $value ): bool => null !== $value
+			),
+		);
+	}
+	return $part;
 }

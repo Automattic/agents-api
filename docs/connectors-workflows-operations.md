@@ -85,7 +85,7 @@ Agents API owns the generic run-control ability contracts and default run-contro
 
 Clients can expose status, Stop, and Queue controls whenever these canonical abilities are available and the caller has permission for the selected agent. The default handlers preserve safe behavior for synchronous runtimes; runtime-specific handlers are enhancements, not prerequisites.
 
-The default run-control state is bounded. Client-supplied run ids (`run_id`, or JSON-RPC `params.id`) must be 1-128 characters of `[A-Za-z0-9_.:-]` and are rejected before any state is written. Terminal runs and their events are evicted after one day and beyond the 100 most recent. The default queue only accepts messages for a non-terminal run, caps each item (message, attachments and client context) at 64 KB, a session at 20 queued items and the whole queue at 1 MB, and drops queued items once their run reaches a terminal status. Reserved pseudo-agent ids such as `__wordpress_user__` are never valid `agents/chat` targets.
+The default run-control state is bounded. Client-supplied run ids (`run_id`, or the legacy A2A 0.3 JSON-RPC `params.id`; A2A 1.0 task ids are always server-generated) must be 1-128 characters of `[A-Za-z0-9_.:-]` and are rejected before any state is written. Terminal runs and their events are evicted after one day and beyond the 100 most recent. The default queue only accepts messages for a non-terminal run, caps each item (message, attachments and client context) at 64 KB, a session at 20 queued items and the whole queue at 1 MB, and drops queued items once their run reaches a terminal status. Reserved pseudo-agent ids such as `__wordpress_user__` are never valid `agents/chat` targets.
 
 Run status vocabulary is bounded to `queued`, `running`, `cancelling`, `cancelled`, `completed`, `failed`, `runtime_tool_pending`, `approval_required`, `budget_exceeded`, `stalled`, and `interrupted`. The canonical run payload is:
 
@@ -517,7 +517,7 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 
 | Ability | Purpose |
 | --- | --- |
-| `agents/list-tasks` | List readable conversations for an agent in the A2A `ListTasks` format, including channel metadata. |
+| `agents/list-tasks` | List readable conversations for an agent in the A2A `ListTasks` format (legacy 0.3 task shape), including channel metadata. |
 | `agents/list-conversation-sessions` | List sessions for the resolved `(workspace, owner)` tuple. |
 | `agents/search-conversation-sessions` | Search messages and session titles across readable conversations in the requested workspace. |
 | `agents/get-conversation-session` | Read one session owned by the current principal. |

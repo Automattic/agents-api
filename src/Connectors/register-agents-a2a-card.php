@@ -119,17 +119,33 @@ function agents_a2a_card( \WP_Agent $agent ): array {
 	$input_modes  = apply_filters( 'agents_a2a_image_input_modes', array(), $agent );
 	$output_modes = apply_filters( 'agents_a2a_image_output_modes', array(), $agent );
 
+	$url  = rest_url( agents_a2a_agent_path( $agent ) );
 	$card = array(
-		'protocolVersion'    => '0.3.0',
-		'name'               => $agent->get_label(),
-		'description'        => $description,
-		'url'                => rest_url( agents_a2a_agent_path( $agent ) ),
-		'preferredTransport' => 'JSONRPC',
-		'version'            => defined( 'AGENTS_API_VERSION' ) ? AGENTS_API_VERSION : '0.0.0',
-		'capabilities'       => agents_a2a_capabilities(),
-		'defaultInputModes'  => agents_a2a_card_modes( $input_modes ),
-		'defaultOutputModes' => agents_a2a_card_modes( $output_modes ),
-		'skills'             => array(
+		'name'                 => $agent->get_label(),
+		'description'          => $description,
+		// A2A 1.0 interface declaration (spec §8.3), preferred interface first.
+		'supportedInterfaces'  => array(
+			array(
+				'url'             => $url,
+				'protocolBinding' => 'JSONRPC',
+				'protocolVersion' => AGENTS_A2A_PROTOCOL_VERSION,
+			),
+			// Legacy A2A 0.3 for header-less requests. Remove with the 0.3 path.
+			array(
+				'url'             => $url,
+				'protocolBinding' => 'JSONRPC',
+				'protocolVersion' => AGENTS_A2A_LEGACY_PROTOCOL_VERSION,
+			),
+		),
+		// Legacy A2A 0.3 card fields for released Studio builds. Remove with the 0.3 path.
+		'protocolVersion'      => '0.3.0',
+		'url'                  => $url,
+		'preferredTransport'   => 'JSONRPC',
+		'version'              => defined( 'AGENTS_API_VERSION' ) ? AGENTS_API_VERSION : '0.0.0',
+		'capabilities'         => agents_a2a_capabilities(),
+		'defaultInputModes'    => agents_a2a_card_modes( $input_modes ),
+		'defaultOutputModes'   => agents_a2a_card_modes( $output_modes ),
+		'skills'               => array(
 			array(
 				'id'          => $agent->get_slug(),
 				'name'        => $agent->get_label(),
@@ -137,20 +153,35 @@ function agents_a2a_card( \WP_Agent $agent ): array {
 				'tags'        => array( 'chat' ),
 			),
 		),
-		'securitySchemes'    => array(
+		// Each scheme carries the 1.0 oneof member next to the legacy 0.3 fields.
+		'securitySchemes'      => array(
 			'applicationPassword' => array(
-				'type'        => 'http',
-				'scheme'      => 'basic',
-				'description' => 'WordPress username and application password over HTTPS.',
+				'httpAuthSecurityScheme' => array(
+					'scheme'      => 'Basic',
+					'description' => 'WordPress username and application password over HTTPS.',
+				),
+				'type'                   => 'http',
+				'scheme'                 => 'basic',
+				'description'            => 'WordPress username and application password over HTTPS.',
 			),
 			'wordpressNonce'      => array(
-				'type'        => 'apiKey',
-				'in'          => 'header',
-				'name'        => 'X-WP-Nonce',
-				'description' => 'A wp_rest nonce with the same-origin WordPress login cookie.',
+				'apiKeySecurityScheme' => array(
+					'location'    => 'header',
+					'name'        => 'X-WP-Nonce',
+					'description' => 'A wp_rest nonce with the same-origin WordPress login cookie.',
+				),
+				'type'                 => 'apiKey',
+				'in'                   => 'header',
+				'name'                 => 'X-WP-Nonce',
+				'description'          => 'A wp_rest nonce with the same-origin WordPress login cookie.',
 			),
 		),
-		'security'           => array( array( 'applicationPassword' => array() ), array( 'wordpressNonce' => array() ) ),
+		'securityRequirements' => array(
+			array( 'schemes' => array( 'applicationPassword' => array( 'list' => array() ) ) ),
+			array( 'schemes' => array( 'wordpressNonce' => array( 'list' => array() ) ) ),
+		),
+		// Legacy A2A 0.3 security requirements. Remove with the 0.3 path.
+		'security'             => array( array( 'applicationPassword' => array() ), array( 'wordpressNonce' => array() ) ),
 	);
 
 	if ( '' !== $agent->get_icon_url() ) {

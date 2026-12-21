@@ -33,6 +33,7 @@ if ( ! class_exists( 'WP_REST_Request' ) ) {
 		public function get_param( string $key ) { return $this->params[ $key ] ?? null; }
 		public function get_url_params(): array { return $this->params; }
 		public function get_json_params(): array { return $this->json; }
+		public function get_header( string $key ): ?string { return null; }
 	}
 }
 

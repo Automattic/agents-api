@@ -90,10 +90,20 @@ polling, and ack logic so runtimes do not copy product-specific bridge code.
 
 ### A2A JSON-RPC endpoint
 
-Agents API implements the A2A 0.3 JSON-RPC binding for chat. Fetch a public Agent
-Card at `GET /.well-known/agent-card.json` or at
-`GET /wp-json/agents-api/v1/agent/{slug}/agent-card.json`. Use the card's `url`
-for RPC requests; it includes the `rest_route` query string on plain-permalink sites.
+Agents API implements the [A2A 1.0](https://github.com/a2aproject/A2A/blob/v1.0.1/docs/specification.md)
+JSON-RPC binding for chat. Fetch a public Agent Card at
+`GET /.well-known/agent-card.json` or at
+`GET /wp-json/agents-api/v1/agent/{slug}/agent-card.json`. Send RPC requests to
+the first `supportedInterfaces` entry's `url` with the `A2A-Version: 1.0` header;
+the URL includes the `rest_route` query string on plain-permalink sites.
+
+| `A2A-Version` header | Behavior |
+| --- | --- |
+| `1.0` | A2A 1.0 methods and JSON shapes, described below. |
+| `0.3`, absent or empty | Legacy A2A 0.3 (`message/send`, `message/stream`, `tasks/get`, `ListTasks`), kept only for released Studio builds and **scheduled for removal**. New clients must send `1.0`. |
+| anything else | `VersionNotSupportedError` (`-32009`), with `error.data` `[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VERSION_NOT_SUPPORTED","domain":"a2a-protocol.org","metadata":{"requestedVersion":"…","supportedVersions":"1.0"}}]`. |
+
+`tasks/send` and `tasks/sendSubscribe` are not supported in either version.
 On servers that reserve `.well-known` for static files, forward this specific path
 to WordPress. For a subdirectory site the path is relative to its home URL.
 
@@ -136,23 +146,32 @@ Example card:
 
 ```json
 {
-  "protocolVersion": "0.3.0",
   "name": "Help",
   "description": "Answers site questions.",
-  "url": "https://example.test/wp-json/agents-api/v1/agent/help",
-  "preferredTransport": "JSONRPC",
+  "supportedInterfaces": [
+    {"url": "https://example.test/wp-json/agents-api/v1/agent/help", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
+    {"url": "https://example.test/wp-json/agents-api/v1/agent/help", "protocolBinding": "JSONRPC", "protocolVersion": "0.3"}
+  ],
   "version": "0.22.0",
   "capabilities": {"streaming": true},
   "defaultInputModes": ["text/plain"],
   "defaultOutputModes": ["text/plain"],
   "skills": [{"id": "help", "name": "Help", "description": "Answers site questions.", "tags": ["chat"]}],
   "securitySchemes": {
-    "applicationPassword": {"type": "http", "scheme": "basic"},
-    "wordpressNonce": {"type": "apiKey", "in": "header", "name": "X-WP-Nonce"}
+    "applicationPassword": {"httpAuthSecurityScheme": {"scheme": "Basic"}},
+    "wordpressNonce": {"apiKeySecurityScheme": {"location": "header", "name": "X-WP-Nonce"}}
   },
-  "security": [{"applicationPassword": []}, {"wordpressNonce": []}]
+  "securityRequirements": [
+    {"schemes": {"applicationPassword": {"list": []}}},
+    {"schemes": {"wordpressNonce": {"list": []}}}
+  ]
 }
 ```
+
+The card also keeps the legacy 0.3 fields (`protocolVersion: "0.3.0"`, `url`,
+`preferredTransport`, `security`, and the flat `type`/`scheme`/`in` keys in each
+security scheme) for released Studio builds. They will be removed with the 0.3
+path; 1.0 clients should ignore them.
 
 If a runtime supports image attachments, advertise its MIME types with
 `agents_a2a_image_input_modes` and/or `agents_a2a_image_output_modes` (list of
@@ -181,7 +200,7 @@ URI in `message.metadata`:
 {
   "message": {
     "role": "user",
-    "parts": [{ "kind": "text", "text": "What changed on the site today?" }],
+    "parts": [{ "text": "What changed on the site today?" }],
     "extensions": ["https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-client-context-v1"],
     "metadata": {
       "https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-client-context-v1": {
@@ -225,37 +244,61 @@ empty string when nothing is known.
 
 #### Sending a message and recovering a task
 
-POST a JSON-RPC request to the card URL. For instance:
+POST a JSON-RPC request to the interface URL with `A2A-Version: 1.0`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"kind":"message","role":"user","messageId":"msg-1","contextId":"client-context-1","parts":[{"kind":"text","text":"Hello"}]}}}
+{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","messageId":"msg-1","contextId":"client-context-1","parts":[{"text":"Hello"}]}}}
 ```
 
-`message/send` returns a `Task`: `id` is the run id, `contextId` is the session
-id, and `status.message` can contain an agent reply with both `taskId` and
-`contextId`. Use `message.contextId` to continue a conversation or create a new
-one with that id; the former `params.sessionId` is not read. Context ids accept
-up to 128 ASCII letters, digits, `_`, `.`, `:`, and `-` (`pending:` is reserved).
-Contexts are checked against the calling principal, workspace, and target agent.
+Parts use the 1.0 shape without a `kind` discriminator: `{"text": …}`,
+`{"data": …}`, or a file as `{"url": …}` or `{"raw": "<base64>"}` with optional
+`filename` and `mediaType`. Roles are `ROLE_USER` and `ROLE_AGENT`.
+
+`SendMessage` returns `{"task": Task}`: `id` is the server-generated run id,
+`contextId` is the session id, `status.state` is a `TASK_STATE_*` value
+(`TASK_STATE_COMPLETED`, `TASK_STATE_WORKING` while a queued run is pending,
+`TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, …), and `status.message` can contain
+an agent reply with both `taskId` and `contextId`. Every turn is a new task.
+Use `message.contextId` to continue a conversation or to create a new one with
+that id. Omit it to start a new conversation: the server generates a `contextId`
+and returns it in the Task. A `message.taskId` must name a readable task in the
+same context; a terminal task cannot be continued (`UnsupportedOperationError`,
+`-32004`). Context ids accept up to 128 ASCII letters, digits, `_`, `.`, `:`,
+and `-` (`pending:` is reserved). Contexts are checked against the calling
+principal, workspace, and target agent.
 Enable a durable store (e.g. `add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' );`).
 The bundled table and posts stores implement `WP_Agent_Named_Conversation_Store`;
 custom stores implement that interface to support client-chosen ids.
 
-Call `tasks/get` with `params: {"id":"<task-id>"}` on the same endpoint to
-recover current state and this run's assistant replies in `history`. A queued
-runtime should return a canonical pending outcome, then append or update reply
-messages and set run status using the claim-bound chat-run write abilities.
-Task recovery is scoped to the same principal and agent and follows the run
-store's retention policy. Clients can pass `historyLength` to limit the returned
-history. Model discovery and selection are not part of this A2A contract yet.
+Call `GetTask` with `params: {"id":"<task-id>"}` on the same endpoint to
+recover current state and this run's agent replies in `history`. An unknown or
+unreadable task returns `TaskNotFoundError` (`-32001`). A queued runtime should
+return a canonical pending outcome, then append or update reply messages and
+set run status using the claim-bound chat-run write abilities. Task recovery is
+scoped to the same principal and agent and follows the run store's retention
+policy. Pass `historyLength` to limit the returned history; `0` omits it. Model
+discovery and selection are not part of this A2A contract yet.
 
-#### Listing conversations with `ListTasks`
+`CancelTask` with `params: {"id":"<task-id>"}` asks the runtime to cancel a
+running task through the canonical `agents/cancel-chat-run` path and returns the
+Task. A task in a terminal state returns `TaskNotCancelableError` (`-32002`).
 
-Call `ListTasks` on the same JSON-RPC endpoint to list readable conversations for
-this agent, newest activity first. Each task's `id` and `contextId` are both the
-session ID. Use `contextId` to filter to one session, `pageSize` (1–100, default
-50) and `pageToken` to paginate, and `historyLength` (default 0, capped at 100)
-to include recent messages.
+#### Listing tasks with `ListTasks`
+
+`ListTasks` lists the caller's own tasks on this agent, most recently updated
+first. Every `id` can be read with `GetTask`. Filter with `contextId`, `status`
+and `statusTimestampAfter`; paginate with `pageSize` (1–100, default 50) and
+`pageToken`. `historyLength` (default 0, capped at 100) and `includeArtifacts`
+(default `false`) add messages and replies. Finished tasks are kept for one day,
+up to the site's 100 most recent, so use `agents/list-tasks` below to list
+conversations.
+
+#### Listing conversations with `agents/list-tasks`
+
+The `agents/list-tasks` ability lists readable conversations for an agent,
+newest activity first, in the legacy 0.3 task shape. Each task's `id` and
+`contextId` are both the session ID, and its state is `completed`. It takes the
+same params as `ListTasks`. Legacy 0.3 `ListTasks` requests return the same list.
 
 To sync, pass `statusTimestampAfter` (ISO 8601, for example
 `2026-01-02T12:00:00Z`). Only tasks whose `status.timestamp` is at or after it
@@ -266,12 +309,11 @@ conversation's latest activity, to the second, so pass the newest
 timestamp; refetch without the filter when `agents/list-channels` shows a new
 channel.
 
-If your caller can only use the Abilities API, run `agents/list-tasks` with GET
-at `/wp-abilities/v1/abilities/agents/list-tasks/run`. Pass the agent slug as
+Run the ability with GET at
+`/wp-abilities/v1/abilities/agents/list-tasks/run`. Pass the agent slug as
 `agent` in the ability input along with any ListTasks params (for example,
 `?input[agent]=support-agent&input[pageSize]=20`, with the brackets URL-encoded).
-The response is exactly the JSON-RPC `result` object (`tasks`, `nextPageToken`,
-`pageSize`, `totalSize`), without the JSON-RPC envelope.
+The response contains `tasks`, `nextPageToken`, `pageSize` and `totalSize`.
 
 For a channel-owned session, `metadata.channel` identifies the channel and its
 immediate parent (for example, a Discord server):
@@ -293,17 +335,29 @@ field does not include stored channel metadata or participant information.
 
 #### Streaming
 
-`message/stream` uses the same params and sends JSON-RPC results as SSE `data:`
-frames. A `task` comes first, followed by `artifact-update` text chunks and/or
-`status-update` events. A completed interaction ends with `final: true`.
+`SendStreamingMessage` uses the same params and sends JSON-RPC results as SSE
+`data:` frames. Each `result` is a 1.0 `StreamResponse`: a `task` comes first,
+followed by `artifactUpdate` text chunks and/or `statusUpdate` events. The
+stream closes after a terminal state (for example `TASK_STATE_COMPLETED`); 1.0
+has no `final` flag. A completed reply is always an artifact with the ID
+`<task-id>-reply`, in streams and in `SendMessage` and `GetTask` results.
 
 ```text
-data: {"jsonrpc":"2.0","id":1,"result":{"kind":"task","id":"run-1","contextId":"ctx-1","status":{"state":"working"}}}
+data: {"jsonrpc":"2.0","id":1,"result":{"task":{"id":"run-1","contextId":"ctx-1","status":{"state":"TASK_STATE_WORKING","timestamp":"2026-01-01T00:00:00Z"}}}}
 
-data: {"jsonrpc":"2.0","id":1,"result":{"kind":"artifact-update","taskId":"run-1","contextId":"ctx-1","artifact":{"artifactId":"run-1-reply","parts":[{"kind":"text","text":"Hello"}]},"append":false,"lastChunk":true}}
+data: {"jsonrpc":"2.0","id":1,"result":{"artifactUpdate":{"taskId":"run-1","contextId":"ctx-1","artifact":{"artifactId":"run-1-reply","parts":[{"text":"Hello"}]},"append":false,"lastChunk":true}}}
 
-data: {"jsonrpc":"2.0","id":1,"result":{"kind":"status-update","taskId":"run-1","contextId":"ctx-1","status":{"state":"completed","timestamp":"2026-01-01T00:00:00Z"},"final":true}}
+data: {"jsonrpc":"2.0","id":1,"result":{"statusUpdate":{"taskId":"run-1","contextId":"ctx-1","status":{"state":"TASK_STATE_COMPLETED","timestamp":"2026-01-01T00:00:01Z"}}}}
 ```
+
+`SubscribeToTask` with `params: {"id":"<task-id>"}` reconnects to a running
+task: it streams the current `task`, then `statusUpdate` events until the task
+ends or the bounded wait expires. A task already in a terminal state returns
+`UnsupportedOperationError` (`-32004`); call `GetTask` instead.
+
+Legacy 0.3 requests (`A2A-Version: 0.3` or none) keep `message/stream` with
+`kind`-discriminated results (`task`, `artifact-update`, `status-update` with
+`final: true`) until the 0.3 path is removed.
 
 A streaming runtime registered with `register_chat_stream_handler()` emits
 canonical `array( 'type' => 'content', 'text' => $chunk )` deltas and returns the
@@ -311,7 +365,7 @@ same canonical result as its synchronous handler. Without a stream handler,
 the synchronous runtime is used. Queued runs stream newly persisted replies
 until completion, disconnect, or the bounded wait (600 seconds by default;
 `agents_a2a_stream_timeout_seconds` can lower it). A timeout closes the connection
-without changing the task state; use `tasks/get` to continue polling.
+without changing the task state; use `SubscribeToTask` or `GetTask` to continue.
 
 ## Connectors API Boundary
 
