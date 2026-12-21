@@ -53,6 +53,7 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 
 	public function test_studio_surface_is_delivered_to_external_runtime(): void {
 		$this->assertSame( 'You are replying in Studio.', $this->chat( array( 'client_context' => array( 'client_name' => ' Studio ', 'source' => 'rest' ) ) ) );
+		$this->assertSame( 'You are replying in WordPress Studio.', $this->chat( array( 'client_context' => array( 'client_name' => 'studio', 'client_label' => " WordPress\n Studio " ) ) ) );
 	}
 
 	public function test_source_fallback_can_use_a_host_product_label(): void {
@@ -73,7 +74,7 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 				array(
 					'principal'      => new WP_Agent_Execution_Principal( 0, 'test-agent', WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN, WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST, token_id: 1, owner_type: 'channel', owner_key: $owner['key'] ),
 					'session_id'     => $session,
-					'client_context' => array( 'client_name' => 'slack', 'channel' => 'Spoofed', 'thread_title' => 'Not Deploy help' ),
+					'client_context' => array( 'client_name' => 'slack', 'client_label' => 'Spoofed App', 'channel' => 'Spoofed', 'thread_title' => 'Not Deploy help' ),
 				)
 			)
 		);

@@ -170,7 +170,7 @@ URI in `message.metadata`:
     "extensions": ["https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-client-context-v1"],
     "metadata": {
       "https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-client-context-v1": {
-        "client": { "name": "studio", "version": "1.7.0" }
+        "client": { "name": "acme-desk", "label": "Acme Desk", "version": "1.7.0" }
       }
     }
   }
@@ -178,7 +178,10 @@ URI in `message.metadata`:
 ```
 
 - `client.name`: lowercase slug of the app the user is talking from. The
-  `turn-surface` context section renders it, for example `You are replying in Studio.`
+  `turn-surface` context section renders it, for example `You are replying in Acme Desk.` for `acme-desk`
+- `client.label`: optional display name, for example `Acme Desk`. When present
+  it replaces the slug in the `turn-surface` line (`You are replying in Acme Desk.`).
+  Channel-owned sessions keep their stored connector instead.
 - `client.version`: optional app version.
 - Other keys are app-owned and reach the turn's `client_context` unchanged.
 

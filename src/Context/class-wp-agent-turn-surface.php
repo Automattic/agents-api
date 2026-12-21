@@ -29,6 +29,12 @@ final class WP_Agent_Turn_Surface {
 			if ( '' !== $title ) {
 				$surface['thread_title'] = $title;
 			}
+		} else {
+			// The client's own display name; channel sessions keep their server-side connector.
+			$label = self::one_line( $client_context['client_label'] ?? null );
+			if ( '' !== $label ) {
+				$surface['label'] = $label;
+			}
 		}
 
 		/**
