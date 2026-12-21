@@ -102,54 +102,5 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 }
 
 if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( '\WP_CLI' ) ) {
-	\WP_CLI::add_command(
-		'agents chat-context',
-		static function ( array $args, array $assoc_args ): void {
-			$input = array();
-			foreach ( array( 'agent', 'session_id' ) as $key ) {
-				$option = str_replace( '_', '-', $key );
-				if ( isset( $assoc_args[ $option ] ) ) {
-					$input[ $key ] = agents_chat_optional_string( $assoc_args[ $option ] ) ?? '';
-				}
-			}
-			if ( isset( $assoc_args['client-context'] ) ) {
-				$client_context = json_decode( agents_chat_optional_string( $assoc_args['client-context'] ) ?? '', true );
-				if ( ! is_array( $client_context ) ) {
-					\WP_CLI::error( '--client-context must be a JSON object.' );
-				}
-				$input['client_context'] = $client_context;
-			}
-
-			$ability = wp_get_ability( AGENTS_COMPOSE_CHAT_CONTEXT_ABILITY );
-			$result  = $ability ? $ability->execute( $input ) : new \WP_Error( 'agents_compose_chat_context_unavailable', 'The chat context ability is not registered.' );
-			if ( is_wp_error( $result ) ) {
-				\WP_CLI::error( $result->get_error_message() );
-			}
-			$json = wp_json_encode( $result );
-			if ( false === $json ) {
-				\WP_CLI::error( 'Could not encode the chat context as JSON.' );
-			}
-			\WP_CLI::log( $json );
-		},
-		array(
-			'shortdesc' => 'Print the chat context the site composes for a turn, as JSON {"text": "..."}. Select the caller with --user.',
-			'synopsis'  => array(
-				array(
-					'type'     => 'assoc',
-					'name'     => 'agent',
-					'optional' => true,
-				),
-				array(
-					'type'     => 'assoc',
-					'name'     => 'session-id',
-					'optional' => true,
-				),
-				array(
-					'type'     => 'assoc',
-					'name'     => 'client-context',
-					'optional' => true,
-				),
-			),
-		)
-	);
+	\WP_CLI::add_command( 'agents chat-context', WP_Agent_Chat_Context_CLI_Command::class );
 }
