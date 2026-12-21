@@ -62,29 +62,33 @@ add_action(
 					'required'             => array( 'agent' ),
 					'additionalProperties' => false,
 					'properties'           => array(
-						'agent'         => array(
+						'agent'                => array(
 							'type'    => 'string',
 							'pattern' => '^[A-Za-z0-9._-]+$',
 						),
-						'workspace_id'  => array(
+						'workspace_id'         => array(
 							'type'        => 'string',
 							'description' => 'Optional host access scope, not the conversation workspace.',
 						),
-						'client_id'     => array(
+						'client_id'            => array(
 							'type'        => 'string',
 							'description' => 'Optional client identifier for scoped agent access.',
 						),
-						'contextId'     => array( 'type' => 'string' ),
-						'pageSize'      => array(
+						'contextId'            => array( 'type' => 'string' ),
+						'pageSize'             => array(
 							'type'    => 'integer',
 							'minimum' => 1,
 							'maximum' => 100,
 						),
-						'pageToken'     => array( 'type' => 'string' ),
-						'historyLength' => array(
+						'pageToken'            => array( 'type' => 'string' ),
+						'historyLength'        => array(
 							'type'        => 'integer',
 							'minimum'     => 0,
 							'description' => 'Number of recent messages to include, capped at 100.',
+						),
+						'statusTimestampAfter' => array(
+							'type'        => 'string',
+							'description' => 'ISO 8601 time. Only tasks whose status timestamp is at or after it.',
 						),
 					),
 				),

@@ -257,6 +257,15 @@ session ID. Use `contextId` to filter to one session, `pageSize` (1–100, defau
 50) and `pageToken` to paginate, and `historyLength` (default 0, capped at 100)
 to include recent messages.
 
+To sync, pass `statusTimestampAfter` (ISO 8601, for example
+`2026-01-02T12:00:00Z`). Only tasks whose `status.timestamp` is at or after it
+are returned, and `totalSize` counts only those. The timestamp is the
+conversation's latest activity, to the second, so pass the newest
+`status.timestamp` you've already seen and update the tasks you get back by
+`id`. A conversation in a channel you just joined can be older than your
+timestamp; refetch without the filter when `agents/list-channels` shows a new
+channel.
+
 If your caller can only use the Abilities API, run `agents/list-tasks` with GET
 at `/wp-abilities/v1/abilities/agents/list-tasks/run`. Pass the agent slug as
 `agent` in the ability input along with any ListTasks params (for example,

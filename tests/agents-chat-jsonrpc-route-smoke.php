@@ -482,6 +482,10 @@ $first = $list( array( 'pageSize' => 1 ) )['result'];
 $next  = $list( array( 'pageSize' => 1, 'pageToken' => $first['nextPageToken'] ) )['result'];
 agents_api_smoke_assert_equals( array( array( 'latest' ), array( 'sess-9' ), 2, 2, 1, '' ), array( array_column( $first['tasks'], 'id' ), array_column( $next['tasks'], 'id' ), $first['totalSize'], $next['totalSize'], $first['pageSize'], $next['nextPageToken'] ), 'ListTasks pages through the caller’s sessions newest first', $failures, $passes );
 agents_api_smoke_assert_equals( false, isset( $first['tasks'][0]['history'] ), 'ListTasks omits history by default', $failures, $passes );
+foreach ( array( '2026-01-02T12:00:00Z' => array( 'latest' ), '2026-01-02T13:00:00+01:00' => array( 'latest' ), '2026-01-02T12:00:01Z' => array(), '2026-01-01T00:00:00Z' => array( 'latest', 'sess-9' ) ) as $after => $expected ) {
+	$since = $list( array( 'statusTimestampAfter' => $after ) )['result'];
+	agents_api_smoke_assert_equals( array( $expected, count( $expected ) ), array( array_column( $since['tasks'], 'id' ), $since['totalSize'] ), 'ListTasks statusTimestampAfter is inclusive and timezone-aware: ' . $after, $failures, $passes );
+}
 $filtered = $list( array( 'contextId' => 'latest', 'historyLength' => 3 ) )['result'];
 $task     = $filtered['tasks'][0];
 agents_api_smoke_assert_equals( array( 1, 'latest', 'completed', '2026-01-02T12:00:00+00:00', array( 'title' => null, 'source' => 'studio', 'messageCount' => 4 ) ), array( $filtered['totalSize'], $task['contextId'], $task['status']['state'], $task['status']['timestamp'], $task['metadata'] ), 'ListTasks filters and projects the session summary', $failures, $passes );
@@ -497,7 +501,7 @@ do_action( 'wp_abilities_api_init' );
 $list_tasks_ability = wp_get_ability( 'agents/list-tasks' );
 agents_api_smoke_assert_equals( array( true, true ), array( $list_tasks_ability['meta']['show_in_rest'] ?? null, $list_tasks_ability['meta']['annotations']['readonly'] ?? null ), 'ListTasks ability is exposed as read-only REST', $failures, $passes );
 
-foreach ( array( array( 'pageSize' => 0 ), array( 'historyLength' => -1 ), array( 'contextId' => null ), array( 'pageToken' => 'invalid' ) ) as $invalid_params ) {
+foreach ( array( array( 'pageSize' => 0 ), array( 'historyLength' => -1 ), array( 'contextId' => null ), array( 'pageToken' => 'invalid' ), array( 'statusTimestampAfter' => 'yesterday' ), array( 'statusTimestampAfter' => 1767312000 ) ) as $invalid_params ) {
 	$rpc_error     = $list( $invalid_params )['error'] ?? array();
 	$ability_error = $list_tasks_ability['execute_callback']( array( 'agent' => 'support-agent' ) + $invalid_params );
 	agents_api_smoke_assert_equals( -32602, $rpc_error['code'] ?? null, 'ListTasks rejects invalid ' . array_key_first( $invalid_params ), $failures, $passes );
