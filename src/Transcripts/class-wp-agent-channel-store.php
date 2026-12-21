@@ -12,7 +12,7 @@ namespace AgentsAPI\Core\Database\Chat;
 final class WP_Agent_Channel_Store {
 	public const TABLE_SUFFIX              = 'agents_api_channels';
 	public const PARTICIPANTS_TABLE_SUFFIX = 'agents_api_channel_participants';
-	public const SCHEMA_VERSION            = '2';
+	public const SCHEMA_VERSION            = '3';
 	public const VISIBILITY_MEMBERS        = 'members';
 	public const VISIBILITY_SITE           = 'site';
 	public const SCHEMA_VERSION_OPTION     = 'agents_api_channels_schema_version';
@@ -27,6 +27,29 @@ final class WP_Agent_Channel_Store {
 
 	public function table_name(): string {
 		return $this->db->prefix . self::TABLE_SUFFIX;
+	}
+
+	/**
+	 * Create a native channel on behalf of a person, who can then manage it.
+	 *
+	 * @param string   $name       Display name.
+	 * @param string   $kind       Channel kind.
+	 * @param int|null $parent_id  Native parent channel ID.
+	 * @param string   $visibility VISIBILITY_MEMBERS or VISIBILITY_SITE.
+	 * @param int      $created_by WordPress user ID of the creator.
+	 * @return array<string,mixed>|null
+	 */
+	public function create_native_channel( string $name, string $kind, ?int $parent_id, string $visibility, int $created_by ): ?array {
+		$channel = $this->upsert_channel( '', '', $name, $kind, $parent_id );
+		if ( null === $channel ) {
+			return null;
+		}
+		$id       = agents_conversation_sessions_int_value( $channel['id'] );
+		$prepared = $this->db->prepare( 'UPDATE %i SET created_by = %d WHERE id = %d', $this->table_name(), $created_by, $id );
+		if ( null === $prepared || false === $this->db->query( $prepared ) || ( self::VISIBILITY_MEMBERS !== $visibility && ! $this->set_visibility( $id, $visibility ) ) ) {
+			return null;
+		}
+		return $this->get_channel( $id );
 	}
 
 	/**
@@ -143,6 +166,7 @@ final class WP_Agent_Channel_Store {
  parent_id bigint(20) unsigned DEFAULT NULL,
  kind varchar(20) NOT NULL DEFAULT 'channel',
  visibility varchar(10) NOT NULL DEFAULT 'members',
+ created_by bigint(20) unsigned NOT NULL DEFAULT 0,
  name varchar(255) NOT NULL DEFAULT '',
  metadata longtext NOT NULL,
  created_gmt datetime NOT NULL,
@@ -264,10 +288,11 @@ final class WP_Agent_Channel_Store {
 	 * @return array<string,mixed>
 	 */
 	private static function channel_row( array $row ): array {
-		$row['id']        = agents_conversation_sessions_int_value( $row['id'] );
-		$row['parent_id'] = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
-		$metadata         = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
-		$row['metadata']  = is_array( $metadata ) ? $metadata : array();
+		$row['id']         = agents_conversation_sessions_int_value( $row['id'] );
+		$row['parent_id']  = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
+		$row['created_by'] = agents_conversation_sessions_int_value( $row['created_by'] ?? 0 );
+		$metadata          = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
+		$row['metadata']   = is_array( $metadata ) ? $metadata : array();
 		return agents_conversation_sessions_array_value( $row );
 	}
 

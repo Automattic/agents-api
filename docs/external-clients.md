@@ -114,7 +114,17 @@ can read. A user can read a channel they've posted in, a channel where they're a
 channel), and a native channel whose `visibility` is `site`, which any logged-in
 user with the site's `read` capability can read and post in. Native channels
 default to `members`. Bridged channels keep their platform's access and can't be
-opened to the site. Each ability's permission callback still decides access. The
+opened to the site. Each ability's permission callback still decides access.
+
+To create a native channel, call `agents/create-channel` with a `name` and the
+`agent` that answers in it, and optionally a native `parent_id` you can read, a
+`visibility`, and other `members` (`user:<id>`). The creator and the agent become
+members, and the agent answers every message. The creator can manage the
+channel's members with `agents/update-member`. By default people with
+`edit_posts` can create channels; filter `agents_api_can_create_channel` to
+change that. Start a thread in a channel with `agents/create-conversation-session`
+and `session_owner` `{ "type": "channel", "key": "<channel id>" }`, then chat in
+it with its `session_id`. The
 credential cannot authenticate other REST routes (including the abilities listing
 and other ability namespaces) or XML-RPC.
 
