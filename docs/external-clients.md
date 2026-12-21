@@ -188,6 +188,26 @@ URI in `message.metadata`:
 The server sets `source` to `jsonrpc`. Channel and thread details come from the
 stored session, never from this object.
 
+#### Composing chat context for another runtime
+
+A runtime that runs turns itself, outside `agents/chat`, can ask the site for
+the same context text with the read-only `agents/compose-chat-context` ability
+(REST: `GET /wp-abilities/v1/abilities/agents/compose-chat-context/run`) or
+WP-CLI:
+
+```sh
+wp agents chat-context --user=alice --session-id=<id> \
+  --client-context='{"client_name":"acme-desk","client_label":"Acme Desk"}'
+# {"text":"You are replying in Acme Desk."}
+```
+
+Input: optional `agent`, `session_id`, and `client_context` (the turn's
+`client_context` keys, such as `client_name`, `client_label`, `source`). The
+session must be readable by the caller; for a channel-owned session the stored
+connector, channel and thread title win over the hints. Output: `{ "text" }`,
+exactly what `agents/chat` passes to its runtime as `context_sections`, and an
+empty string when nothing is known.
+
 #### Sending a message and recovering a task
 
 POST a JSON-RPC request to the card URL. For instance:

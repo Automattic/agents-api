@@ -14,6 +14,7 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use PHPUnit\Framework\TestCase;
 use function AgentsAPI\AI\Connectors\agents_chat_dispatch;
+use function AgentsAPI\AI\Connectors\agents_compose_chat_context;
 
 /** Covers the server-composed prompt context delivered to an external runtime. */
 final class WPAgentTurnSurfaceTest extends TestCase {
@@ -78,6 +79,29 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 				)
 			)
 		);
+	}
+
+	public function test_compose_ability_returns_the_runtime_context_for_readable_sessions_only(): void {
+		\WP_Agents_Registry::reset_for_tests();
+		add_action( 'wp_agents_api_init', static fn () => wp_register_agent( 'test-agent', array( 'label' => 'Test Agent' ) ) );
+		$GLOBALS['__agents_api_smoke_done']['init'] = 1;
+		\WP_Agents_Registry::init();
+		$channel = $this->channels->upsert_channel( 'slack', 'room', '#ops' );
+		$owner   = array( 'type' => 'channel', 'key' => (string) $channel['id'] );
+		$session = $this->store->create_session_for_owner( $this->workspace, $owner, 'test-agent' );
+		$this->assertTrue( $this->store->update_title( $session, 'Outage' ) );
+		$token = new WP_Agent_Execution_Principal( 0, 'test-agent', WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN, WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST, token_id: 1, owner_type: 'channel', owner_key: $owner['key'] );
+		$input = array(
+			'principal'      => $token,
+			'session_id'     => $session,
+			'client_context' => array( 'client_label' => 'Spoofed App' ),
+		);
+
+		$composed = agents_compose_chat_context( $input );
+		$this->assertSame( array( 'text' => 'You are replying in Slack: #ops > thread "Outage".' ), $composed );
+		$this->assertSame( $composed['text'], $this->chat( $input ) );
+		$this->assertSame( array( 'text' => 'You are replying in Acme Desk.' ), agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'client_context' => array( 'client_name' => 'acme-desk', 'client_label' => 'Acme Desk' ) ) ) );
+		$this->assertInstanceOf( \WP_Error::class, agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'session_id' => $session ) ) );
 	}
 
 	public function test_user_session_without_hints_omits_surface(): void {
