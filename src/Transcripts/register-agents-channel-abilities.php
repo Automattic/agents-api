@@ -44,6 +44,10 @@ add_action(
 				'parent_id'         => array( 'type' => array( 'integer', 'null' ) ),
 				'kind'              => $string,
 				'visibility'        => $string + array( 'enum' => array( 'members', 'site' ) ),
+				'created_by'        => array(
+					'type'        => 'integer',
+					'description' => 'WordPress user who created a native channel, or 0.',
+				),
 				'name'              => $string,
 				'metadata'          => $metadata,
 				'last_activity_gmt' => array( 'type' => array( 'string', 'null' ) ),
@@ -87,6 +91,40 @@ add_action(
 				'output_schema' => $output,
 				'callback'      => 'agents_record_channel',
 				'write'         => true,
+			),
+			'agents/create-channel'            => array(
+				'label'         => 'Create Channel',
+				'description'   => 'Create a native channel as the current user. The creator becomes a member who can manage it, and the given agent answers every message.',
+				'input_schema'  => agents_channel_object_schema(
+					array(
+						'name'       => $string + array(
+							'minLength' => 1,
+							'maxLength' => 255,
+						),
+						'agent'      => $string + array( 'description' => 'Registered agent that answers in the channel.' ),
+						'parent_id'  => $id + array( 'description' => 'Native parent channel the caller can read.' ),
+						'kind'       => $string + array(
+							'enum'    => array( 'channel', 'direct' ),
+							'default' => 'channel',
+						),
+						'visibility' => $string + array(
+							'enum'        => array( 'members', 'site' ),
+							'default'     => 'members',
+							'description' => 'members: only members can read and post. site: anyone who can read the site.',
+						),
+						'members'    => array(
+							'type'        => 'array',
+							'items'       => $string + array( 'pattern' => '^user:[1-9][0-9]*$' ),
+							'maxItems'    => 100,
+							'description' => 'Other people to add, as user:<id>.',
+						),
+					),
+					array( 'name', 'agent' )
+				),
+				'output_schema' => $output,
+				'callback'      => 'agents_create_channel',
+				'write'         => true,
+				'permission'    => 'agents_create_channel_permission',
 			),
 			'agents/list-channels'             => array(
 				'label'         => 'List Channels',
@@ -138,7 +176,7 @@ add_action(
 						'input_schema'        => $args['input_schema'],
 						'output_schema'       => $args['output_schema'],
 						'execute_callback'    => __NAMESPACE__ . '\\' . $args['callback'],
-						'permission_callback' => __NAMESPACE__ . ( $args['write'] ? '\\agents_channel_write_permission' : '\\agents_channel_read_permission' ),
+						'permission_callback' => __NAMESPACE__ . '\\' . ( $args['permission'] ?? ( $args['write'] ? 'agents_channel_write_permission' : 'agents_channel_read_permission' ) ),
 						'meta'                => array(
 							'show_in_rest' => true,
 							'annotations'  => array( 'idempotent' => ! $args['write'] ),
@@ -175,6 +213,75 @@ function agents_channel_read_permission( array $input ): bool {
 function agents_channel_write_permission( array $input ): bool {
 	$principal = agents_conversation_sessions_principal( $input );
 	return null !== $principal && null !== WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
+}
+
+/**
+ * People who can create native channels: by default, users who can edit posts.
+ *
+ * @param array<string,mixed> $input Ability input.
+ */
+function agents_create_channel_permission( array $input ): bool {
+	$principal = agents_conversation_sessions_principal( $input );
+	$allowed   = null !== $principal && WP_Agent_Channel_Owner_Access::is_site_user( $principal ) && user_can( $principal->acting_user_id, 'edit_posts' );
+
+	/**
+	 * Filter whether the current person can create native channels.
+	 *
+	 * @param bool                $allowed Default: a logged-in user with edit_posts.
+	 * @param array<string,mixed> $input   Ability input.
+	 */
+	return (bool) apply_filters( 'agents_api_can_create_channel', $allowed, $input );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_create_channel( array $input ) {
+	$principal = agents_conversation_sessions_principal( $input );
+	if ( null === $principal || $principal->acting_user_id <= 0 || ! agents_create_channel_permission( $input ) ) {
+		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
+	}
+	$store = WP_Agent_Channel_Owner_Access::store();
+	if ( null === $store || ! WP_Agent_Conversation_Member_Store::enabled() ) {
+		return agents_channel_store_unavailable();
+	}
+	$agent = agents_conversation_sessions_string_value( $input['agent'] ?? '' );
+	if ( ! isset( wp_get_agents()[ $agent ] ) ) {
+		return new \WP_Error( 'agents_channel_unknown_agent', 'The channel agent must be a registered agent.', array( 'status' => 400 ) );
+	}
+	$members = array( 'user:' . $principal->acting_user_id );
+	foreach ( is_array( $input['members'] ?? null ) ? $input['members'] : array() as $member ) {
+		$member = agents_conversation_sessions_string_value( $member );
+		if ( 1 !== preg_match( '/^user:[1-9][0-9]*$/', $member ) ) {
+			return new \WP_Error( 'agents_channel_invalid_member', 'Members must be user:<id>.', array( 'status' => 400 ) );
+		}
+		$members[] = $member;
+	}
+	$parent_id = isset( $input['parent_id'] ) ? agents_conversation_sessions_int_value( $input['parent_id'] ) : null;
+	if ( null !== $parent_id ) {
+		$parent = $store->get_channel( $parent_id );
+		$owner  = array(
+			'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
+			'key'  => (string) $parent_id,
+		);
+		if ( null === $parent || '' !== $parent['connector'] || ! ( new WP_Agent_Channel_Owner_Access() )->can_read( $principal, $owner ) ) {
+			return new \WP_Error( 'agents_channel_invalid_parent', 'The parent must be a native channel you can read.', array( 'status' => 400 ) );
+		}
+	}
+	$visibility = agents_conversation_sessions_string_value( $input['visibility'] ?? WP_Agent_Channel_Store::VISIBILITY_MEMBERS );
+	$kind       = agents_conversation_sessions_string_value( $input['kind'] ?? 'channel' );
+	$channel    = $store->create_native_channel( agents_conversation_sessions_string_value( $input['name'] ?? '' ), $kind, $parent_id, $visibility, $principal->acting_user_id );
+	$roster     = new WP_Agent_Conversation_Member_Store();
+	if ( null === $channel || ! $roster->maybe_install_schema() ) {
+		return new \WP_Error( 'agents_channel_record_failed', 'The channel could not be created.' );
+	}
+	$id = (string) agents_conversation_sessions_int_value( $channel['id'] );
+	foreach ( array_unique( $members ) as $member ) {
+		$roster->update( 'channel', $id, $member, array() );
+	}
+	$roster->update( 'channel', $id, 'agent:' . $agent, array( 'respond' => 'always' ) );
+	return array( 'channel' => $channel );
 }
 
 /**

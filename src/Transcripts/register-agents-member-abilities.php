@@ -162,7 +162,7 @@ function agents_member_scope( array $input, bool $write ): array|\WP_Error {
 		$can_manage      = WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN !== $principal->auth_source
 			&& $principal->acting_user_id > 0 && get_current_user_id() === $principal->acting_user_id
 			&& agents_conversation_sessions_can_manage_any();
-		$allowed         = $principal_owner === $owner || $can_manage;
+		$allowed         = $principal_owner === $owner || $can_manage || WP_Agent_Channel_Owner_Access::is_creator( $principal, $owner );
 	} else {
 		$allowed = agents_conversation_session_owner_allowed( $principal, $owner, 'read', $session );
 	}

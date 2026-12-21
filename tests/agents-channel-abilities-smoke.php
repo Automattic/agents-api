@@ -470,8 +470,35 @@ function get_users( array $args ): array {
 	return array( '1', '3' ); // User 3 can decide but has no conversation access.
 }
 function user_can( int $id, string $capability ): bool {
-	return ( 'read' === $capability && in_array( $id, array( 1, 2, 3 ), true ) ) || ( 'manage_options' === $capability && in_array( $id, array( 1, 3 ), true ) );
+	return ( 'read' === $capability && in_array( $id, array( 1, 2, 3 ), true ) ) || ( 'manage_options' === $capability && in_array( $id, array( 1, 3 ), true ) ) || ( 'edit_posts' === $capability && in_array( $id, array( 1, 2 ), true ) );
 }
+
+// Native channel lifecycle: Alice (1) creates #team with bot-a, Bob (2) joins and starts a thread, Carol (3) stays outside.
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( 'permission_denied', $run( 'create-channel', array( 'name' => 'nope', 'agent' => 'bot-a' ) ), 'people without edit_posts cannot create channels' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( 'agents_channel_unknown_agent', $run( 'create-channel', array( 'name' => 'nope', 'agent' => 'bot-missing' ) ), 'the channel agent must be registered' );
+$assert( 'agents_channel_invalid_parent', $run( 'create-channel', array( 'name' => 'nope', 'agent' => 'bot-a', 'parent_id' => $channel['id'] ) ), 'native channels nest only under native channels' );
+$assert( 'agents_channel_invalid_parent', $run( 'create-channel', array( 'name' => 'nope', 'agent' => 'bot-a', 'parent_id' => $native['id'] ) ), 'the parent must be readable by the creator' );
+$space = $run( 'create-channel', array( 'name' => 'Studio', 'agent' => 'bot-a' ) )['channel'];
+$team = $run( 'create-channel', array( 'name' => 'team', 'agent' => 'bot-a', 'parent_id' => $space['id'] ) )['channel'];
+$assert( array( '', 'members', 1, $space['id'] ), array( $team['connector'], $team['visibility'], $team['created_by'], $team['parent_id'] ), 'creator owns a members-only native child channel' );
+$team_scope = $member_scope( 'channel', $team['id'] );
+$team_roster = $run( 'list-members', $team_scope )['members'];
+$assert( array( 'user:1', 'agent:bot-a', 'always' ), array( $team_roster[0]['member'], $team_roster[1]['member'], $team_roster[1]['policy']['respond'] ), 'creator and agent join the channel' );
+$assert( true, $run( 'update-member', $team_scope + array( 'operation' => 'set', 'member' => 'user:2' ) )['success'] ?? false, 'creator adds Bob' );
+$team_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $team['id'] ) );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( 'permission_denied', $run( 'update-member', $team_scope + array( 'operation' => 'set', 'member' => 'user:3' ) ), 'members cannot manage the roster' );
+$thread = $run( 'create-conversation-session', $team_owner + array( 'agent' => 'bot-a' ) )['session']['session_id'] ?? null;
+$transcripts->update_title( (string) $thread, 'Launch plan' );
+$assert( 'Reply from bot-a', $run( 'chat', array( 'session_id' => $thread, 'agent' => 'bot-a', 'message' => 'Draft the launch plan' ) )['reply'] ?? null, 'bot-a answers Bob in the thread' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( array( $thread ), array_column( $run( 'list-conversation-sessions', $team_owner )['sessions'], 'session_id' ), 'Alice sees Bob’s thread' );
+$assert( array( $thread ), array_values( array_unique( array_column( $run( 'search-conversation-sessions', array( 'query' => 'launch' ) )['hits'], 'session_id' ) ) ), 'Alice finds the thread by search' );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( false, in_array( $team['id'], array_column( $run( 'list-channels' )['channels'], 'id' ), true ), 'Carol does not see #team' );
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'get-conversation-session', array( 'session_id' => $thread ) + $team_owner ), 'Carol cannot read the thread' );
 
 $GLOBALS['channel_smoke_user'] = 1;
 $event_session = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
@@ -566,5 +593,6 @@ $assert( false, $store->set_visibility( $channel['id'], 'site' ), 'bridged chann
 $assert( true, $store->set_visibility( $native['id'], 'site' ), 'a native channel can be opened to the site' );
 $assert( $all, $native_access( 3 ), 'any site user finds, reads and searches a site channel' );
 $assert( $none, $native_access( 4 ), 'a user without read on this site cannot see a site channel' );
+
 
 exit( array() === $failures ? 0 : 1 );
