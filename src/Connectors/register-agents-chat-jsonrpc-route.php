@@ -449,13 +449,10 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 	}
 
 	$client_context = agents_chat_strip_runtime_tool_declaration_fields( agents_chat_jsonrpc_client_context( $message ) );
-	$client_context = array_merge(
-		$client_context,
-		array(
-			'source'      => 'jsonrpc',
-			'client_name' => 'jsonrpc-chat',
-		)
-	);
+	// The transport is a server fact; the client app (studio, editor, ...) is the caller's.
+	$client_name                   = \AgentsAPI\AI\agents_api_scalar_to_string( $client_context['client_name'] ?? null );
+	$client_context['source']      = 'jsonrpc';
+	$client_context['client_name'] = '' !== trim( $client_name ) ? $client_name : 'jsonrpc-chat';
 	if ( isset( $params['metadata'] ) && is_array( $params['metadata'] ) ) {
 		$client_context['metadata'] = $params['metadata'];
 	}
