@@ -149,10 +149,11 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
  */
 function agents_a2a_list_tasks_from_params( mixed $params, array $scope ): array|\WP_Error {
 	$defaults = array(
-		'contextId'     => null,
-		'pageSize'      => 50,
-		'pageToken'     => '',
-		'historyLength' => 0,
+		'contextId'            => null,
+		'pageSize'             => 50,
+		'pageToken'            => '',
+		'historyLength'        => 0,
+		'statusTimestampAfter' => null,
 	);
 	if ( ! is_array( $params ) || array_diff_key( $params, $defaults ) || ( array_key_exists( 'contextId', $params ) && ! is_string( $params['contextId'] ) ) ) {
 		return new \WP_Error( 'agents_a2a_list_tasks_invalid_params', 'Invalid ListTasks params.', array( 'status' => 400 ) );
@@ -174,8 +175,18 @@ function agents_a2a_list_tasks_from_params( mixed $params, array $scope ): array
 		}
 	}
 
+	$after = null;
+	if ( null !== $params['statusTimestampAfter'] ) {
+		$after = is_string( $params['statusTimestampAfter'] ) && 1 === preg_match( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/', $params['statusTimestampAfter'] )
+			? agents_a2a_utc_timestamp( $params['statusTimestampAfter'] )
+			: null;
+		if ( null === $after ) {
+			return new \WP_Error( 'agents_a2a_list_tasks_invalid_params', 'Invalid ListTasks statusTimestampAfter.', array( 'status' => 400 ) );
+		}
+	}
+
 	$context_id = is_string( $params['contextId'] ) ? $params['contextId'] : null;
-	return agents_a2a_list_tasks( $scope, $context_id, $page_size, $offset, min( 100, $history_length ) );
+	return agents_a2a_list_tasks( $scope, $context_id, $page_size, $offset, min( 100, $history_length ), $after );
 }
 
 /**
@@ -186,9 +197,10 @@ function agents_a2a_list_tasks_from_params( mixed $params, array $scope ): array
  * @param int                 $page_size      Requested page size.
  * @param int                 $offset         Offset into the matching sessions.
  * @param int                 $history_length Maximum number of recent transcript items to project.
+ * @param int|null            $after          Only tasks whose status timestamp is at or after this Unix time.
  * @return array<string,mixed>|\WP_Error
  */
-function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_size, int $offset, int $history_length ): array|\WP_Error {
+function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_size, int $offset, int $history_length, ?int $after = null ): array|\WP_Error {
 	// A2A continuation uses the site's conversation workspace. The route's
 	// workspace_id is an agent access-scope hint, not a conversation workspace.
 	$input = array( 'workspace' => agents_a2a_site_workspace()->to_array() ) + $scope;
@@ -224,6 +236,9 @@ function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_siz
 		}
 	}
 
+	if ( null !== $after ) {
+		$sessions = array_values( array_filter( $sessions, static fn( array $session ): bool => agents_a2a_session_activity( $session ) >= $after ) );
+	}
 	$result['totalSize'] = count( $sessions );
 	foreach ( array_slice( $sessions, $offset, $page_size ) as $session ) {
 		$id                          = agents_api_scalar_to_string( $session['session_id'] );
