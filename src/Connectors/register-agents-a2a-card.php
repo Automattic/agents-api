@@ -9,7 +9,8 @@ namespace AgentsAPI\AI\Connectors;
 
 defined( 'ABSPATH' ) || exit;
 
-const AGENTS_A2A_DIRECTORY_EXTENSION = 'https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-agent-directory';
+const AGENTS_A2A_DIRECTORY_EXTENSION      = 'https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-agent-directory';
+const AGENTS_A2A_CLIENT_CONTEXT_EXTENSION = 'https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-client-context-v1';
 
 add_action(
 	'rest_api_init',
@@ -69,22 +70,41 @@ function agents_a2a_primary_card(): ?array {
 	$card    = agents_a2a_card( $agents[ $primary ] );
 	unset( $agents[ $primary ] );
 	if ( array() !== $agents ) {
-		$card['capabilities'] = array(
-			'streaming'  => true,
-			'extensions' => array(
-				array(
-					'uri'         => AGENTS_A2A_DIRECTORY_EXTENSION,
-					'description' => 'Other human-facing agents on this site.',
-					'required'    => false,
-					'params'      => array(
-						'agentCardUrls' => array_values( array_map( static fn( \WP_Agent $agent ): string => rest_url( agents_a2a_agent_path( $agent ) . '/agent-card.json' ), $agents ) ),
-					),
+		$card['capabilities'] = agents_a2a_capabilities(
+			array(
+				'uri'         => AGENTS_A2A_DIRECTORY_EXTENSION,
+				'description' => 'Other human-facing agents on this site.',
+				'required'    => false,
+				'params'      => array(
+					'agentCardUrls' => array_values( array_map( static fn( \WP_Agent $agent ): string => rest_url( agents_a2a_agent_path( $agent ) . '/agent-card.json' ), $agents ) ),
 				),
-			),
+			)
 		);
 	}
 
 	return $card;
+}
+
+/**
+ * Card capabilities: streaming, the client-context extension, and any extras.
+ *
+ * @param array<string,mixed> ...$extensions Additional AgentExtension objects.
+ * @return array{streaming:bool,extensions:list<array<string,mixed>>}
+ */
+function agents_a2a_capabilities( array ...$extensions ): array {
+	return array(
+		'streaming'  => true,
+		'extensions' => array_merge(
+			array(
+				array(
+					'uri'         => AGENTS_A2A_CLIENT_CONTEXT_EXTENSION,
+					'description' => 'The client app the user is talking from, sent as message metadata.',
+					'required'    => false,
+				),
+			),
+			array_values( $extensions )
+		),
+	);
 }
 
 /** Build a REST path before rest_url() adds the plain-permalink query string. */
@@ -106,7 +126,7 @@ function agents_a2a_card( \WP_Agent $agent ): array {
 		'url'                => rest_url( agents_a2a_agent_path( $agent ) ),
 		'preferredTransport' => 'JSONRPC',
 		'version'            => defined( 'AGENTS_API_VERSION' ) ? AGENTS_API_VERSION : '0.0.0',
-		'capabilities'       => array( 'streaming' => true ),
+		'capabilities'       => agents_a2a_capabilities(),
 		'defaultInputModes'  => agents_a2a_card_modes( $input_modes ),
 		'defaultOutputModes' => agents_a2a_card_modes( $output_modes ),
 		'skills'             => array(
