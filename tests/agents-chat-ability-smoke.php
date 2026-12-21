@@ -257,7 +257,9 @@ smoke_assert( true, isset( $in['properties']['principal'] ), 'input_schema_has_p
 smoke_assert( true, isset( $in['properties']['principal']['properties']['auth_source'] ), 'principal_schema_has_auth_source', $failures, $passes );
 
 $out_schema = agents_chat_output_schema();
-smoke_assert( array( 'session_id', 'reply' ), $out_schema['required'] ?? array(), 'output_schema_required_fields', $failures, $passes );
+smoke_assert( array( 'session_id' ), $out_schema['required'] ?? array(), 'output_schema_required_fields', $failures, $passes );
+smoke_assert( array( 'reply' ), $out_schema['anyOf'][0]['required'] ?? array(), 'output_schema_requires_reply_for_normal_turns', $failures, $passes );
+smoke_assert( array( 'queued', 'message_appended', 'responders' ), $out_schema['anyOf'][1]['required'] ?? array(), 'output_schema_accepts_queue_receipt_without_reply', $failures, $passes );
 smoke_assert( true, array_key_exists( 'structured_output', $out_schema['properties'] ?? array() ), 'output_schema_has_additive_structured_output', $failures, $passes );
 smoke_assert( array( 1 ), $out_schema['properties']['metadata']['properties']['agents_api']['properties']['tool_observability']['properties']['version']['enum'] ?? array(), 'output_schema_documents_tool_observability_v1', $failures, $passes );
 smoke_assert( array( 'pending', 'succeeded', 'failed', 'rejected' ), $out_schema['properties']['metadata']['properties']['agents_api']['properties']['tool_observability']['properties']['calls']['items']['properties']['status']['enum'] ?? array(), 'output_schema_documents_tool_statuses', $failures, $passes );

@@ -55,7 +55,7 @@ function agents_frontend_chat_rest_dispatch( \WP_REST_Request $request ) {
 		return $result;
 	}
 
-	return rest_ensure_response( $result );
+	return is_array( $result ) && true === ( $result['queued'] ?? false ) ? new \WP_REST_Response( $result, 202 ) : rest_ensure_response( $result );
 }
 
 /**

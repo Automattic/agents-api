@@ -352,12 +352,12 @@ $reply_mentions = array();
 AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) use ( &$called, &$seen, &$queue, &$claim, &$reply_mentions ): array {
 	$called[] = $input['agent'];
 	$seen[] = WP_Agent_Conversation_Sessions::get_store()->get_session( $input['session_id'] )['messages'];
-	if ( $input['judge'] ) {
+	if ( ! empty( $input['judge'] ) ) {
 		return array( 'session_id' => $input['session_id'], 'reply' => '', 'declined' => true );
 	}
 	if ( $queue && 'bot-a' === $input['agent'] ) {
 		$claim = $input;
-		return array( 'session_id' => $input['session_id'], 'reply' => '', 'status' => 'queued' );
+		return array( 'session_id' => $input['session_id'], 'reply' => '', 'status' => empty( $input['_agents_routed_turn'] ) ? 'pending' : 'queued' );
 	}
 	return array( 'session_id' => $input['session_id'], 'reply' => 'Reply from ' . $input['agent'], 'mentions' => $reply_mentions[ $input['agent'] ] ?? array() );
 } );
@@ -397,16 +397,45 @@ $queue = true;
 $result = $run( 'chat', $chat + array( 'message' => 'async fan-out', 'mentions' => array_map( $mention, array( 'bot-a', 'bot-b' ) ) ) );
 $assert( array( 'bot-a' ), $called, 'B waits while A is queued' );
 $assert( array( 'queued', 'queued' ), is_array( $result ) ? array_column( $result['responders'], 'status' ) : $result, 'reports both queued responders' );
-$assert( 'agents_chat_run_session_busy', $run( 'chat', $chat + array( 'message' => 'still busy' ) ), 'a queued run keeps the session reserved' );
+$receipts = array();
+foreach ( array( 'm2', 'm3' ) as $text ) {
+	$receipts[] = $run( 'chat', $chat + array( 'message' => $text, 'mentions' => array( $mention( 'bot-a' ) ) ) );
+}
+$receipt = array( 'session_id' => $routed['session_id'], 'queued' => true, 'message_appended' => true, 'responders' => array() );
+$assert( array( $receipt, $receipt ), $receipts, 'busy routed chat accepts messages without starting responders' );
+$stored = WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'];
+$tail = array_slice( $stored, -2 );
+$assert( array( 'm2', 'm3' ), array_column( $tail, 'content' ), 'queued messages are appended immediately in arrival order' );
+$assert( array( $mention( 'bot-a' ) ), $tail[1]['metadata']['mentions'] ?? null, 'queued message preserves its structured mentions' );
+$assert( '1', (string) ( $tail[1]['metadata']['author_id'] ?? '' ), 'queued message is attributed to its sender' );
+$cap = static fn () => 2;
+add_filter( 'agents_chat_pending_message_limit', $cap );
+$assert( 'agents_chat_run_session_busy', $run( 'chat', $chat + array( 'message' => 'over cap' ) ), 'a full pending queue returns the existing busy error' );
+
 if ( null !== $claim ) {
 	$runtime = AgentsAPI\AI\WP_Agent_Chat_Run_Control::class;
 	$runtime::append_run_messages( $claim['run_id'], $claim['_agents_run_claim_token'], array( array( 'role' => 'assistant', 'content' => 'Async A' ) ) );
+	$queue = false;
 	$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
 	$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
-	$assert( array( 'bot-a', 'bot-b' ), $called, 'terminal transition starts B exactly once' );
+	$assert( array( 'bot-a', 'bot-b', 'bot-a' ), $called, 'B finishes the original chain, then A handles both queued messages once' );
 	$assert( 'Async A', isset( $seen[1] ) ? end( $seen[1] )['content'] : null, 'B sees A’s async reply' );
+	$assert( array( 'm2', 'm3', 'Async A', 'Reply from bot-b' ), array_slice( array_column( $seen[2] ?? array(), 'content' ), -4 ), 'coalesced A sees both queued messages and the preceding replies but not the rejected message' );
 }
 
+$called = array();
+$queue = true;
+$run( 'chat', $chat + array( 'message' => 'will be cancelled' ) );
+$run( 'chat', $chat + array( 'message' => 'route even after cancellation' ) );
+$queue = false;
+$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'cancelled' );
+$assert( array( 'bot-a', 'bot-a' ), $called, 'cancelling the active run still drains pending chat' );
+
+$legacy = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
+$legacy_chat = array( 'agent' => 'bot-a', 'session_id' => $legacy['session_id'] );
+$queue = true;
+$run( 'chat', $legacy_chat + array( 'message' => 'legacy first' ) );
+$assert( 'agents_chat_run_session_busy', $run( 'chat', $legacy_chat + array( 'message' => 'legacy second' ) ), 'legacy sessions without members still reject concurrent chat' );
 $queue = false;
 $run( 'update-member', $routed_scope + $set_a + array( 'policy' => array( 'respond' => 'always', 'continue' => 'judge' ) ) );
 $run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'user:2' ) );

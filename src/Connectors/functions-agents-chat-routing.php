@@ -177,7 +177,9 @@ function agents_chat_route_message( array $input, array $context, array $routing
 		'is_owner' => $principal instanceof WP_Agent_Execution_Principal && $principal->conversation_owner() === $context['owner'],
 		'mentions' => $mentions,
 	);
-	$plan      = $is_agent && null === $agent ? array(
+
+	$input['run_id'] = agents_chat_optional_string( $input['run_id'] ?? null ) ?? WP_Agent_Chat_Run_Control::generate_run_id();
+	$plan            = $is_agent && null === $agent ? array(
 		'turns' => array(),
 		'add'   => array(),
 	) : agents_chat_response_plan( $input, $routing, $facts, 0 );
@@ -186,10 +188,12 @@ function agents_chat_route_message( array $input, array $context, array $routing
 	if ( is_wp_error( $messages ) ) {
 		return $messages;
 	}
+	$ingress_id = WP_Agent_Chat_Run_Control::generate_run_id( 'ingress_' );
 	foreach ( $messages as &$message ) {
 		$message  = WP_Agent_Message::with_turn_author( $message, '', $user_id );
 		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
 		unset( $metadata['mentions'], $metadata['_agents_chat_run_id'] );
+		$metadata['_agents_chat_ingress_id'] = $ingress_id;
 		if ( null !== $agent ) {
 			$metadata['agent_slug'] = $agent;
 		}
@@ -204,17 +208,17 @@ function agents_chat_route_message( array $input, array $context, array $routing
 	if ( null === $store || null === $id ) {
 		return new \WP_Error( 'agents_chat_run_session_unreadable', 'No conversation session is available.' );
 	}
-	$prepare = static function () use ( $store, $id, $routing, $messages, $plan ) {
-		if ( ! agents_chat_add_members( $routing, $plan['add'] ) ) {
-			return agents_member_store_unavailable();
-		}
-		return $store->append_messages( $id, array_values( $messages ) )
-			? null : new \WP_Error( 'agents_chat_transcript_write_failed', 'The conversation store rejected the message.' );
-	};
-
-	$input['run_id'] = agents_chat_optional_string( $input['run_id'] ?? null ) ?? WP_Agent_Chat_Run_Control::generate_run_id();
+	$prepare = static fn() => agents_chat_add_members( $routing, $plan['add'] ) ? null : agents_member_store_unavailable();
+	$pending = array(
+		'append' => static fn(): bool => $store->append_messages( $id, array_values( $messages ) ),
+		'entry'  => agents_chat_routing_source( $input, $principal ) + array(
+			'facts'      => $facts,
+			'route'      => ! $is_agent || null !== $agent,
+			'ingress_id' => $ingress_id,
+		),
+	);
 	if ( array() === $plan['turns'] ) {
-		return agents_chat_run_claimed(
+		$result = agents_chat_run_claimed(
 			$input,
 			static fn() => $prepare() ?? array(
 				'session_id'       => $input['session_id'],
@@ -222,12 +226,17 @@ function agents_chat_route_message( array $input, array $context, array $routing
 				'responders'       => array(),
 				'message_appended' => true,
 			),
-			$context
+			$context,
+			$pending
 		);
+		if ( is_array( $result ) && empty( $result['queued'] ) ) {
+			agents_chat_drain_pending( $input['run_id'], $context['workspace'] );
+		}
+		return $result;
 	}
 
 	$plan['turns'][0]['run_id'] = $input['run_id'];
-	return agents_chat_run_responders( $input, $context, $plan['turns'], $prepare );
+	return agents_chat_run_responders( $input, $context, $plan['turns'], $prepare, $pending );
 }
 
 /**
@@ -250,31 +259,69 @@ function agents_chat_add_members( array $routing, array $add ): bool {
  *
  * @param array<mixed> $input Original transport input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @param list<array{agent_slug:string,run_id:string,judge:bool,depth:int}> $turns Ordered plan.
+ * @param list<array{agent_slug:string,run_id:string,judge:bool,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
  * @param callable|null $prepare Write to execute when the first claim is held.
+ * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending_ingress Routed ingress.
+ * @param string|null $previous Terminal run handing off its claim.
  * @return array<string,mixed>|\WP_Error
  */
-function agents_chat_run_responders( array $input, array $context, array $turns, ?callable $prepare = null ) {
+function agents_chat_run_responders( array $input, array $context, array $turns, ?callable $prepare = null, ?array $pending_ingress = null, ?string $previous = null ) {
+	$previous_user = get_current_user_id();
+	try {
+		return agents_chat_run_responder_chain( $input, $context, $turns, $prepare, $pending_ingress, $previous );
+	} finally {
+		if ( function_exists( 'wp_set_current_user' ) && get_current_user_id() !== $previous_user ) {
+			wp_set_current_user( $previous_user );
+		}
+	}
+}
+
+/**
+ * Execute the chain inside a restorable WordPress user context.
+ *
+ * @param array<mixed> $input Original transport input.
+ * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
+ * @param list<array{agent_slug:string,run_id:string,judge:bool,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
+ * @param callable|null $prepare First-turn preparation.
+ * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending_ingress Routed ingress.
+ * @param string|null $previous Terminal run holding the session claim.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_chat_run_responder_chain( array $input, array $context, array $turns, ?callable $prepare, ?array $pending_ingress, ?string $previous ) {
 	$output     = array(
 		'session_id' => $input['session_id'],
 		'reply'      => '',
 	);
 	$responders = array();
 	while ( array() !== $turns ) {
-		$turn          = array_shift( $turns );
-		$runtime_input = array_replace( $input, array(
+		$turn         = array_shift( $turns );
+		$turn_input   = $input;
+		$turn_context = $context;
+		if ( isset( $turn['source'] ) ) {
+			$turn_input   = $turn['source']['input'];
+			$turn_context = agents_chat_restore_routing_source( $turn['source'] );
+			if ( null === $turn_context || ! agents_chat_permission( array( 'agent' => $turn['agent_slug'] ) + $turn_input ) ) {
+				continue;
+			}
+		}
+		$runtime_input = array_replace( $turn_input, array(
 			'agent'                  => $turn['agent_slug'],
 			'run_id'                 => $turn['run_id'],
 			'judge'                  => $turn['judge'],
 			'_agents_routed_turn'    => true,
-			'_agents_original_agent' => $input['agent'],
+			'_agents_original_agent' => $turn_input['agent'],
 		) );
-		$result        = agents_chat_dispatch_turn( $runtime_input, $context, $prepare );
-		if ( is_wp_error( $result ) ) {
+		$result        = agents_chat_dispatch_turn( $runtime_input, $turn_context, $prepare, $pending_ingress, $previous );
+		if ( is_wp_error( $result ) || true === ( $result['queued'] ?? false ) ) {
+			if ( null !== $previous ) {
+				agents_chat_drain_pending( $previous, $context['workspace'] );
+			}
 			return $result;
 		}
-		$prepare = null;
-		$status  = agents_chat_routed_status( $result );
+		$previous        = $turn['run_id'];
+		$pending_ingress = null;
+		$prepare         = null;
+		$status          = agents_chat_routed_status( $result );
 		if ( WP_Agent_Chat_Run_Control::STATUS_QUEUED === $status ) {
 			$result['status'] = WP_Agent_Run_Outcome::STATUS_PENDING;
 		}
@@ -286,15 +333,10 @@ function agents_chat_run_responders( array $input, array $context, array $turns,
 			'status'     => $status,
 		);
 		if ( ! WP_Agent_Chat_Run_Control::is_terminal_status( $status ) ) {
-			$deferred = $input;
-			unset( $deferred['conversation_store'], $deferred['message'], $deferred['input_messages'], $deferred['history'], $deferred['attachments'], $deferred['mentions'] );
-			$principal = $context['principal'];
-			$pending   = WP_Agent_Chat_Run_Control::continue_after_run( $turn['run_id'], $context['workspace'], array(
-				'input'     => $deferred,
-				'principal' => $principal?->to_array(),
-				'turns'     => $turns,
-				'turn'      => $turn,
-				'user_id'   => function_exists( 'get_current_user_id' ) ? get_current_user_id() : 0,
+			$source  = agents_chat_routing_source( $turn_input, $turn_context['principal'] );
+			$pending = WP_Agent_Chat_Run_Control::continue_after_run( $turn['run_id'], $context['workspace'], $source + array(
+				'turns' => $turns,
+				'turn'  => $turn,
 			) );
 			if ( is_wp_error( $pending ) ) {
 				return $pending;
@@ -306,16 +348,24 @@ function agents_chat_run_responders( array $input, array $context, array $turns,
 					'status'     => WP_Agent_Chat_Run_Control::STATUS_QUEUED,
 				);
 			}
+			$previous = null; // The continuation now owns the handoff.
 			break;
 		}
 		if ( true === ( $result['declined'] ?? false ) && $turn['judge'] ) {
 			$responders[ array_key_last( $responders ) ]['declined'] = true;
 		}
 		if ( WP_Agent_Chat_Run_Control::STATUS_COMPLETED === $status && empty( $result['declined'] ) ) {
-			$turns = array_merge( $turns, agents_chat_reply_turns( $input, $context, $turn ) );
+			$reply_turns = agents_chat_reply_turns( $turn_input, $turn_context, $turn );
+			if ( isset( $turn['source'] ) ) {
+				$reply_turns = array_map( static fn( array $reply ): array => $reply + array( 'source' => $turn['source'] ), $reply_turns );
+			}
+			$turns = array_merge( $turns, $reply_turns );
 		}
 		// Later turns consume the persisted transcript, not a second copy of the input.
 		unset( $input['message'], $input['input_messages'], $input['history'], $input['attachments'], $input['mentions'] );
+	}
+	if ( null !== $previous ) {
+		agents_chat_drain_pending( $previous, $context['workspace'] );
 	}
 	$output['session_id']       = $input['session_id'];
 	$output['responders']       = $responders;
@@ -413,36 +463,135 @@ function agents_chat_reply_turns( array $input, array $context, array $turn ): a
 }
 
 /**
+ * Capture routing context without duplicating transcript content or persisting a store object.
+ *
+ * @param array<mixed> $input Original ingress input.
+ * @return array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}
+ */
+function agents_chat_routing_source( array $input, ?WP_Agent_Execution_Principal $principal ): array {
+	unset( $input['conversation_store'], $input['message'], $input['input_messages'], $input['history'], $input['attachments'], $input['mentions'] );
+	return array(
+		'input'     => $input,
+		'principal' => $principal?->to_array(),
+		'user_id'   => get_current_user_id(),
+	);
+}
+
+/**
+ * Restore the original sender, never the user completing the previous run.
+ *
+ * @param array{input:array<mixed>,principal:?array<string,mixed>,user_id:int} $source Stored routing context.
+ * @return array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store}|null
+ */
+function agents_chat_restore_routing_source( array $source ): ?array {
+	$principal = agents_chat_principal_from_input( array( 'principal' => $source['principal'] ) );
+	if ( ! $principal instanceof WP_Agent_Execution_Principal ) {
+		return null;
+	}
+	if ( function_exists( 'wp_set_current_user' ) ) {
+		wp_set_current_user( $source['user_id'] );
+	}
+	$context = WP_Agent_Chat_Run_Control::context_from_input( array( 'principal' => $principal ) + $source['input'], true );
+	return is_wp_error( $context ) ? null : $context;
+}
+
+/**
+ * Route an accepted batch against the current conversation and roster.
+ *
+ * @param string $run_id Terminal run holding the session claim.
+ * @param WP_Agent_Workspace_Scope|null $workspace Run workspace.
+ */
+function agents_chat_drain_pending( string $run_id, ?WP_Agent_Workspace_Scope $workspace ): void {
+	$previous_user = get_current_user_id();
+	try {
+		while ( true ) {
+			$items = WP_Agent_Chat_Run_Control::take_pending_messages( $run_id, $workspace );
+			if ( is_wp_error( $items ) || array() === $items ) {
+				return;
+			}
+			$turns = array();
+			/** @var list<array{input:array<mixed>,principal:?array<string,mixed>,user_id:int,route:bool,ingress_id:string,facts:array{author:string,mentions:list<array{type:string,id:string}>,roles?:list<string>,is_owner?:bool}}> $items */
+			foreach ( $items as $source ) {
+				$input   = $source['input'];
+				$context = agents_chat_restore_routing_source( $source );
+				$routing = null === $context ? null : agents_chat_routing_context( $input, $context );
+				if ( ! $source['route'] || ! is_array( $routing ) ) {
+					continue;
+				}
+				// The router expects prior speakers, not the queued message itself or later arrivals.
+				foreach ( $routing['messages'] as $offset => $message ) {
+					$metadata = is_array( $message ) && is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+					if ( ( $metadata['_agents_chat_ingress_id'] ?? null ) === $source['ingress_id'] ) {
+						$routing['messages'] = array_slice( $routing['messages'], 0, $offset );
+						break;
+					}
+				}
+				$facts             = $source['facts'];
+				$facts['is_owner'] = $context['principal']?->conversation_owner() === $context['owner'];
+				$plan              = agents_chat_response_plan( $input, $routing, $facts, 0 );
+				if ( ! agents_chat_add_members( $routing, $plan['add'] ) ) {
+					do_action( 'agents_chat_dispatch_failed', 'agents_member_store_unavailable', $input );
+					continue;
+				}
+				foreach ( $plan['turns'] as $turn ) {
+					$slug = $turn['agent_slug'];
+					unset( $turns[ $slug ] );
+					$turns[ $slug ] = $turn + array( 'source' => $source );
+				}
+			}
+			if ( array() !== $turns ) {
+				$source  = reset( $turns )['source'];
+				$context = agents_chat_restore_routing_source( $source );
+				if ( null !== $context ) {
+					$result = agents_chat_run_responders( $source['input'], $context, array_values( $turns ), null, null, $run_id );
+					if ( is_wp_error( $result ) ) {
+						do_action( 'agents_chat_dispatch_failed', $result->get_error_code(), $source['input'] );
+					}
+					return;
+				}
+			}
+		}
+	} catch ( \Throwable $error ) {
+		WP_Agent_Chat_Run_Control::take_pending_messages( $run_id, $workspace, true );
+		do_action( 'agents_chat_dispatch_failed', 'pending_routing_failed', array() );
+	} finally {
+		if ( function_exists( 'wp_set_current_user' ) ) {
+			wp_set_current_user( $previous_user );
+		}
+	}
+}
+
+/**
  * @param array<string,mixed> $run Completed run.
  * @param WP_Agent_Workspace_Scope|null $workspace Run workspace.
- * @param array{input:array<mixed>,principal:?array<string,mixed>,turns:list<array{agent_slug:string,run_id:string,judge:bool,depth:int}>,turn:array{agent_slug:string,run_id:string,judge:bool,depth:int},user_id:int} $continuation Private continuation.
+ * @param array{input:array<mixed>,principal:?array<string,mixed>,turns:list<array{agent_slug:string,run_id:string,judge:bool,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>,turn:array{agent_slug:string,run_id:string,judge:bool,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},user_id:int} $continuation Private continuation.
  */
 function agents_chat_resume_responders( array $run, ?WP_Agent_Workspace_Scope $workspace, array $continuation ): void {
 	$input         = $continuation['input'];
-	$previous_user = function_exists( 'get_current_user_id' ) ? get_current_user_id() : 0;
+	$run_id        = agents_chat_optional_string( $run['run_id'] ?? null ) ?? '';
+	$previous_user = get_current_user_id();
 	try {
-		$principal = agents_chat_principal_from_input( array( 'principal' => $continuation['principal'] ) );
-		if ( ! $principal instanceof WP_Agent_Execution_Principal ) {
-			return;
-		}
-		// Never inherit the WordPress capabilities of the runtime completing the previous claim.
-		if ( function_exists( 'wp_set_current_user' ) ) {
-			wp_set_current_user( $continuation['user_id'] );
-		}
-		$context = WP_Agent_Chat_Run_Control::context_from_input( array( 'principal' => $principal ) + $input, true );
-		if ( is_wp_error( $context ) || ! is_array( agents_chat_routing_context( $input, $context ) ) ) {
+		$context = agents_chat_restore_routing_source( $continuation );
+		if ( null === $context || ! is_array( agents_chat_routing_context( $input, $context ) ) ) {
+			agents_chat_drain_pending( $run_id, $workspace );
 			return;
 		}
 		$context['workspace'] = $workspace;
-		$turns                = array_values( array_filter( $continuation['turns'], static fn( array $turn ): bool => agents_chat_permission( array( 'agent' => $turn['agent_slug'] ) + $input ) ) );
+		$turns                = array_values( array_filter( $continuation['turns'], static fn( array $turn ): bool => isset( $turn['source'] ) || agents_chat_permission( array( 'agent' => $turn['agent_slug'] ) + $input ) ) );
 		if ( WP_Agent_Chat_Run_Control::STATUS_COMPLETED === $run['status'] ) {
-			$turns = array_merge( $turns, agents_chat_reply_turns( $input, $context, $continuation['turn'] ) );
+			$reply_turns = agents_chat_reply_turns( $input, $context, $continuation['turn'] );
+			if ( isset( $continuation['turn']['source'] ) ) {
+				$source      = $continuation['turn']['source'];
+				$reply_turns = array_map( static fn( array $reply ): array => $reply + array( 'source' => $source ), $reply_turns );
+			}
+			$turns = array_merge( $turns, $reply_turns );
 		}
-		$result = agents_chat_run_responders( $input, $context, $turns );
+		$result = agents_chat_run_responders( $input, $context, $turns, null, null, $run_id );
 		if ( is_wp_error( $result ) ) {
 			do_action( 'agents_chat_dispatch_failed', $result->get_error_code(), $input );
 		}
 	} catch ( \Throwable $error ) {
+		agents_chat_drain_pending( $run_id, $workspace );
 		do_action( 'agents_chat_dispatch_failed', 'continuation_failed', $input );
 	} finally {
 		if ( function_exists( 'wp_set_current_user' ) ) {
@@ -452,3 +601,4 @@ function agents_chat_resume_responders( array $run, ?WP_Agent_Workspace_Scope $w
 }
 
 add_action( 'agents_chat_run_continue', __NAMESPACE__ . '\\agents_chat_resume_responders', 10, 3 );
+add_action( 'agents_chat_pending_ready', __NAMESPACE__ . '\\agents_chat_drain_pending', 10, 2 );

@@ -70,6 +70,10 @@ Agents API registers a default `agents/chat` runtime as a fallback at `wp_agent_
 
 ## Chat run control
 
+If a session has an explicit member roster and a responder chain is active, `agents/chat` appends the attributed message and its structured mentions immediately. It returns `session_id`, `queued: true`, `message_appended: true`, and an empty `responders` list, with no `reply` or new `run_id`. Synchronous REST and JSON-RPC return HTTP 202; JSON-RPC puts the receipt flags in the submitted Task's metadata.
+
+After the chain ends, including after cancellation, the router evaluates the pending messages in arrival order. Agents selected more than once run once, in the order of their last selection, with the queued messages already in the transcript. The pending queue is separate from `agents/queue-chat-message`, which sends input to the active runtime. Use `agents_chat_pending_message_limit` to change the per-session cap (default 20); a full queue and concurrent sends to sessions without a roster still return `409 agents_chat_run_session_busy`.
+
 Agents API owns the generic run-control ability contracts and default run-control storage. Every `agents/chat` run receives a `run_id`, stores status when a session is known, accepts best-effort cancellation, and accepts queued follow-up messages. Runtimes may override the hooks below only when they can provide stronger behavior such as immediate provider aborts or a custom queue worker.
 
 | Ability | Purpose | Runtime hook |

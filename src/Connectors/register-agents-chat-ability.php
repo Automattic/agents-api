@@ -106,6 +106,22 @@ add_action(
 	}
 );
 
+// The core Abilities REST controller wraps successful ability output in a 200 response.
+add_filter(
+	'rest_post_dispatch',
+	static function ( mixed $response, \WP_REST_Server $server, \WP_REST_Request $request ): mixed {
+		if ( '/wp-abilities/v1/abilities/agents/chat/run' === $request->get_route() && $response instanceof \WP_REST_Response ) {
+			$data = $response->get_data();
+			if ( is_array( $data ) && true === ( $data['queued'] ?? false ) ) {
+				$response->set_status( 202 );
+			}
+		}
+		return $response;
+	},
+	10,
+	3
+);
+
 /**
  * Dispatch a chat request to the registered runtime.
  *
@@ -157,9 +173,11 @@ function agents_chat_dispatch( array $input ) {
  * @param array<mixed> $input Canonical runtime input.
  * @param array{workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store} $run_context Trusted run context.
  * @param callable|null $prepare Optional ingress write inside the run claim.
+ * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending Routed ingress.
+ * @param string|null $previous Terminal run handing off its claim.
  * @return array<string,mixed>|\WP_Error
  */
-function agents_chat_dispatch_turn( array $input, array $run_context, ?callable $prepare = null ) {
+function agents_chat_dispatch_turn( array $input, array $run_context, ?callable $prepare = null, ?array $pending = null, ?string $previous = null ) {
 	// Assign the run_id before handler selection so handlers registered on
 	// wp_agent_chat_handler observe the same run_id the runtime receives.
 	// agents_chat_run_claimed reuses this value rather than regenerating it.
@@ -210,7 +228,9 @@ function agents_chat_dispatch_turn( array $input, array $run_context, ?callable 
 			$result = call_user_func( $handler, $claimed_input );
 			return ! empty( $claimed_input['_agents_routed_turn'] ) && is_array( $result ) ? agents_chat_record_reply( $claimed_input, $run_context, agents_chat_string_keyed_array( $result ) ) : $result;
 		},
-		$run_context
+		$run_context,
+		$pending,
+		$previous
 	);
 }
 
@@ -238,10 +258,12 @@ function agents_chat_dispatch_turn( array $input, array $run_context, ?callable 
  *                                            returns canonical output array or WP_Error.
 	 * @param array{workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store}|null $run_context
  *                                            Pre-resolved context when the caller must validate before handler selection.
+ * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending_ingress Routed ingress.
+ * @param string|null $previous Terminal run handing off its claim.
  * @return array<string,mixed>|\WP_Error Canonical output, or WP_Error when the run cannot be claimed
  *                                       (e.g. a replayed run_id) or the runtime fails.
  */
-function agents_chat_run_claimed( array $input, callable $run, ?array $run_context = null ) {
+function agents_chat_run_claimed( array $input, callable $run, ?array $run_context = null, ?array $pending_ingress = null, ?string $previous = null ) {
 	if ( null === $run_context ) {
 		$principal = agents_chat_principal_from_input( $input );
 		if ( is_wp_error( $principal ) ) {
@@ -290,12 +312,15 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	}
 	if ( null !== $session_id ) {
 		try {
-			$started = WP_Agent_Chat_Run_Control::start_run( $run_id, $session_id, $metadata + array( '_claim_token' => $run_claim_token ), $run_context['workspace'], $run_context['owner'], $run_context['conversation_store'] );
+			$started = WP_Agent_Chat_Run_Control::start_run( $run_id, $session_id, $metadata + array( '_claim_token' => $run_claim_token ), $run_context['workspace'], $run_context['owner'], $run_context['conversation_store'], $pending_ingress, $previous );
 		} catch ( \RuntimeException $error ) {
 			return new \WP_Error( 'agents_chat_run_workspace_unsupported', $error->getMessage() );
 		}
 		if ( is_wp_error( $started ) ) {
 			do_action( 'agents_chat_dispatch_failed', $started->get_error_code(), $input );
+			return $started;
+		}
+		if ( true === ( $started['queued'] ?? false ) ) {
 			return $started;
 		}
 	} else {
@@ -306,6 +331,12 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		}
 	}
 
+	$fail = static function () use ( $run_id, $run_context, $pending_ingress, $previous ): void {
+		WP_Agent_Chat_Run_Control::finish_run( $run_id, WP_Agent_Chat_Run_Control::STATUS_FAILED, $run_context['workspace'] );
+		if ( null !== $pending_ingress || null !== $previous ) {
+			agents_chat_drain_pending( $run_id, $run_context['workspace'] );
+		}
+	};
 	WP_Agent_Chat_Run_Control::activate_run_claim( $run_id, $run_claim_token );
 	try {
 		$session = null;
@@ -320,14 +351,14 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		$input['context_sections'] = agents_chat_compose_context( $input, $session );
 		$result                    = call_user_func( $run, $input );
 	} catch ( \Throwable $error ) {
-		WP_Agent_Chat_Run_Control::finish_run( $run_id, WP_Agent_Chat_Run_Control::STATUS_FAILED, $run_context['workspace'] );
+		$fail();
 		throw $error;
 	} finally {
 		WP_Agent_Chat_Run_Control::deactivate_run_claim( $run_id, $run_claim_token );
 	}
 
 	if ( is_wp_error( $result ) ) {
-		WP_Agent_Chat_Run_Control::finish_run( $run_id, WP_Agent_Chat_Run_Control::STATUS_FAILED, $run_context['workspace'] );
+		$fail();
 
 		/** This action is documented on agents_chat_dispatch. */
 		do_action( 'agents_chat_dispatch_failed', $result->get_error_code(), $input );
@@ -336,7 +367,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	}
 
 	if ( ! is_array( $result ) ) {
-		WP_Agent_Chat_Run_Control::finish_run( $run_id, WP_Agent_Chat_Run_Control::STATUS_FAILED, $run_context['workspace'] );
+		$fail();
 
 		/** This action is documented on agents_chat_dispatch. */
 		do_action( 'agents_chat_dispatch_failed', 'invalid_result', $input );
@@ -842,7 +873,23 @@ function agents_chat_session_owner_schema(): array {
 function agents_chat_output_schema(): array {
 	return array(
 		'type'       => 'object',
-		'required'   => array( 'session_id', 'reply' ),
+		'required'   => array( 'session_id' ),
+		'anyOf'      => array(
+			array(
+				'type'     => 'object',
+				'required' => array( 'reply' ),
+			),
+			array(
+				'type'       => 'object',
+				'required'   => array( 'queued', 'message_appended', 'responders' ),
+				'properties' => array(
+					'queued' => array(
+						'enum' => array( true ),
+						'type' => 'boolean',
+					),
+				),
+			),
+		),
 		'properties' => array(
 			'session_id'           => array(
 				'type'        => 'string',
@@ -862,6 +909,10 @@ function agents_chat_output_schema(): array {
 						'declined'   => array( 'type' => 'boolean' ),
 					),
 				),
+			),
+			'queued'               => array(
+				'type'        => 'boolean',
+				'description' => 'The message was appended and will be routed after the active responder chain.',
 			),
 			'message_appended'     => array( 'type' => 'boolean' ),
 			'reply'                => array(

@@ -261,9 +261,11 @@ class WP_Agent_Chat_Run_Control {
 	 * @param string              $session_id Session ID.
 	 * @param array<string,mixed> $metadata   Run metadata.
 	 * @param array<string,mixed>|null $owner Canonical conversation owner.
-	 * @return array<string,mixed>|\WP_Error Normalized run.
+	 * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending Routed ingress to append if busy.
+	 * @param string|null $previous Terminal run handing off the session claim.
+	 * @return array<string,mixed>|\WP_Error Normalized run or queued ingress receipt.
 	 */
-	public static function start_run( string $run_id, string $session_id, array $metadata = array(), ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null, ?WP_Agent_Conversation_Store $conversation_store = null ) {
+	public static function start_run( string $run_id, string $session_id, array $metadata = array(), ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null, ?WP_Agent_Conversation_Store $conversation_store = null, ?array $pending = null, ?string $previous = null ) {
 		$invalid = self::run_id_error( $run_id );
 		if ( $invalid instanceof \WP_Error ) {
 			return $invalid;
@@ -278,9 +280,11 @@ class WP_Agent_Chat_Run_Control {
 		}
 		unset( $metadata['_claim_token'] );
 
+		/** Filter the maximum number of pending routed messages per session. */
+		$cap = null === $pending ? 0 : max( 0, self::int_value( apply_filters( 'agents_chat_pending_message_limit', self::MAX_QUEUED_ITEMS_PER_SESSION, $session_id ) ) );
 		try {
 			$result = self::mutate_state(
-				static function ( array $state ) use ( $run_id, $session_id, $metadata, $canonical_owner, $claim_token ): array {
+				static function ( array $state ) use ( $run_id, $session_id, $metadata, $canonical_owner, $claim_token, $pending, $previous, $cap ): array {
 					$existing = $state['runs'][ $run_id ] ?? null;
 					if ( is_array( $existing ) && ! self::fingerprint_matches( $existing['_owner'] ?? null, $canonical_owner ) ) {
 						return array(
@@ -292,7 +296,7 @@ class WP_Agent_Chat_Run_Control {
 						$stored_claim = self::string_value( $existing['_claim_token'] ?? '' );
 						if ( '' !== $claim_token && '' !== $stored_claim && hash_equals( $stored_claim, $claim_token ) ) {
 							if ( ! empty( $existing['_session_pending'] ) ) {
-								if ( self::has_active_session_claim( $state['runs'], $session_id, $run_id ) ) {
+								if ( null !== self::active_session_claim( $state['runs'], $session_id, $run_id ) ) {
 									return array(
 										'state'  => $state,
 										'result' => self::session_busy(),
@@ -331,14 +335,25 @@ class WP_Agent_Chat_Run_Control {
 						);
 					}
 
-					if ( '' !== $claim_token && self::has_active_session_claim( $state['runs'], $session_id, $run_id ) ) {
+					$prior = null === $previous ? null : ( $state['runs'][ $previous ] ?? null );
+					if ( null !== $previous && ( empty( $prior['_routing_chain'] ) || ( $prior['session_id'] ?? null ) !== $session_id || ! self::fingerprint_matches( $prior['_owner'] ?? null, $canonical_owner ) || ! self::is_terminal_status( $prior['status'] ?? null ) ) ) {
 						return array(
 							'state'  => $state,
 							'result' => self::session_busy(),
 						);
 					}
-					$now                      = self::now();
-					$run                      = array(
+					$active = self::active_session_claim( $state['runs'], $session_id, $previous ?? $run_id );
+					if ( '' !== $claim_token && null !== $active ) {
+						return self::enqueue_routed_message( $state, $active, $run_id, $session_id, $canonical_owner, $pending, $cap );
+					}
+					if ( null !== $pending && ! $pending['append']() ) {
+						return array(
+							'state'  => $state,
+							'result' => self::transcript_write_failed(),
+						);
+					}
+					$now = self::now();
+					$run = array(
 						'run_id'       => $run_id,
 						'session_id'   => $session_id,
 						'status'       => self::STATUS_RUNNING,
@@ -348,6 +363,14 @@ class WP_Agent_Chat_Run_Control {
 						'_owner'       => $canonical_owner,
 						'_claim_token' => $claim_token,
 					);
+					// Keep the session claimed between responders, even when one run has finished.
+					if ( null !== $pending || null !== $prior ) {
+						$run['_routing_chain']    = true;
+						$run['_pending_messages'] = $prior['_pending_messages'] ?? array();
+					}
+					if ( null !== $previous ) {
+						unset( $state['runs'][ $previous ]['_routing_chain'], $state['runs'][ $previous ]['_pending_messages'] );
+					}
 					$state['runs'][ $run_id ] = $run;
 					$state                    = self::record_event( $state, $run_id, 'run_started', array( 'status' => self::STATUS_RUNNING ) );
 					return array(
@@ -367,7 +390,40 @@ class WP_Agent_Chat_Run_Control {
 		if ( ! is_array( $result ) ) {
 			throw new \RuntimeException( 'Atomic chat run creation returned an invalid result.' );
 		}
-		return self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) );
+		return ! empty( $result['queued'] ) ? WP_Agent_Run_Control::string_keyed_array( $result ) : self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) );
+	}
+
+	/**
+	 * Append under the run-state lock so completion cannot overtake admission.
+	 * Pending routing is private to the session claim, not interactive run input.
+	 *
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array{entry:array<string,mixed>,append:callable():bool}|null $pending Routed ingress.
+	 * @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:array<string,mixed>|\WP_Error}
+	 */
+	private static function enqueue_routed_message( array $state, string $active, string $run_id, string $session_id, string $owner, ?array $pending, int $cap ): array {
+		$run   = $state['runs'][ $active ];
+		$items = is_array( $run['_pending_messages'] ?? null ) ? $run['_pending_messages'] : array();
+		if ( null === $pending || ! self::fingerprint_matches( $run['_owner'] ?? null, $owner ) || count( $items ) >= $cap || self::encoded_size( $pending['entry'] ) > self::MAX_QUEUED_ITEM_BYTES ) {
+			$result = self::session_busy();
+		} elseif ( isset( $items[ $run_id ] ) ) {
+			$result = new \WP_Error( 'agents_chat_run_already_started', 'The run_id has already been queued for routing.' );
+		} elseif ( ! $pending['append']() ) {
+			$result = self::transcript_write_failed();
+		} else {
+			$items[ $run_id ]                              = $pending['entry'];
+			$state['runs'][ $active ]['_pending_messages'] = $items;
+			$result                                        = array(
+				'session_id'       => $session_id,
+				'queued'           => true,
+				'message_appended' => true,
+				'responders'       => array(),
+			);
+		}
+		return array(
+			'state'  => $state,
+			'result' => $result,
+		);
 	}
 
 	/**
@@ -534,6 +590,13 @@ class WP_Agent_Chat_Run_Control {
 		if ( self::is_terminal_status( $run['status'] ?? null ) ) {
 			$view['_terminal_transition'] = true;
 			$view['_continuation']        = $run['_continuation'] ?? null;
+
+			$continuation = $view['_continuation'];
+			$routed       = is_array( $continuation ) && isset( $continuation['turn'], $continuation['turns'] );
+			if ( empty( $run['_routing_chain'] ) && ( $routed || ! empty( $run['_pending_messages'] ) ) ) {
+				$state['runs'][ self::string_value( $view['run_id'] ) ]['_routing_chain'] = true;
+				$view['_drain_pending'] = ! $routed;
+			}
 			unset( $state['runs'][ self::string_value( $view['run_id'] ) ]['_continuation'] );
 		}
 		return array(
@@ -551,14 +614,55 @@ class WP_Agent_Chat_Run_Control {
 	private static function publish_transition( array $result, ?WP_Agent_Workspace_Scope $workspace ): array {
 		$terminal     = $result['_terminal_transition'] ?? false;
 		$continuation = $result['_continuation'] ?? null;
-		unset( $result['_terminal_transition'], $result['_continuation'] );
+		$drain        = $result['_drain_pending'] ?? false;
+		unset( $result['_terminal_transition'], $result['_continuation'], $result['_drain_pending'] );
 		if ( $terminal && function_exists( 'do_action' ) ) {
 			do_action( 'agents_chat_run_terminal', $result, $workspace );
 		}
 		if ( is_array( $continuation ) ) {
 			do_action( 'agents_chat_run_continue', $result, $workspace, $continuation );
+		} elseif ( $drain ) {
+			do_action( 'agents_chat_pending_ready', self::string_value( $result['run_id'] ), $workspace );
 		}
 		return WP_Agent_Run_Control::string_keyed_array( $result );
+	}
+
+	/**
+	 * Take the pending batch, or release the session if there is nothing left.
+	 * Only the dispatcher that owns the responder chain calls this at its end.
+	 *
+	 * @param bool $release Release the claim even after a dispatch exception.
+	 * @return list<array<string,mixed>>|\WP_Error
+	 */
+	public static function take_pending_messages( string $run_id, ?WP_Agent_Workspace_Scope $workspace, bool $release = false ): array|\WP_Error {
+		try {
+			/** @var list<array<string,mixed>> $items */
+			$items = self::mutate_state(
+				static function ( array $state ) use ( $run_id, $release ): array {
+					$run = $state['runs'][ $run_id ] ?? null;
+					if ( empty( $run['_routing_chain'] ) || ! self::is_terminal_status( $run['status'] ?? null ) ) {
+						return array(
+							'state'  => $state,
+							'result' => array(),
+						);
+					}
+					$items = is_array( $run['_pending_messages'] ?? null ) ? array_values( $run['_pending_messages'] ) : array();
+					unset( $state['runs'][ $run_id ]['_pending_messages'] );
+					if ( $release || array() === $items ) {
+						unset( $state['runs'][ $run_id ]['_routing_chain'] );
+					}
+					return array(
+						'state'  => $state,
+						'result' => $items,
+					);
+				},
+				$workspace,
+				false
+			);
+			return $items;
+		} catch ( \RuntimeException $error ) {
+			return self::atomic_unavailable( $error );
+		}
 	}
 
 	/**
@@ -890,6 +994,32 @@ class WP_Agent_Chat_Run_Control {
 			return new \WP_Error( 'agents_chat_run_invalid_message', 'message_id must be a non-empty string.' );
 		}
 
+		// A read/replace transcript edit must not overwrite a concurrent routed append.
+		try {
+			/** @var array<string,mixed>|\WP_Error $result */
+			$result = self::mutate_state(
+				static function ( array $state ) use ( $run_id, $claim_token, $message_id, $message, $workspace, $conversation_store ): array {
+					return array(
+						'state'  => $state,
+						'result' => self::replace_run_message( $run_id, $claim_token, $message_id, $message, $workspace, $conversation_store ),
+					);
+				},
+				$workspace,
+				null === $workspace && ( ! class_exists( '\wpdb' ) || self::run_is_unowned( $run_id, $workspace ) )
+			);
+			return $result;
+		} catch ( \RuntimeException $error ) {
+			return self::atomic_unavailable( $error );
+		}
+	}
+
+	/**
+	 * Replace an existing message while holding the run-state mutation lock.
+	 *
+	 * @param array<mixed> $message Replacement message.
+	 * @return array<string,mixed>|\WP_Error
+	 */
+	private static function replace_run_message( string $run_id, string $claim_token, string $message_id, array $message, ?WP_Agent_Workspace_Scope $workspace, ?WP_Agent_Conversation_Store $conversation_store ) {
 		$target = self::claimed_writable_session( $run_id, $claim_token, $workspace, $conversation_store );
 		if ( $target instanceof \WP_Error ) {
 			return $target;
@@ -1299,17 +1429,22 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/** @param array<string,array<string,mixed>> $runs Workspace runs. */
-	private static function has_active_session_claim( array $runs, string $session_id, string $run_id ): bool {
+	private static function active_session_claim( array $runs, string $session_id, string $run_id ): ?string {
 		foreach ( $runs as $id => $run ) {
 			$status   = $run['status'] ?? null;
 			$metadata = $run['metadata'] ?? null;
 			$active   = in_array( $status, array( self::STATUS_RUNNING, self::STATUS_CANCELLING ), true )
 				|| ( is_array( $metadata ) && ! empty( $metadata['routed_turn'] ) && ! self::is_terminal_status( $status ) );
-			if ( $active && $id !== $run_id && ( $run['session_id'] ?? null ) === $session_id && ! empty( $run['_claim_token'] ) ) {
-				return true;
+			$held     = ! empty( $run['_routing_chain'] ) || ! empty( $run['_pending_messages'] );
+			if ( ( $active || $held ) && (string) $id !== $run_id && ( $run['session_id'] ?? null ) === $session_id && ! empty( $run['_claim_token'] ) ) {
+				return (string) $id;
 			}
 		}
-		return false;
+		return null;
+	}
+
+	private static function transcript_write_failed(): \WP_Error {
+		return new \WP_Error( 'agents_chat_transcript_write_failed', 'The conversation store rejected the message.' );
 	}
 
 	private static function session_busy(): \WP_Error {
@@ -1547,7 +1682,10 @@ class WP_Agent_Chat_Run_Control {
 				unset( $state['runs'][ $run_id ] );
 				continue;
 			}
-			$terminal[ (string) $run_id ] = $updated;
+			// A terminal responder can still own the session during handoff.
+			if ( empty( $run['_routing_chain'] ) ) {
+				$terminal[ (string) $run_id ] = $updated;
+			}
 		}
 
 		if ( count( $terminal ) > self::MAX_TERMINAL_RUNS ) {

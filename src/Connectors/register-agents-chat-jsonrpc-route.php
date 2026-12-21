@@ -185,14 +185,12 @@ function agents_chat_jsonrpc_dispatch( \WP_REST_Request $request ): \WP_REST_Res
 
 	$output = agents_chat_jsonrpc_run_sync( $input );
 	if ( is_wp_error( $output ) ) {
-		return rest_ensure_response(
-			agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INTERNAL, $output->get_error_message() )
-		);
+		$frame = agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INTERNAL, $output->get_error_message() );
+		return 'agents_chat_run_session_busy' === $output->get_error_code() ? new \WP_REST_Response( $frame, 409 ) : rest_ensure_response( $frame );
 	}
 
-	return rest_ensure_response(
-		agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output, $input ), $output )
-	);
+	$frame = agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output, $input ), $output );
+	return true === ( $output['queued'] ?? false ) ? new \WP_REST_Response( $frame, 202 ) : rest_ensure_response( $frame );
 }
 
 /**
@@ -305,7 +303,18 @@ function agents_chat_jsonrpc_stream( $rpc_id, array $input ): void {
 	if ( function_exists( 'set_time_limit' ) ) {
 		set_time_limit( 660 );
 	}
-	agents_chat_jsonrpc_stream_turn( $rpc_id, $input, '\\AgentsAPI\\AI\\agents_api_emit_sse_json_frame' );
+	agents_chat_jsonrpc_stream_turn(
+		$rpc_id,
+		$input,
+		static function ( array $frame ): void {
+			$result   = is_array( $frame['result'] ?? null ) ? $frame['result'] : array();
+			$metadata = is_array( $result['metadata'] ?? null ) ? $result['metadata'] : array();
+			if ( true === ( $metadata['queued'] ?? false ) && ! headers_sent() ) {
+				status_header( 202 );
+			}
+			\AgentsAPI\AI\agents_api_emit_sse_json_frame( $frame );
+		}
+	);
 }
 
 /**
@@ -391,6 +400,10 @@ function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write
 	}
 	if ( is_wp_error( $output ) && ! $stream->started ) {
 		$write( agents_chat_jsonrpc_error_frame( $rpc_id, AGENTS_CHAT_JSONRPC_ERR_INTERNAL, $output->get_error_message() ) );
+		return;
+	}
+	if ( is_array( $output ) && true === ( $output['queued'] ?? false ) ) {
+		$write( agents_chat_jsonrpc_result_frame( $rpc_id, agents_chat_jsonrpc_task_from_output( $output, $input ), $output ) );
 		return;
 	}
 	$task       = is_wp_error( $output )
@@ -636,7 +649,7 @@ function agents_chat_jsonrpc_task_from_output( array $output, array $input = arr
 	$context_id = agents_chat_optional_string( $input['session_id'] ?? $output['session_id'] ?? null ) ?? $run_id;
 	$outcome    = \AgentsAPI\AI\WP_Agent_Run_Outcome::normalize( $output['run_outcome'] ?? null, $output );
 	$state      = 'incomplete' === $outcome['status'] ? 'input-required' : agents_a2a_state( \AgentsAPI\AI\WP_Agent_Run_Outcome::run_control_status( $output ) );
-	$task       = agents_chat_jsonrpc_task( $run_id, $context_id, $state );
+	$task       = agents_chat_jsonrpc_task( $run_id, $context_id, ( $output['queued'] ?? false ) === true ? 'submitted' : $state );
 	$reply      = \AgentsAPI\AI\agents_api_scalar_to_string( $output['reply'] ?? null );
 	if ( '' !== $reply ) {
 		$task['status']['message'] = agents_chat_jsonrpc_agent_message( $reply, $run_id, $context_id );
@@ -689,6 +702,9 @@ function agents_chat_jsonrpc_result_frame( $rpc_id, array $task, array $output =
 			'responders'       => $output['responders'],
 			'message_appended' => $output['message_appended'] ?? false,
 		) + $metadata;
+		if ( true === ( $output['queued'] ?? false ) ) {
+			$task['metadata']['queued'] = true;
+		}
 	}
 	$frame = array(
 		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
