@@ -252,6 +252,9 @@ function agents_create_channel( array $input ) {
 	if ( ! isset( wp_get_agents()[ $agent ] ) ) {
 		return new \WP_Error( 'agents_channel_unknown_agent', 'The channel agent must be a registered agent.', array( 'status' => 400 ) );
 	}
+	if ( ! \AgentsAPI\AI\Connectors\agents_chat_permission( array( 'agent' => $agent ) ) ) {
+		return new \WP_Error( 'agents_channel_agent_forbidden', 'You can only add an agent you can chat with.', array( 'status' => 403 ) );
+	}
 	$members = array( 'user:' . $principal->acting_user_id );
 	foreach ( is_array( $input['members'] ?? null ) ? $input['members'] : array() as $member ) {
 		$member = agents_conversation_sessions_string_value( $member );

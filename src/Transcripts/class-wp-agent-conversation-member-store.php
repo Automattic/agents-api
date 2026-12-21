@@ -10,7 +10,7 @@ namespace AgentsAPI\Core\Database\Chat;
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Agents API owns this table.
 final class WP_Agent_Conversation_Member_Store {
 	public const TABLE_SUFFIX          = 'agents_api_conversation_members';
-	public const SCHEMA_VERSION        = '2';
+	public const SCHEMA_VERSION        = '3';
 	public const SCHEMA_VERSION_OPTION = 'agents_api_conversation_members_schema_version';
 	public const DEFAULT_POLICY_OPTION = 'agents_api_default_response_policy';
 
@@ -52,8 +52,8 @@ final class WP_Agent_Conversation_Member_Store {
 			"CREATE TABLE {$table} (
  id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
  scope_type varchar(7) NOT NULL,
- scope_id varbinary(191) NOT NULL,
- member varbinary(191) NOT NULL,
+ scope_id varchar(191) BINARY NOT NULL,
+ member varchar(191) BINARY NOT NULL,
  policy longtext NOT NULL,
  PRIMARY KEY  (id),
  UNIQUE KEY scope_member (scope_type,scope_id,member),
