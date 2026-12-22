@@ -618,16 +618,17 @@ function agents_a2a_state( mixed $status ): string {
  * @param array{status:array{state:string,timestamp:string,message?:array<string,mixed>}} $task Task snapshot.
  * @param array<string,mixed> $input Canonical input.
  * @param callable(array<string,mixed>):void $send Result writer.
+ * @param array<string,mixed> $metadata Who answered, for a routed message.
  */
-function agents_a2a_stream_status( string $task_id, string $context_id, array $task, array $input, callable $send ): void {
-	$update = static function ( array $status, bool $is_final ) use ( $task_id, $context_id, $send ): void {
+function agents_a2a_stream_status( string $task_id, string $context_id, array $task, array $input, callable $send, array $metadata = array() ): void {
+	$update = static function ( array $status, bool $is_final ) use ( $task_id, $context_id, $send, $metadata ): void {
 		$send( array(
 			'kind'      => 'status-update',
 			'taskId'    => $task_id,
 			'contextId' => $context_id,
 			'status'    => $status,
 			'final'     => $is_final,
-		) );
+		) + ( array() === $metadata ? array() : array( 'metadata' => $metadata ) ) );
 	};
 	$status = $task['status'];
 	if ( ! in_array( $status['state'], array( 'submitted', 'working' ), true ) ) {

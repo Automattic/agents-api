@@ -660,7 +660,7 @@ function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write
 	if ( null !== $stream->pending_chunk ) {
 		$artifact( $stream->pending_chunk, true );
 	}
-	agents_a2a_stream_status( $task_id, $context_id, $task, $input, $send );
+	agents_a2a_stream_status( $task_id, $context_id, $task, $input, $send, is_wp_error( $output ) ? array() : agents_chat_jsonrpc_routing_metadata( $output ) );
 }
 
 /**
@@ -927,6 +927,22 @@ function agents_chat_jsonrpc_agent_message( string $text, string $run_id, string
 }
 
 /**
+ * Task metadata saying who answered a routed message; empty when it wasn't routed.
+ *
+ * @param array<string,mixed> $output Canonical agents/chat output.
+ * @return array<string,mixed>
+ */
+function agents_chat_jsonrpc_routing_metadata( array $output ): array {
+	if ( ! isset( $output['responders'] ) ) {
+		return array();
+	}
+	return array(
+		'responders'       => $output['responders'],
+		'message_appended' => $output['message_appended'] ?? false,
+	) + ( true === ( $output['queued'] ?? false ) ? array( 'queued' => true ) : array() );
+}
+
+/**
  * Wrap a send result in a JSON-RPC success frame.
  *
  * A2A 1.0 wraps the Task as `{"task": Task}` (SendMessageResponse / StreamResponse);
@@ -939,15 +955,9 @@ function agents_chat_jsonrpc_agent_message( string $text, string $run_id, string
  * @return array<string,mixed>
  */
 function agents_chat_jsonrpc_result_frame( $rpc_id, array $task, array $output = array(), string $version = AGENTS_A2A_LEGACY_PROTOCOL_VERSION ): array {
-	if ( isset( $output['responders'] ) ) {
-		$metadata         = is_array( $task['metadata'] ?? null ) ? $task['metadata'] : array();
-		$task['metadata'] = array(
-			'responders'       => $output['responders'],
-			'message_appended' => $output['message_appended'] ?? false,
-		) + $metadata;
-		if ( true === ( $output['queued'] ?? false ) ) {
-			$task['metadata']['queued'] = true;
-		}
+	$routing = agents_chat_jsonrpc_routing_metadata( $output );
+	if ( array() !== $routing ) {
+		$task['metadata'] = $routing + ( is_array( $task['metadata'] ?? null ) ? $task['metadata'] : array() );
 	}
 	if ( AGENTS_A2A_PROTOCOL_VERSION === $version ) {
 		$task  = agents_a2a_v1_task( $task );
