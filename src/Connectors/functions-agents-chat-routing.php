@@ -116,14 +116,13 @@ function agents_chat_can_post_in_channel( array $input ): bool {
 /**
  * Resolve who may answer, only after verifying session access.
  *
- * Without a roster the addressed agent handles the turn, unless the message mentions another
- * agent the sender may chat with. Then the session's own agent is the roster, and `solo` keeps it
- * answering once others join. A paused conversation is always routed, so its messages are kept, and
+ * Without explicit members the addressed agent handles the turn, unless the message mentions
+ * another agent the sender may chat with. A paused conversation is always routed, so its messages are kept, and
  * so is a channel message without an agent, which may have nobody to answer it.
  *
  * @param array<mixed> $input Chat input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @return array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,paused:bool,solo?:string}|\WP_Error|null Null runs the addressed agent alone.
+ * @return array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,paused:bool}|\WP_Error|null Null runs the addressed agent alone.
  */
 function agents_chat_routing_context( array $input, array $context ) {
 	$id    = agents_chat_optional_string( $input['session_id'] ?? null );
@@ -141,10 +140,9 @@ function agents_chat_routing_context( array $input, array $context ) {
 		return agents_member_store_unavailable();
 	}
 	$agent  = agents_chat_optional_string( $input['agent'] ?? null ) ?? '';
-	$solo   = agents_chat_optional_string( $session['agent_slug'] ?? null ) ?? $agent;
 	$scope  = null;
 	$scopes = WP_Agent_Conversation_Member_Store::scopes( $owner, $id );
-	$roster = $members->resolve( $scopes, $solo, $scope );
+	$roster = $members->resolve( $scopes, agents_chat_optional_string( $session['agent_slug'] ?? null ) ?? '', $scope );
 	if ( null === $roster ) {
 		return agents_member_store_unavailable();
 	}
@@ -159,8 +157,8 @@ function agents_chat_routing_context( array $input, array $context ) {
 	if ( ! is_array( $session['messages'] ?? null ) ) {
 		return new \WP_Error( 'agents_chat_run_session_unreadable', 'The conversation transcript could not be read.' );
 	}
-	$routing = array(
-		'roster'   => $roster,
+	return array(
+		'roster'   => array() === $roster ? ( $members->resolve( $scopes, $agent ) ?? array() ) : $roster,
 		'scope'    => $scope ?? array(
 			'type' => 'session',
 			'id'   => $id,
@@ -169,7 +167,6 @@ function agents_chat_routing_context( array $input, array $context ) {
 		'messages' => $session['messages'],
 		'paused'   => null !== $pause,
 	);
-	return null === $scope && '' !== $solo ? $routing + array( 'solo' => 'agent:' . $solo ) : $routing;
 }
 
 /**
@@ -316,21 +313,11 @@ function agents_chat_route_message( array $input, array $context, array $routing
 
 /**
  * Persist automatic joins in the scope that owns the effective roster.
- * The first join also records the session's own agent, so it keeps answering unaddressed messages.
  *
- * @param array{scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,solo?:string} $routing Routing context.
+ * @param array{scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store} $routing Routing context.
  * @param list<array{member:string,policy:array{respond:string}}>                                           $add New members.
  */
 function agents_chat_add_members( array $routing, array $add ): bool {
-	if ( array() !== $add && isset( $routing['solo'] ) ) {
-		array_unshift(
-			$add,
-			array(
-				'member' => $routing['solo'],
-				'policy' => array( 'respond' => 'always' ),
-			)
-		);
-	}
 	foreach ( $add as $entry ) {
 		if ( ! $routing['members']->update( $routing['scope']['type'], $routing['scope']['id'], $entry['member'], $entry['policy'], true ) ) {
 			return false;

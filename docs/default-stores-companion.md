@@ -121,13 +121,16 @@ field. `remove` deletes the local row. User entries have no response policy;
 management access. Removing the entry revokes that grant. Owners and observed
 channel participants keep their existing access.
 
-The closest non-empty roster wins. For each agent on that roster, the flat
+A thread has its channel's members plus its own. A channel with members of its own
+doesn't take in its parent's, so a sub-channel can be private. The agent a session
+was started with is always a member. To silence an agent that comes from the
+channel or started the session, set `respond: never`. For each agent, the flat
 policy fields (`respond`, `who`, `start`, `continue`, `join`, `other`, `agents`) inherit
 independently from session → thread → parent channel → site. Deleting the last
 local entry restores inheritance. Set site defaults in the
-`agents_api_default_response_policy` option or filter. Explicit agents default
-to `respond: mention`; an otherwise unconfigured 1:1 session lists its starting
-agent as `respond: always`.
+`agents_api_default_response_policy` option or filter. Agents default
+to `respond: mention`, and the agent a session was started with to `respond: always`.
+Adding a member never changes how another one answers.
 
 `agents` sets what a message from another agent can trigger: `mention` (the
 default) answers only when this agent is mentioned, `message` answers any agent
@@ -141,8 +144,7 @@ authors, and structured `mentions: [{type, id}]` to choose responders. The A2A
 send path takes mentions from `message.metadata.mentions`. Without an explicit
 roster, the required `agent` handles the turn, unless the message mentions
 another agent the sender may chat with. Then the mentioned agents answer, and
-the first one to join starts the roster: the session's own agent as
-`respond: always` and the mentioned agent as `respond: mention`. Clients send
+they join as `respond: mention`, while the session's own agent keeps answering. Clients send
 mentions and never call a mentioned agent's address themselves.
 
 Routed chat appends the incoming message once and returns ordered `responders`
