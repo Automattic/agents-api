@@ -399,6 +399,16 @@ $called = array();
 $run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'always', 'agents' => 'message', 'who' => array( 'agent:bot-a' ) ) ) );
 $result = $run( 'chat', $chat + array( 'message' => 'writer then editor' ) );
 $assert( array( 'bot-a', 'bot-b' ), $called, 'agents: message answers the writer reply' );
+$streamed = array();
+AgentsAPI\AI\Connectors\agents_chat_jsonrpc_stream_turn(
+	1,
+	$chat + array( 'message' => 'streamed writer then editor' ),
+	static function ( array $frame ) use ( &$streamed ): void {
+		$streamed = $frame;
+	},
+	'1.0'
+);
+$assert( array( 'bot-a' => 'Reply from bot-a', 'bot-b' => 'Reply from bot-b' ), array_column( $streamed['result']['statusUpdate']['metadata']['responders'] ?? array(), 'reply', 'agent_slug' ), 'a stream ends with every reply and who wrote it' );
 $editor_run = is_array( $result ) ? AgentsAPI\AI\WP_Agent_Chat_Run_Control::get_run( $result['responders'][1]['run_id'] ?? '', null, array( 'type' => 'user', 'key' => '1' ) ) : null;
 $assert( 1, $editor_run['metadata']['hops'] ?? null, 'the editor run records its hop count' );
 $run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'mention' ) ) );
