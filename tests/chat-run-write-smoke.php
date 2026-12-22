@@ -500,4 +500,13 @@ agents_api_smoke_assert_equals( array( true, 'cancelled' ), array( $set_status( 
 $GLOBALS['__agents_api_smoke_user_id'] = 456;
 agents_api_smoke_assert_equals( 'agents_a2a_task_not_found', $state_of( 'host-1' ), 'another user cannot read the task', $failures, $passes );
 
+// Core's REST controller takes an ability as DELETE, input in the URL, when it is destructive and idempotent.
+$in_url = array_keys(
+	array_filter(
+		$GLOBALS['__agents_api_smoke_abilities'],
+		static fn( array $ability ): bool => isset( $ability['input_schema']['properties']['claim_token'] ) && ( ! empty( $ability['meta']['annotations']['readonly'] ) || ( ! empty( $ability['meta']['annotations']['destructive'] ) && ! empty( $ability['meta']['annotations']['idempotent'] ) ) )
+	)
+);
+agents_api_smoke_assert_equals( array(), $in_url, 'no ability takes a claim token in the URL', $failures, $passes );
+
 agents_api_smoke_finish( 'chat run write', $failures, $passes );
