@@ -55,7 +55,7 @@ Agents API follows several design constraints that show up across the source and
 
 ## Operational and test workflow
 
-The package requires PHP `>=8.1` and declares WordPress plugin metadata requiring WordPress `7.0` or higher. `composer.json` defines `composer test`, a smoke-test suite that exercises each major contract family: registry, authorization, caller context, consent, tool policies/runtime, approvals, identity, memory metadata, workspace scope, compaction, context registry, conversation loop, connectors, bridge/webhook safety, workflows, routines, subagents, and product-boundary checks.
+The package requires PHP `>=8.3` and declares WordPress plugin metadata requiring WordPress `7.0` or higher. `composer.json` defines `composer test`, a smoke-test suite that exercises each major contract family: registry, authorization, caller context, consent, tool policies/runtime, approvals, identity, memory metadata, workspace scope, compaction, context registry, conversation loop, connectors, bridge/webhook safety, workflows, routines, subagents, and product-boundary checks.
 
 ## Future coverage
 
