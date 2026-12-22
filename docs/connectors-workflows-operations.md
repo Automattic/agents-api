@@ -200,13 +200,10 @@ When a `wp_agent_chat_handler` routes a turn to an out-of-process runtime, that 
 
 A host that runs a turn itself, without calling `agents/chat`, reserves the run with `agents/start-chat-run` and gets `run_id` and `claim_token` back. It is authorized like `agents/chat`, as the current user, and creates the session when `session_id` is new. The run is an A2A task under the same ID, readable with `GetTask` and `agents/get-task`.
 
-In a conversation with several agents, the host first calls `agents/route-chat-message` with the message's `session_id`, `agent` and structured `mentions`. It returns `responders`, the agents that `agents/chat` would run, in order; the host then runs a turn for each. An empty list means nobody answers, and the host still stores the message. `judge` marks an agent that may decline. Mentions in an agent's reply are not routed for host-run turns.
-
 These runs have a lease (`lease_seconds`, 900 by default). Each `agents/set-chat-run-status` call renews it. A run still running when its lease lapses ends as `interrupted`, or `cancelled` when cancellation was requested, so a crashed host never blocks the session. A run paused as `runtime_tool_pending` or `approval_required` keeps waiting: starting a run with its `run_id` resumes it under a new claim, and any other new run in the session ends it.
 
 | Ability | Purpose |
 | --- | --- |
-| `agents/route-chat-message` | Decide which agents answer a message the host will run turns for. |
 | `agents/start-chat-run` | Reserve a run for a turn the host runs outside `agents/chat`. |
 | `agents/append-chat-run-messages` | Append canonical message envelopes (assistant text, tool calls/results, `input_required`, `approval_required`, notices) to the session transcript. Each appended message receives a stable `id`. |
 | `agents/update-chat-run-message` | Replace one previously appended message by its stable `id`, so streamed text is edited in place. |

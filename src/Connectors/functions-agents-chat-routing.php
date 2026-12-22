@@ -183,101 +183,6 @@ function agents_chat_response_plan( array $input, array $routing, array $facts, 
 	);
 }
 
-/** @phpstan-assert-if-true =WP_Agent_Execution_Principal $principal */
-function agents_chat_is_agent_token( ?WP_Agent_Execution_Principal $principal ): bool {
-	return null !== $principal && WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source;
-}
-
-/**
- * The facts about an inbound message that routing trusts: who sent it, from the principal, and whom it addresses.
- *
- * @param array<mixed> $input Chat input.
- * @param array{owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal} $context Trusted run context.
- * @return array{author:string,roles:list<string>,is_owner:bool,mentions:list<array{type:string,id:string}>}
- */
-function agents_chat_message_facts( array $input, array $context ): array {
-	$principal = $context['principal'];
-	$is_agent  = agents_chat_is_agent_token( $principal );
-	$user_id   = null === $principal || $is_agent ? 0 : $principal->acting_user_id;
-	$user      = $user_id > 0 && function_exists( 'get_userdata' ) ? get_userdata( $user_id ) : null;
-	return array(
-		'author'   => null !== $principal && $is_agent ? 'agent:' . WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal ) : 'user:' . $user_id,
-		'roles'    => $user instanceof \WP_User ? array_values( $user->roles ) : array(),
-		'is_owner' => null !== $principal && $principal->conversation_owner() === $context['owner'],
-		'mentions' => agents_chat_mentions( $input['mentions'] ?? null ),
-	);
-}
-
-/**
- * Plan the responders to an inbound message. An agent token with no registered agent gets none.
- *
- * @param array<mixed> $input Chat input.
- * @param array{principal:?WP_Agent_Execution_Principal} $context Trusted run context.
- * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,messages:array<mixed>} $routing Resolved routing context.
- * @param array{author:string,roles:list<string>,is_owner:bool,mentions:list<array{type:string,id:string}>} $facts Trusted message facts.
- * @return array{turns:list<array{agent_slug:string,run_id:string,judge:bool,depth:int}>,add:list<array{member:string,policy:array{respond:string}}>}
- */
-function agents_chat_message_plan( array $input, array $context, array $routing, array $facts ): array {
-	if ( agents_chat_is_agent_token( $context['principal'] ) && null === WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) ) {
-		return array(
-			'turns' => array(),
-			'add'   => array(),
-		);
-	}
-	return agents_chat_response_plan( $input, $routing, $facts, 0 );
-}
-
-/**
- * Decide who answers a message, as agents/chat would, for a host that runs the turns itself.
- * An agent the message brings into the conversation joins it here.
- *
- * @param array<string,mixed> $input Ability input.
- * @return array{responders:list<array{agent_slug:string,judge:bool}>}|\WP_Error
- */
-function agents_route_chat_message( array $input ) {
-	$scope   = agents_start_chat_run_scope( $input ) + array( 'mentions' => $input['mentions'] ?? null );
-	$context = agents_a2a_run_context( $scope, true );
-	if ( is_wp_error( $context ) ) {
-		return $context;
-	}
-	$routing = agents_chat_routing_context( $scope, $context );
-	if ( is_wp_error( $routing ) ) {
-		return $routing;
-	}
-	if ( null === $routing ) {
-		$id    = agents_chat_optional_string( $scope['session_id'] ?? null );
-		$store = $context['conversation_store'];
-		if ( null === $id || null === $store || null === $context['owner'] ) {
-			return new \WP_Error( 'agents_a2a_context_unavailable', 'An authenticated conversation store and a session_id are required.' );
-		}
-		if ( null !== $store->get_session( $id, false ) && null === WP_Agent_Conversation_Sessions::get_owned_session( $store, $id, $context['workspace'] ?? agents_a2a_site_workspace(), $context['owner'] ) ) {
-			return new \WP_Error( 'agents_a2a_context_unavailable', 'The conversation context is unavailable to this principal.' );
-		}
-		// A new conversation, or one without members: agents/chat runs the addressed agent.
-		return array(
-			'responders' => array(
-				array(
-					'agent_slug' => agents_chat_optional_string( $scope['agent'] ) ?? '',
-					'judge'      => false,
-				),
-			),
-		);
-	}
-	$plan = agents_chat_message_plan( $scope, $context, $routing, agents_chat_message_facts( $scope, $context ) );
-	if ( ! agents_chat_add_members( $routing, $plan['add'] ) ) {
-		return agents_member_store_unavailable();
-	}
-	return array(
-		'responders' => array_map(
-			static fn( array $turn ): array => array(
-				'agent_slug' => $turn['agent_slug'],
-				'judge'      => $turn['judge'],
-			),
-			$plan['turns']
-		),
-	);
-}
-
 /**
  * Claim the first run before appending the inbound message and any joins.
  *
@@ -287,14 +192,24 @@ function agents_route_chat_message( array $input ) {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_chat_route_message( array $input, array $context, array $routing ) {
-	$facts    = agents_chat_message_facts( $input, $context );
-	$is_agent = agents_chat_is_agent_token( $context['principal'] );
-	$agent    = $is_agent ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
-	$user_id  = null === $context['principal'] || $is_agent ? 0 : $context['principal']->acting_user_id;
-	$mentions = $facts['mentions'];
+	$principal = $context['principal'];
+	$is_agent  = $principal instanceof WP_Agent_Execution_Principal && WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source;
+	$agent     = $is_agent ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal ) : null;
+	$user_id   = $principal instanceof WP_Agent_Execution_Principal && ! $is_agent ? $principal->acting_user_id : 0;
+	$user      = $user_id > 0 && function_exists( 'get_userdata' ) ? get_userdata( $user_id ) : null;
+	$mentions  = agents_chat_mentions( $input['mentions'] ?? null );
+	$facts     = array(
+		'author'   => $is_agent ? 'agent:' . $agent : 'user:' . $user_id,
+		'roles'    => $user instanceof \WP_User ? array_values( $user->roles ) : array(),
+		'is_owner' => $principal instanceof WP_Agent_Execution_Principal && $principal->conversation_owner() === $context['owner'],
+		'mentions' => $mentions,
+	);
 
 	$input['run_id'] = agents_chat_optional_string( $input['run_id'] ?? null ) ?? WP_Agent_Chat_Run_Control::generate_run_id();
-	$plan            = agents_chat_message_plan( $input, $context, $routing, $facts );
+	$plan            = $is_agent && null === $agent ? array(
+		'turns' => array(),
+		'add'   => array(),
+	) : agents_chat_response_plan( $input, $routing, $facts, 0 );
 
 	$messages = WP_Agent_Default_Chat_Handler::input_messages( agents_chat_string_keyed_array( $input ) );
 	if ( is_wp_error( $messages ) ) {
@@ -323,7 +238,7 @@ function agents_chat_route_message( array $input, array $context, array $routing
 	$prepare = static fn() => agents_chat_add_members( $routing, $plan['add'] ) ? null : agents_member_store_unavailable();
 	$pending = array(
 		'append' => static fn( callable $defer ): bool => WP_Agent_Conversation_Events::append( $store, $id, array_values( $messages ), array( 'run_id' => $input['run_id'] ), $defer ),
-		'entry'  => agents_chat_routing_source( $input, $context['principal'] ) + array(
+		'entry'  => agents_chat_routing_source( $input, $principal ) + array(
 			'facts'      => $facts,
 			'route'      => ! $is_agent || null !== $agent,
 			'ingress_id' => $ingress_id,
