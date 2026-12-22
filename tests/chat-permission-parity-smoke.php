@@ -127,17 +127,25 @@ $assert_matrix = static function ( string $label, bool $expected ) use ( &$failu
 	agents_api_smoke_assert_equals( $expected, $is_allowed( AgentsAPI\AI\Connectors\agents_chat_jsonrpc_permission( $jsonrpc_request ) ), $label . ' JSON-RPC permission', $failures, $passes );
 };
 
+$chat_tools = static fn() => AgentsAPI\AI\Auth\agents_can_access_agent( $direct_input )['chat_tools'];
+
 $GLOBALS['__agents_api_smoke_chat_role'] = WP_Agent_Access_Grant::ROLE_OPERATOR;
 $assert_matrix( 'operator', true );
+agents_api_smoke_assert_equals( array(), $chat_tools(), 'an operator grant lends no tools', $failures, $passes );
+$allow_read = static fn( ?array $tools ): ?array => null === $tools ? null : array( 'read' );
+add_filter( 'agents_chat_tools', $allow_read );
+agents_api_smoke_assert_equals( array( 'read' ), $chat_tools(), 'the site can allow tools', $failures, $passes );
 
 $GLOBALS['__agents_api_smoke_chat_role'] = WP_Agent_Access_Grant::ROLE_VIEWER;
 $assert_matrix( 'viewer', false );
 
 $GLOBALS['__agents_api_smoke_chat_role'] = null;
 $assert_matrix( 'ungranted principal', false );
+agents_api_smoke_assert_equals( array(), $chat_tools(), 'someone who cannot chat gets no tools', $failures, $passes );
 
 $GLOBALS['__agents_api_smoke_can_manage'] = true;
 $assert_matrix( 'administrator', true );
+agents_api_smoke_assert_equals( null, $chat_tools(), 'an administrator is not limited', $failures, $passes );
 
 $GLOBALS['__agents_api_smoke_can_manage'] = false;
 $GLOBALS['__agents_api_smoke_chat_role']  = WP_Agent_Access_Grant::ROLE_OPERATOR;
