@@ -144,8 +144,9 @@ agents_api_smoke_assert_equals( WP_Agent_Pending_Action::from_array( $pending_in
 agents_api_smoke_assert_equals( false, array_key_exists( 'instruction', $envelope['payload'] ), 'instruction slot is omitted when the decision did not supply one', $failures, $passes );
 agents_api_smoke_assert_equals( false, array_key_exists( 'grants', $envelope['payload'] ), 'grants slot is omitted when the decision did not supply one', $failures, $passes );
 
-// Reset for the optional-slots case.
-$GLOBALS['__agents_api_smoke_actions'] = array();
+// Reset for the optional-slots case, keeping the host store.
+$store_filter                          = $GLOBALS['__agents_api_smoke_actions'][ WP_Agent_Ability_Lifecycle_Bridge::FILTER_PENDING_ACTION_STORE ];
+$GLOBALS['__agents_api_smoke_actions'] = array( WP_Agent_Ability_Lifecycle_Bridge::FILTER_PENDING_ACTION_STORE => $store_filter );
 WP_Agent_Ability_Lifecycle_Bridge::register();
 
 echo "\n[3b] A decision array can attach the canonical instruction and grants slots:\n";

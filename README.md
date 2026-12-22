@@ -44,6 +44,7 @@ Agents API sits between tool/action discovery and product-specific automation. I
 - Iteration budget primitives for bounded execution across configurable dimensions.
 - Tool-call mediation contracts and runtime tool declaration value objects.
 - Generic tool visibility policy and action policy resolver contracts.
+- Pending action approval contracts, with a built-in per-site store and resolver that hosts can replace or turn off.
 - Conversation transcript store contracts.
 - Consent policy contracts for memory, transcripts, sharing, and escalation.
 - Tool source registration, parameter normalization, tool-call mediation, and execution result contracts.
@@ -239,6 +240,9 @@ wp_register_agent(
 - `AgentsAPI\AI\Approvals\WP_Agent_Null_Approval_Memory_Store`
 - `AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Resolver`
 - `AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Handler`
+- `AgentsAPI\AI\Approvals\WP_Agent_Table_Pending_Action_Store`
+- `AgentsAPI\AI\Approvals\WP_Agent_Default_Pending_Action_Resolver`
+- `AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Receipt`
 - `AgentsAPI\AI\Context\WP_Agent_Context_Authority_Tier`
 - `AgentsAPI\AI\Context\WP_Agent_Context_Conflict_Kind`
 - `AgentsAPI\AI\Context\WP_Agent_Context_Item`
@@ -928,22 +932,22 @@ Agents API owns generic approval primitives for runtime actions that need explic
 - A runtime or tool proposes an action instead of applying it immediately.
 - The proposal is emitted or stored as a generic `WP_Agent_Pending_Action` value.
 - A UI, user, policy service, or resolver actor accepts or rejects the pending action.
-- The consumer adapter resolves the decision, runs handler-level permission checks, applies or discards the proposal through its own product-specific handler, and records terminal audit metadata.
+- The resolver runs handler-level permission checks, applies or discards the proposal, and records terminal audit metadata.
 
-Agents API owns the reusable contract shape only: value objects and interfaces for pending actions, the JSON-friendly proposal and decision shape, status vocabulary, policy vocabulary for approval requirements, and a typed `approval_required` envelope that runtimes can return without knowing where the proposal will be stored or displayed.
+Agents API owns a built-in store and resolver, so approvals work without a host (see [Built-in approval store](docs/connectors-workflows-operations.md#built-in-approval-store)), and the reusable contract shape: value objects and interfaces for pending actions, the JSON-friendly proposal and decision shape, status vocabulary, policy vocabulary for approval requirements, and a typed `approval_required` envelope that runtimes can return without knowing where the proposal will be displayed.
 
 Durable pending action records include:
 
 - `action_id`, `kind`, `summary`, `preview`, and `apply_input`.
 - `workspace` as an `WP_Agent_Workspace_Scope` array (`workspace_type` + `workspace_id`), plus `agent` and `creator` actor/provenance fields.
-- `status` using `WP_Agent_Pending_Action_Status`: `pending`, `accepted`, `rejected`, `expired`, or `deleted`.
+- `status` using `WP_Agent_Pending_Action_Status`: `pending`, `applying`, `accepted`, `rejected`, `expired`, `deleted`, or `failed`.
 - `created_at`, `expires_at`, and terminal `resolved_at` timestamps.
 - `resolver`, `resolution_result`, `resolution_error`, and `resolution_metadata` audit fields.
 - Generic `metadata` for JSON-serializable caller context that is not part of handler replay input.
 
 `WP_Agent_Pending_Action_Store` defines the durable queue/audit surface: `store`, `get`, `list`, `summary`, `record_resolution`, `expire`, and `delete`. `WP_Agent_Pending_Action_Resolver` receives a `WP_Agent_Resolution_Actor` derived from the authenticated execution principal, not a caller-supplied resolver string. See [resolution provenance and migration](docs/connectors-workflows-operations.md#pending-action-resolution). `WP_Agent_Pending_Action_Handler` lets product handlers enforce handler-level permission checks before applying or rejecting a stored action.
 
-Consuming products own the concrete materialization: database tables, REST routes, abilities or tool surfaces, chat/admin UI, permission ceilings, queues, jobs, workflows, and product-specific apply/reject handlers. Those concerns belong in adapters because they depend on each product's UX, authorization model, and operational semantics.
+Consuming products own the rest: chat/admin UI, REST routes, their own stores where the built-in one doesn't fit, permission ceilings, queues, jobs, workflows, and product-specific apply/reject handlers. Those concerns belong in adapters because they depend on each product's UX, authorization model, and operational semantics.
 
 Package artifacts can also describe a `diff_callback` so packages can generate reviewable diffs for installer or updater flows. That artifact is related to approval because it helps produce human-reviewable change previews, but it is not the same primitive as runtime pending-action approval. `diff_callback` belongs to package artifact review; `approval_required` belongs to a live runtime/tool proposal that must be accepted or rejected before the consumer applies it.
 

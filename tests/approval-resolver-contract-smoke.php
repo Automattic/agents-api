@@ -32,7 +32,7 @@ agents_api_smoke_assert_equals( true, $accepted->is_accepted(), 'accepted decisi
 agents_api_smoke_assert_equals( false, $accepted->is_rejected(), 'accepted decision does not report rejected', $failures, $passes );
 agents_api_smoke_assert_equals( 'rejected', (string) $rejected, 'rejected decision stringifies to normalized value', $failures, $passes );
 agents_api_smoke_assert_equals( true, $rejected->is_rejected(), 'rejected decision reports rejected', $failures, $passes );
-agents_api_smoke_assert_equals( array( 'pending', 'accepted', 'rejected', 'expired', 'deleted' ), AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Status::values(), 'status vocabulary is stable', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'pending', 'applying', 'accepted', 'rejected', 'expired', 'deleted', 'failed' ), AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Status::values(), 'status vocabulary is stable', $failures, $passes );
 agents_api_smoke_assert_equals( true, AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Status::is_terminal( AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Status::ACCEPTED ), 'accepted status is terminal', $failures, $passes );
 
 $action = AgentsAPI\AI\Approvals\WP_Agent_Pending_Action::from_array(

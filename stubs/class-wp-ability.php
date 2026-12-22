@@ -55,6 +55,30 @@ class WP_Ability {
 	 * @param mixed $input Ability input.
 	 * @return mixed|\WP_Error
 	 */
+	public function normalize_input( $input = null ) { return $input; }
+
+	/**
+	 * @param mixed $input Ability input.
+	 * @return true|\WP_Error
+	 */
+	public function validate_input( $input = null ) {
+		unset( $input );
+		return true;
+	}
+
+	/**
+	 * @param mixed $input Ability input.
+	 * @return bool|\WP_Error
+	 */
+	public function check_permissions( $input = null ) {
+		unset( $input );
+		return true;
+	}
+
+	/**
+	 * @param mixed $input Ability input.
+	 * @return mixed|\WP_Error
+	 */
 	public function execute( $input = null ) { return $input; }
 
 	/**

@@ -1,7 +1,7 @@
 <?php
 /**
  * Static smoke test proving Agents API stays product-free, UI-free, and table-free
- * (apart from the opt-in table conversation store and the default access store).
+ * (apart from the table conversation store and the default approval and access stores).
  *
  * Run with: php tests/no-product-imports-smoke.php
  *
@@ -91,10 +91,9 @@ $forbidden_table_ownership_patterns = array(
 	'/\bregister_activation_hook\s*\(/i'       => 'registers activation hook',
 );
 
-// The opt-in table conversation backend is the one sanctioned table owner: the
-// session store (#614) and its channel store (#626) install their schema only
-// when a site selects the 'table' backend. The access store creates its table with
-// the first grant.
+// Sanctioned table owners. The conversation stores (#614, #626) install their
+// schema only when a site selects the 'table' backend; the approval (#703) and
+// access (#704) stores create their tables on the first write.
 $allowed_table_owners = array(
 	'src/Auth/class-wp-agent-table-access-store.php',
 	'src/Transcripts/class-wp-agent-table-conversation-store.php',
@@ -102,6 +101,7 @@ $allowed_table_owners = array(
 	'src/Transcripts/class-wp-agent-conversation-member-store.php',
 	'src/Transcripts/class-wp-agent-conversation-pause-store.php',
 	'src/Transcripts/class-wp-agent-channel-invite-store.php',
+	'src/Approvals/class-wp-agent-table-pending-action-store.php',
 );
 
 $matches = array();

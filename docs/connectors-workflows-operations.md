@@ -586,17 +586,52 @@ API manually. This is separate from the existing posts-to-table migration descri
 Approval primitives live in `src/Approvals/`:
 
 - `WP_Agent_Pending_Action`: JSON-friendly proposal and audit value object.
-- `WP_Agent_Pending_Action_Status`: pending/accepted/rejected/expired/deleted vocabulary.
+- `WP_Agent_Pending_Action_Status`: pending/applying/accepted/rejected/expired/deleted/failed vocabulary.
 - `WP_Agent_Approval_Decision`: resolver decision value object.
 - `WP_Agent_Pending_Action_Store`: durable queue/audit interface.
 - `WP_Agent_Pending_Action_Observer`: lifecycle observer contract for stores that emit stored/resolved/expired events.
 - `WP_Agent_Pending_Action_Resolver`: accept/reject resolution contract.
 - `WP_Agent_Resolution_Actor`: immutable, principal-derived resolution provenance.
 - `WP_Agent_Pending_Action_Handler`: product handler contract for permission checks and applying/rejecting proposals.
+- `WP_Agent_Table_Pending_Action_Store`: built-in store, one table per site.
+- `WP_Agent_Default_Pending_Action_Resolver`: built-in resolver for that store.
+- `WP_Agent_Pending_Action_Receipt`: one-time proof that an operation was approved.
 
 Store implementations own observer registration and invocation. Observers should tolerate duplicate lifecycle calls and avoid throwing; stores should defensively catch observer failures so notification, logging, or metrics observers cannot break durable approval state transitions.
 
-Consumers own the database tables, REST routes, admin/chat UI, queues, product-specific apply/reject handlers, event adapters, and authorization ceilings for transcript and approval materialization.
+Consumers own admin/chat UI, REST routes, queues, product-specific apply/reject handlers, event adapters, and authorization ceilings for transcript and approval materialization.
+
+### Built-in approval store
+
+With no host store registered, actions are kept in `{$wpdb->prefix}agents_api_pending_actions`. The table is created by the first write; until then reads are empty. The store and its resolver run last on `wp_agent_pending_action_store` and `wp_agent_pending_action_resolver`, so a host's own always win. A host that registers its own store must also register a resolver for it. To turn the built-in ones off:
+
+```php
+add_filter(
+	'agents_api_enable_default_store',
+	static fn( $enabled, $name ) => 'approvals' === $name ? false : $enabled,
+	10,
+	2
+);
+```
+
+**Applying.** Accepting a call held by the [approval gate](runtime-and-tools.md#ability-lifecycle-bridge) runs that ability with the action's `apply_input`, without asking for approval again. It runs as the person accepting, and the ability's own permission check applies. Without a handler, `apply_input` must therefore be valid input for the ability. For other kinds, register a handler. A handler for a held call's kind replaces running the ability:
+
+```php
+add_filter(
+	'wp_agent_pending_action_handlers',
+	static fn( array $handlers ) => $handlers + array( 'example/refund' => new Example_Refund_Handler() )
+);
+```
+
+An action whose kind has no handler returns `agents_pending_action_no_handler` and stays pending.
+
+**Who may decide.** The signed-in person the action was raised for, and people with `manage_options`. The person is the action's `creator` when that is `user:<id>`, otherwise the user the agent was acting for when it was saved. Agent tokens, runtimes and other automation can't decide. A handler's `can_resolve_pending_action()` can refuse further. `agents/list-pending-actions` and `agents/get-pending-action` return only actions the person raised or may decide, without `resolution_metadata`. `agents/summary-pending-actions` counts every action for people with `manage_options`, and their own for everyone else. With this store the abilities are open to every signed-in person by default; `agents_pending_action_permission` still filters that.
+
+**Outcomes.** One decision wins: the action moves from `pending` to `applying` in a single update before anything runs, then to `accepted`. If applying it returns a `WP_Error`, returns `success => false` or throws, it ends as `failed` with the error in `resolution_error`, and the caller gets `agents_pending_action_apply_failed`. An action that has been `applying` for a day is also marked `failed`, because its outcome is unknown. A failed action isn't retried; raise a new one. An action past `expires_at` becomes `expired` and can't be decided. Rejecting applies nothing; a handler is told about it afterwards.
+
+Handlers get the approval as `$context['receipt']`. `consume( $operation, $input )` returns true once, for the exact kind (or ability name, for a held call) and `apply_input` that was approved. An action ID can be stored only once.
+
+The built-in store doesn't call observers or delete old rows.
 
 ### Pending-action resolution
 
