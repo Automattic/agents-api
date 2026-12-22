@@ -33,7 +33,6 @@ use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
 
-const AGENTS_ROUTE_CHAT_MESSAGE_ABILITY       = 'agents/route-chat-message';
 const AGENTS_START_CHAT_RUN_ABILITY           = 'agents/start-chat-run';
 const AGENTS_APPEND_CHAT_RUN_MESSAGES_ABILITY = 'agents/append-chat-run-messages';
 const AGENTS_UPDATE_CHAT_RUN_MESSAGE_ABILITY  = 'agents/update-chat-run-message';
@@ -45,18 +44,6 @@ add_action(
 	'wp_abilities_api_init',
 	static function (): void {
 		$abilities = array(
-			AGENTS_ROUTE_CHAT_MESSAGE_ABILITY       => array(
-				'label'            => 'Route Chat Message',
-				'description'      => 'Decide which agents answer a message in a conversation, in order, by its members and their response policies. Returns the decision agents/chat would make, without storing the message or running a turn. A mentioned agent whose policy lets it join becomes a member.',
-				'input_schema'     => agents_route_chat_message_input_schema(),
-				'output_schema'    => agents_route_chat_message_output_schema(),
-				'execute_callback' => __NAMESPACE__ . '\\agents_route_chat_message',
-				'permission'       => __NAMESPACE__ . '\\agents_start_chat_run_permission',
-				'annotations'      => array(
-					'destructive' => false,
-					'idempotent'  => true,
-				),
-			),
 			AGENTS_START_CHAT_RUN_ABILITY           => array(
 				'label'            => 'Start Chat Run',
 				'description'      => 'Reserve a run for a turn the caller executes outside agents/chat, creating the session when it is new. Returns the run and the claim token that authorizes writes to it. The run ends as interrupted when its lease lapses.',
@@ -214,50 +201,6 @@ function agents_start_chat_run( array $input ) {
 	return is_wp_error( $run ) ? $run : $run + array(
 		'cancelled'   => false,
 		'claim_token' => $metadata['_claim_token'],
-	);
-}
-
-/** @return array<string,mixed> */
-function agents_route_chat_message_input_schema(): array {
-	return array(
-		'type'                 => 'object',
-		'required'             => array( 'agent', 'session_id' ),
-		'additionalProperties' => false,
-		'properties'           => array(
-			'agent'        => array(
-				'type'        => 'string',
-				'description' => 'Agent the message was sent to. It answers when the conversation has no members.',
-			),
-			'session_id'   => array( 'type' => 'string' ),
-			'mentions'     => agents_chat_mentions_schema(),
-			'workspace_id' => array( 'type' => 'string' ),
-			'client_id'    => array( 'type' => 'string' ),
-		),
-	);
-}
-
-/** @return array<string,mixed> */
-function agents_route_chat_message_output_schema(): array {
-	return array(
-		'type'       => 'object',
-		'required'   => array( 'responders' ),
-		'properties' => array(
-			'responders' => array(
-				'type'        => 'array',
-				'description' => 'Agents that answer, in turn order. Empty when none should.',
-				'items'       => array(
-					'type'       => 'object',
-					'required'   => array( 'agent_slug', 'judge' ),
-					'properties' => array(
-						'agent_slug' => array( 'type' => 'string' ),
-						'judge'      => array(
-							'type'        => 'boolean',
-							'description' => 'Whether the agent decides for itself if the message is meant for it, and may decline.',
-						),
-					),
-				),
-			),
-		),
 	);
 }
 
