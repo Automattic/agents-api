@@ -198,12 +198,17 @@ Queued messages return the same run payload plus `queued_message_id` and `positi
 
 When a `wp_agent_chat_handler` routes a turn to an out-of-process runtime, that runtime writes the run and its transcript back through the canonical claim-bound write abilities instead of a parallel contract. `agents/chat` reserves the run before the handler executes and injects an opaque `_agents_run_claim_token` into the handler input; the handler hands the token (with the `run_id` and `session_id`) to its runtime, and the runtime presents the token back as `claim_token`.
 
+A host that runs a turn itself, without calling `agents/chat`, reserves the run with `agents/start-chat-run` and gets `run_id` and `claim_token` back. It is authorized like `agents/chat`, as the current user, and creates the session when `session_id` is new. The run is an A2A task under the same ID, readable with `GetTask` and `agents/get-task`.
+
+These runs have a lease (`lease_seconds`, 900 by default). Each `agents/set-chat-run-status` call renews it. A run still running when its lease lapses ends as `interrupted`, or `cancelled` when cancellation was requested, so a crashed host never blocks the session. A run paused as `runtime_tool_pending` or `approval_required` keeps waiting: starting a run with its `run_id` resumes it under a new claim, and any other new run in the session ends it.
+
 | Ability | Purpose |
 | --- | --- |
+| `agents/start-chat-run` | Reserve a run for a turn the host runs outside `agents/chat`. |
 | `agents/append-chat-run-messages` | Append canonical message envelopes (assistant text, tool calls/results, `input_required`, `approval_required`, notices) to the session transcript. Each appended message receives a stable `id`. |
 | `agents/update-chat-run-message` | Replace one previously appended message by its stable `id`, so streamed text is edited in place. |
 | `agents/append-chat-run-events` | Append lifecycle events to the same event stream served by `agents/list-chat-run-events`. |
-| `agents/set-chat-run-status` | Transition run status (`running` → `completed`/`failed`/`cancelled`, or a suspended status such as `approval_required`). The response always carries `cancelled`, so a status heartbeat doubles as cancellation observation. |
+| `agents/set-chat-run-status` | Transition run status (`running` → `completed`/`failed`/`cancelled`, or a suspended status such as `approval_required`). The response always carries `cancelled`, so a status heartbeat doubles as cancellation observation. An optional `reply` is the text the run's A2A task returns. |
 | `agents/claim-chat-run-input` | Drain queued user answers (for example to an `input_required` message) submitted through `agents/queue-chat-message`. |
 
 Authorization is bound to the run claim: the presented `claim_token` must match the token stored when the run was reserved, so a runtime can only write runs it claimed, for sessions it was handed. A client-supplied `principal` or `session_owner` never grants write access, and the permission callbacks never consult the current user's capabilities. Hosts can veto (never widen) the decision with the `agents_chat_run_write_claim_permission` filter.
@@ -517,7 +522,9 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 
 | Ability | Purpose |
 | --- | --- |
-| `agents/list-tasks` | List readable conversations for an agent in the A2A `ListTasks` format (legacy 0.3 task shape), including channel metadata. |
+| `agents/list-tasks` | List readable conversations for an agent in the A2A `ListTasks` format (legacy 0.3 task shape), including channel metadata. With `protocolVersion` `1.0`, list the caller's own turns as 1.0 tasks. |
+| `agents/get-task` | Read one of the caller's turns as an A2A 1.0 `Task`. |
+| `agents/cancel-task` | Request cancellation of one of the caller's turns. |
 | `agents/list-conversation-sessions` | List sessions for the resolved `(workspace, owner)` tuple. |
 | `agents/search-conversation-sessions` | Search messages and session titles across readable conversations in the requested workspace. |
 | `agents/get-conversation-session` | Read one session owned by the current principal. |

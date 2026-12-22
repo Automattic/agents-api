@@ -19,6 +19,9 @@
  * permission callbacks never consult the current user, capabilities, or any
  * `principal`/`session_owner` input.
  *
+ * A host that runs a turn without `agents/chat` reserves its run, and gets the
+ * claim, from `agents/start-chat-run`, which is authorized like `agents/chat`.
+ *
  * @package AgentsAPI
  */
 
@@ -30,6 +33,7 @@ use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
 
+const AGENTS_START_CHAT_RUN_ABILITY           = 'agents/start-chat-run';
 const AGENTS_APPEND_CHAT_RUN_MESSAGES_ABILITY = 'agents/append-chat-run-messages';
 const AGENTS_UPDATE_CHAT_RUN_MESSAGE_ABILITY  = 'agents/update-chat-run-message';
 const AGENTS_APPEND_CHAT_RUN_EVENTS_ABILITY   = 'agents/append-chat-run-events';
@@ -40,6 +44,22 @@ add_action(
 	'wp_abilities_api_init',
 	static function (): void {
 		$abilities = array(
+			AGENTS_START_CHAT_RUN_ABILITY           => array(
+				'label'            => 'Start Chat Run',
+				'description'      => 'Reserve a run for a turn the caller executes outside agents/chat, creating the session when it is new. Returns the run and the claim token that authorizes writes to it. The run ends as interrupted when its lease lapses.',
+				'input_schema'     => agents_start_chat_run_input_schema(),
+				'output_schema'    => agents_chat_run_write_extend_schema(
+					array( 'claim_token' ),
+					array( 'claim_token' => array( 'type' => 'string' ) ),
+					agents_chat_run_write_run_output_schema()
+				),
+				'execute_callback' => __NAMESPACE__ . '\\agents_start_chat_run',
+				'permission'       => __NAMESPACE__ . '\\agents_start_chat_run_permission',
+				'annotations'      => array(
+					'destructive' => true,
+					'idempotent'  => false,
+				),
+			),
 			AGENTS_APPEND_CHAT_RUN_MESSAGES_ABILITY => array(
 				'label'            => 'Append Chat Run Messages',
 				'description'      => 'Append canonical message envelopes to the transcript of a chat run the caller holds the run claim for.',
@@ -111,7 +131,7 @@ add_action(
 					'input_schema'        => $args['input_schema'],
 					'output_schema'       => $args['output_schema'],
 					'execute_callback'    => $args['execute_callback'],
-					'permission_callback' => __NAMESPACE__ . '\\agents_chat_run_write_claim_permission',
+					'permission_callback' => $args['permission'] ?? __NAMESPACE__ . '\\agents_chat_run_write_claim_permission',
 					'meta'                => array(
 						'show_in_rest' => true,
 						'annotations'  => $args['annotations'],
@@ -121,6 +141,95 @@ add_action(
 		}
 	}
 );
+
+/**
+ * The caller's scope for starting a run. Identity comes from the request, so a
+ * principal or owner in the input is dropped.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>
+ */
+function agents_start_chat_run_scope( array $input ): array {
+	$scope          = array_intersect_key( $input, array_flip( array( 'session_id', 'run_id', 'workspace_id', 'client_id' ) ) );
+	$scope['agent'] = sanitize_title( agents_chat_run_control_string( $input['agent'] ?? '' ) );
+	return $scope;
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_start_chat_run_permission( array $input ): bool {
+	return agents_chat_permission( agents_start_chat_run_scope( $input ) );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_start_chat_run( array $input ) {
+	$scope   = agents_start_chat_run_scope( $input );
+	$context = agents_a2a_run_context( $scope, true );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	$session_id = agents_chat_run_control_string( $scope['session_id'] ?? '' );
+	$store      = $context['conversation_store'];
+	if ( '' === $session_id || null === $store || null === $context['owner'] ) {
+		return new \WP_Error( 'agents_a2a_context_unavailable', 'An authenticated conversation store and a session_id are required.' );
+	}
+	$new  = null === $store->get_session( $session_id, false );
+	$turn = agents_a2a_prepare_turn( $scope );
+	if ( is_wp_error( $turn ) ) {
+		return $turn;
+	}
+	$title = agents_chat_run_control_string( $input['title'] ?? '' );
+	if ( $new && '' !== $title ) {
+		$store->update_title( $session_id, $title );
+	}
+
+	$metadata = array(
+		'agent'          => $scope['agent'],
+		'a2a_turn'       => true,
+		'a2a_addressee'  => $scope['agent'],
+		'_claim_token'   => WP_Agent_Chat_Run_Control::generate_run_id( 'claim_' ),
+		'_lease_seconds' => max( 30, min( 86400, agents_chat_run_control_int( $input['lease_seconds'] ?? 900 ) ) ),
+	);
+	if ( null !== $context['principal'] ) {
+		$metadata['principal'] = $context['principal']->to_safe_metadata();
+	}
+	$run = WP_Agent_Chat_Run_Control::start_run( agents_chat_run_control_string( $turn['run_id'] ), $session_id, $metadata, $context['workspace'], $context['owner'], $store );
+	return is_wp_error( $run ) ? $run : $run + array(
+		'cancelled'   => false,
+		'claim_token' => $metadata['_claim_token'],
+	);
+}
+
+/** @return array<string,mixed> */
+function agents_start_chat_run_input_schema(): array {
+	return array(
+		'type'                 => 'object',
+		'required'             => array( 'agent', 'session_id' ),
+		'additionalProperties' => false,
+		'properties'           => array(
+			'agent'         => array( 'type' => 'string' ),
+			'session_id'    => array( 'type' => 'string' ),
+			'run_id'        => array(
+				'type'        => 'string',
+				'description' => 'Run ID, also the A2A task ID. Generated when omitted. The ID of a run this ability started that is paused on a tool result or approval resumes it.',
+			),
+			'title'         => array(
+				'type'        => 'string',
+				'description' => 'Title for the session when this run creates it.',
+			),
+			'lease_seconds' => array(
+				'type'        => 'integer',
+				'minimum'     => 30,
+				'maximum'     => 86400,
+				'description' => 'How long the run may stay running without a status write. Each agents/set-chat-run-status call renews it. Default 900.',
+			),
+			'workspace_id'  => array( 'type' => 'string' ),
+			'client_id'     => array( 'type' => 'string' ),
+		),
+	);
+}
 
 /**
  * Claim-bound permission gate for chat run write abilities.
@@ -251,7 +360,8 @@ function agents_set_chat_run_status( array $input ) {
 			agents_chat_run_control_string( $input['run_id'] ?? '' ),
 			agents_chat_run_control_string( $input['claim_token'] ?? '' ),
 			agents_chat_run_control_string( $input['status'] ?? '' ),
-			$workspace
+			$workspace,
+			is_string( $input['reply'] ?? null ) ? $input['reply'] : null
 		);
 	} catch ( \RuntimeException $error ) {
 		return new \WP_Error( 'agents_chat_run_workspace_unsupported', $error->getMessage() );
@@ -416,6 +526,10 @@ function agents_set_chat_run_status_input_schema(): array {
 			'status' => array(
 				'type' => 'string',
 				'enum' => array_values( array_diff( WP_Agent_Chat_Run_Control::statuses(), array( WP_Agent_Chat_Run_Control::STATUS_QUEUED ) ) ),
+			),
+			'reply'  => array(
+				'type'        => 'string',
+				'description' => 'Reply text of the turn, returned by its task.',
 			),
 		),
 		agents_chat_run_write_base_input_schema()

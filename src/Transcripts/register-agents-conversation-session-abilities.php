@@ -17,7 +17,10 @@ namespace AgentsAPI\Core\Database\Chat;
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+use function AgentsAPI\AI\Connectors\agents_a2a_cancel_task;
+use function AgentsAPI\AI\Connectors\agents_a2a_get_task;
 use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks_from_params;
+use function AgentsAPI\AI\Connectors\agents_a2a_v1_task;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_permission;
 use const AgentsAPI\AI\Connectors\AGENTS_CHAT_JSONRPC_NAMESPACE;
 use const AgentsAPI\AI\Connectors\AGENTS_CHAT_JSONRPC_VERSION;
@@ -25,6 +28,8 @@ use const AgentsAPI\AI\Connectors\AGENTS_CHAT_JSONRPC_VERSION;
 defined( 'ABSPATH' ) || exit;
 
 const AGENTS_LIST_TASKS_ABILITY                        = 'agents/list-tasks';
+const AGENTS_GET_TASK_ABILITY                          = 'agents/get-task';
+const AGENTS_CANCEL_TASK_ABILITY                       = 'agents/cancel-task';
 const AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY        = 'agents/list-conversation-sessions';
 const AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY      = 'agents/search-conversation-sessions';
 const AGENTS_GET_CONVERSATION_SESSION_ABILITY          = 'agents/get-conversation-session';
@@ -90,6 +95,17 @@ add_action(
 							'type'        => 'string',
 							'description' => 'ISO 8601 time. Only tasks whose status timestamp is at or after it.',
 						),
+						'protocolVersion'      => array(
+							'type'        => 'string',
+							'enum'        => array( '0.3', '1.0' ),
+							'description' => 'A2A version of the result: 0.3, the default, lists conversations; 1.0 lists the caller\'s own turns.',
+						),
+						'status'               => array(
+							'type'        => 'string',
+							'description' => 'A2A 1.0 TaskState. Only tasks in that state.',
+						),
+						'includeArtifacts'     => array( 'type' => 'boolean' ),
+						'tenant'               => array( 'type' => 'string' ),
 					),
 				),
 				'output_schema'       => array(
@@ -111,6 +127,30 @@ add_action(
 				'annotations'         => array(
 					'readonly'   => true,
 					'idempotent' => true,
+				),
+			),
+			AGENTS_GET_TASK_ABILITY                     => array(
+				'label'               => 'Get Task',
+				'description'         => 'Read one of the caller\'s turns with an agent as an A2A 1.0 Task.',
+				'input_schema'        => agents_task_input_schema(),
+				'output_schema'       => array( 'type' => 'object' ),
+				'execute_callback'    => __NAMESPACE__ . '\\agents_get_task',
+				'permission_callback' => __NAMESPACE__ . '\\agents_get_task_permission',
+				'annotations'         => array(
+					'readonly'   => true,
+					'idempotent' => true,
+				),
+			),
+			AGENTS_CANCEL_TASK_ABILITY                  => array(
+				'label'               => 'Cancel Task',
+				'description'         => 'Request cancellation of one of the caller\'s turns with an agent. Returns the updated A2A 1.0 Task.',
+				'input_schema'        => agents_task_input_schema(),
+				'output_schema'       => array( 'type' => 'object' ),
+				'execute_callback'    => __NAMESPACE__ . '\\agents_cancel_task',
+				'permission_callback' => __NAMESPACE__ . '\\agents_cancel_task_permission',
+				'annotations'         => array(
+					'destructive' => true,
+					'idempotent'  => false,
 				),
 			),
 			AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY   => array(
@@ -220,15 +260,39 @@ add_action(
  * @param array<string,mixed> $input Ability input.
  */
 function agents_list_tasks_permission( array $input ): bool|\WP_Error {
+	return agents_task_permission( $input, 'ListTasks', agents_list_tasks_ability_params( $input ) );
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_get_task_permission( array $input ): bool|\WP_Error {
+	return agents_task_permission( $input, 'GetTask' );
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_cancel_task_permission( array $input ): bool|\WP_Error {
+	return agents_task_permission( $input, 'CancelTask' );
+}
+
+/**
+ * Apply the JSON-RPC permission contract to a task ability call.
+ *
+ * @param array<string,mixed>      $input  Ability input.
+ * @param string                   $method A2A method the ability stands for.
+ * @param array<string,mixed>|null $params Method params; the task ID when null.
+ */
+function agents_task_permission( array $input, string $method, ?array $params = null ): bool|\WP_Error {
 	$agent   = agents_conversation_sessions_string_value( $input['agent'] ?? null );
 	$request = new \WP_REST_Request( 'POST', '/' . AGENTS_CHAT_JSONRPC_NAMESPACE . '/agent/' . $agent );
 	$request->set_url_params( array( 'agent_id' => $agent ) );
 	$request->set_query_params( array_intersect_key( $input, array_flip( array( 'workspace_id', 'client_id' ) ) ) );
 	$request->set_header( 'Content-Type', 'application/json' );
+	if ( 'ListTasks' !== $method || '1.0' === ( $input['protocolVersion'] ?? null ) ) {
+		$request->set_header( 'A2A-Version', '1.0' );
+	}
 	$request->set_body( (string) wp_json_encode( array(
 		'jsonrpc' => AGENTS_CHAT_JSONRPC_VERSION,
-		'method'  => 'ListTasks',
-		'params'  => (object) agents_list_tasks_ability_params( $input ),
+		'method'  => $method,
+		'params'  => (object) ( $params ?? array( 'id' => $input['id'] ?? null ) ),
 	) ) );
 	return agents_chat_jsonrpc_permission( $request );
 }
@@ -238,17 +302,70 @@ function agents_list_tasks_permission( array $input ): bool|\WP_Error {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_list_tasks( array $input ): array|\WP_Error {
-	$scope = array(
-		'agent'        => sanitize_title( agents_conversation_sessions_string_value( $input['agent'] ?? null ) ),
-		'workspace_id' => $input['workspace_id'] ?? null,
-		'client_id'    => $input['client_id'] ?? null,
-	);
-
-	$result = agents_a2a_list_tasks_from_params( agents_list_tasks_ability_params( $input ), $scope );
+	$version = '1.0' === ( $input['protocolVersion'] ?? null ) ? '1.0' : '0.3';
+	$result  = agents_a2a_list_tasks_from_params( agents_list_tasks_ability_params( $input ), agents_task_scope( $input ), $version );
+	if ( '1.0' === $version && ! is_wp_error( $result ) ) {
+		$result['tasks'] = array_map( static fn( $task ): array => agents_a2a_v1_task( is_array( $task ) ? $task : array() ), is_array( $result['tasks'] ?? null ) ? array_values( $result['tasks'] ) : array() );
+	}
 	if ( is_wp_error( $result ) && 'agents_a2a_list_tasks_invalid_params' !== $result->get_error_code() ) {
 		return new \WP_Error( 'agents_a2a_list_tasks_failed', 'Could not list conversation tasks.', array( 'status' => 500 ) );
 	}
 	return $result;
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>
+ */
+function agents_task_scope( array $input ): array {
+	return array(
+		'agent'        => sanitize_title( agents_conversation_sessions_string_value( $input['agent'] ?? null ) ),
+		'workspace_id' => $input['workspace_id'] ?? null,
+		'client_id'    => $input['client_id'] ?? null,
+	);
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<mixed>|\WP_Error
+ */
+function agents_get_task( array $input ): array|\WP_Error {
+	$task = agents_a2a_get_task( agents_conversation_sessions_string_value( $input['id'] ?? null ), agents_task_scope( $input ) );
+	return null === $task ? new \WP_Error( 'agents_a2a_task_not_found', 'Task not found.', array( 'status' => 404 ) ) : agents_a2a_v1_task( $task );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<mixed>|\WP_Error
+ */
+function agents_cancel_task( array $input ): array|\WP_Error {
+	$task = agents_a2a_cancel_task( agents_conversation_sessions_string_value( $input['id'] ?? null ), agents_task_scope( $input ) );
+	if ( ! is_wp_error( $task ) ) {
+		return agents_a2a_v1_task( $task );
+	}
+	$status = array(
+		'agents_a2a_task_not_found'      => 404,
+		'agents_a2a_task_not_cancelable' => 409,
+	)[ $task->get_error_code() ] ?? null;
+	return null === $status ? $task : new \WP_Error( $task->get_error_code(), $task->get_error_message(), array( 'status' => $status ) );
+}
+
+/** @return array<string,mixed> */
+function agents_task_input_schema(): array {
+	return array(
+		'type'                 => 'object',
+		'required'             => array( 'agent', 'id' ),
+		'additionalProperties' => false,
+		'properties'           => array(
+			'agent'        => array(
+				'type'    => 'string',
+				'pattern' => '^[A-Za-z0-9._-]+$',
+			),
+			'id'           => array( 'type' => 'string' ),
+			'workspace_id' => array( 'type' => 'string' ),
+			'client_id'    => array( 'type' => 'string' ),
+		),
+	);
 }
 
 /**
@@ -258,7 +375,10 @@ function agents_list_tasks( array $input ): array|\WP_Error {
  * @return array<string,mixed>
  */
 function agents_list_tasks_ability_params( array $input ): array {
-	unset( $input['agent'], $input['workspace_id'], $input['client_id'] );
+	unset( $input['agent'], $input['workspace_id'], $input['client_id'], $input['protocolVersion'] );
+	if ( isset( $input['includeArtifacts'] ) && ! is_bool( $input['includeArtifacts'] ) ) {
+		$input['includeArtifacts'] = in_array( $input['includeArtifacts'], array( 1, '1', 'true' ), true );
+	}
 	foreach ( array( 'pageSize', 'historyLength' ) as $field ) {
 		$value = $input[ $field ] ?? null;
 		if ( is_string( $value ) && (string) (int) $value === $value ) {
