@@ -113,7 +113,8 @@ if ( ! class_exists( 'WP_Agent_WordPress_Authorization_Policy' ) ) {
 		 * Resolve the default (store-derived) access decision before host filtering.
 		 *
 		 * Includes the effective-agent short-circuit so the host filter can
-		 * tighten as well as widen the decision.
+		 * tighten as well as widen the decision. Pass `include_effective_agent`
+		 * as false in the context to skip it, so an agent needs a grant on itself.
 		 *
 		 * @param AgentsAPI\AI\WP_Agent_Execution_Principal $principal    Execution principal.
 		 * @param string                                     $agent_id     Agent identifier.
@@ -121,7 +122,7 @@ if ( ! class_exists( 'WP_Agent_WordPress_Authorization_Policy' ) ) {
 		 * @param array<string,mixed>                        $context      Host-owned authorization context.
 		 */
 		private function resolve_default_access_decision( AgentsAPI\AI\WP_Agent_Execution_Principal $principal, string $agent_id, string $minimum_role, array $context ): bool {
-			if ( $principal->effective_agent_id === $agent_id ) {
+			if ( $principal->effective_agent_id === $agent_id && false !== ( $context['include_effective_agent'] ?? true ) ) {
 				return true;
 			}
 

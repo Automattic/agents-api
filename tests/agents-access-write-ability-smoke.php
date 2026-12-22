@@ -48,6 +48,25 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 	}
 }
 
+// Nobody here manages the site, so only agent roles decide.
+if ( ! function_exists( 'current_user_can' ) ) {
+	function current_user_can( string $capability ): bool {
+		return false;
+	}
+}
+
+if ( ! function_exists( 'wp_is_serving_rest_request' ) ) {
+	function wp_is_serving_rest_request(): bool {
+		return true;
+	}
+}
+
+if ( ! function_exists( 'rest_get_authenticated_app_password' ) ) {
+	function rest_get_authenticated_app_password() {
+		return null;
+	}
+}
+
 if ( ! function_exists( 'is_user_logged_in' ) ) {
 	function is_user_logged_in(): bool {
 		return get_current_user_id() > 0;
@@ -217,7 +236,7 @@ $access_store->grant_access( new WP_Agent_Access_Grant( 'editor-agent', 1, WP_Ag
 $access_store->grant_access( new WP_Agent_Access_Grant( 'solo-agent', 1, WP_Agent_Access_Grant::ROLE_ADMIN ) );
 $access_store->grant_access( new WP_Agent_Access_Grant( 'editor-agent', 2, WP_Agent_Access_Grant::ROLE_OPERATOR ) );
 
-// Permission model: agent-role, not WordPress capabilities.
+// Permission model: agent roles, for people who don't manage the site.
 agents_access_write_smoke_set_user( 1 );
 agents_api_smoke_assert_equals( true, AgentsAPI\AI\Auth\agents_access_admin_permission( array( 'agent' => 'editor-agent' ) ), 'admin principal passes admin permission gate', $failures, $passes );
 agents_api_smoke_assert_equals( true, AgentsAPI\AI\Auth\agents_access_operator_permission( array( 'agent' => 'editor-agent' ) ), 'admin principal passes operator permission gate', $failures, $passes );

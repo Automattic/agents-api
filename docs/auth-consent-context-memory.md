@@ -42,15 +42,15 @@ raw bearer token
 
 ### Agent access abilities
 
-The access model is exposed as Abilities API abilities (category `agents-api`, `show_in_rest: true`). Authorization uses the agent-role model, not WordPress capabilities: every ability requires the current request principal to hold a grant on the target agent at or above a minimum role, filtered through the `agents_access_permission` hook.
+The access model is exposed as Abilities API abilities (category `agents-api`, `show_in_rest: true`). Authorization uses the agent-role model: the current request principal needs a grant on the target agent at or above a minimum role. Site administrators (`manage_options`) can also grant, revoke and list access without a grant. The `agents_access_permission` filter has the last word on who may call each ability.
 
-| Ability | Min role | Input | Output | Annotations |
+| Ability | Who | Input | Output | Annotations |
 | --- | --- | --- | --- | --- |
-| `agents/can-access-agent` | any (requested) | `{ agent, minimum_role?, workspace_id?, client_id? }` | `{ allowed, can_chat, chat_tools, agent, minimum_role }` | idempotent |
-| `agents/list-accessible-agents` | any (requested) | `{ minimum_role?, workspace_id?, client_id? }` | `{ agents: [...] }` | idempotent |
-| `agents/grant-agent-access` | `admin` | `{ agent, user_id, role? (default viewer), workspace_id?, metadata? }` | `{ granted, grant }` | idempotent (stores upsert) |
-| `agents/revoke-agent-access` | `admin` | `{ agent, user_id, workspace_id? }` | `{ revoked }` | destructive |
-| `agents/list-agent-users` | `operator` | `{ agent, workspace_id? }` | `{ users: [grant] }` | idempotent, readonly |
+| `agents/can-access-agent` | any role (requested) | `{ agent, minimum_role?, workspace_id?, client_id? }` | `{ allowed, can_chat, chat_tools, agent, minimum_role }` | idempotent |
+| `agents/list-accessible-agents` | any role (requested) | `{ minimum_role?, workspace_id?, client_id? }` | `{ agents: [...] }` | idempotent |
+| `agents/grant-agent-access` | `admin` role or site administrator | `{ agent, user_id, role? (default viewer), workspace_id?, metadata? }` | `{ granted, grant }` | idempotent (stores upsert) |
+| `agents/revoke-agent-access` | `admin` role or site administrator | `{ agent, user_id, workspace_id? }` | `{ revoked }` | destructive |
+| `agents/list-agent-users` | `operator` role or site administrator | `{ agent, workspace_id? }` | `{ users: [grant] }` | idempotent, readonly |
 
 `allowed` reports the role check alone. `can_chat` reports the `agents/chat` permission decision, which also covers administrators and the `agents_chat_permission` filter. Clients use `can_chat` to decide whether to offer a composer.
 
@@ -78,19 +78,20 @@ or not its callback checks for an existing store first. To have no built-in stor
 add_filter( 'agents_api_enable_default_store', static fn( bool $enabled, string $name ) => 'access' === $name ? false : $enabled, 10, 2 );
 ```
 
-**The first agent admin.** An empty store gives nobody access, and the abilities take an `admin`
-grant on the agent, so being a WordPress administrator isn't enough to call
-`agents/grant-agent-access`. Give the first grant in code:
+**The first agent admin.** An empty store gives nobody a role, but a site administrator
+(`manage_options`) can call `agents/grant-agent-access` to give the first grant, and can list and
+revoke grants on any agent. With WP-CLI, pass an administrator as `--user`.
 
-```php
-WP_Agent_Access::get_store()?->grant_access(
-	new WP_Agent_Access_Grant( 'example-agent', $user_id, WP_Agent_Access_Grant::ROLE_ADMIN )
-);
-```
+This is only for a signed-in person making the call themselves, within their principal's capability
+ceiling. Agent tokens, autonomous runs and a model's own tool calls don't pass this way, so an agent
+can't give out access because an administrator is talking to it. For them the user they act for needs
+an `admin` grant on the agent (`operator` to list). Running as an agent doesn't count as a role on it
+here. To change who manages access, use the `agents_access_permission` filter.
 
-Or decide who manages access with the `agents_access_permission` filter. Invites don't need this:
-a site administrator can already invite people to an agent. Audience grants are also given in code,
-by passing an `audience_id` with user `0`, and removed with `revoke_audience_access()`.
+`agents/can-access-agent` still reports the role check alone in `allowed`, so it can be `false` for
+an administrator who may manage access. Audience grants are given in code, by passing an
+`audience_id` with user `0` to the store's `grant_access()`, and removed with
+`revoke_audience_access()`.
 
 `WP_Agent_Capability_Ceiling` intersects token/client restrictions with a user's WordPress capabilities. `WP_Agent_WordPress_Authorization_Policy` denies unless the ceiling allows the requested capability and `user_can()` allows it for the acting/owner user. Ability tools also run with a principal's declared ceiling applied to `current_user_can()`; see [Runtime and tools](runtime-and-tools.md#capability-ceiling-during-ability-execution).
 
