@@ -64,7 +64,8 @@ function agents_send_invite_email( array $invite, string $token ): bool {
 		'message' => agents_invite_summary( $invite ) . "\n\n"
 			. __( 'Accept the invite:', 'agents-api' ) . "\n" . agents_invite_url( $token ) . "\n\n"
 			/* translators: %s: date. */
-			. sprintf( __( 'The link works once, until %s.', 'agents-api' ), get_date_from_gmt( $invite['expires_gmt'], agents_conversation_sessions_string_value( get_option( 'date_format' ) ) ) ) . "\n",
+			. sprintf( __( 'The link works once, until %s.', 'agents-api' ), get_date_from_gmt( $invite['expires_gmt'], agents_conversation_sessions_string_value( get_option( 'date_format' ) ) ) ) . "\n"
+			. ( $invite['parent_id'] > 0 ? __( 'If you did not ask to join, ignore this email.', 'agents-api' ) . "\n" : '' ),
 		'headers' => '',
 	);
 
@@ -87,6 +88,46 @@ function agents_send_invite_email( array $invite, string $token ): bool {
  */
 function agents_invite_can_create_account( array $invite ): bool {
 	return '' !== $invite['email'] && '' !== $invite['role'] && false === email_exists( $invite['email'] ) && user_can( $invite['invited_by'], 'create_users' );
+}
+
+/**
+ * Whether a visitor may ask a link for an email that confirms their address.
+ *
+ * @param array<string,mixed> $invite Stored invite.
+ * @phpstan-param AgentsChannelInvite $invite
+ */
+function agents_invite_takes_new_people( array $invite ): bool {
+	return '' === $invite['email'] && '' !== $invite['role'] && user_can( $invite['invited_by'], 'create_users' );
+}
+
+/**
+ * Email a visitor their own single-use invite, which confirms their address.
+ *
+ * The page answers the same way whatever happens here, so it never reveals who has an account.
+ *
+ * @param array<string,mixed> $invite Link the visitor opened.
+ * @param string              $email  Address they entered.
+ * @phpstan-param AgentsChannelInvite $invite
+ */
+function agents_send_invite_confirmation( array $invite, string $email ): bool {
+	$store = agents_invite_store();
+	/**
+	 * Filter how many confirmation emails can be sent in a day.
+	 *
+	 * @param array{link:int,address:int} $limits Emails per link, and per address.
+	 */
+	$limits = apply_filters(
+		'agents_api_invite_confirmation_limits',
+		array(
+			'link'    => 50,
+			'address' => 3,
+		)
+	);
+	if ( null === $store || $store->confirmations_today( $invite['id'] ) >= $limits['link'] || $store->confirmations_today( 0, $email ) >= $limits['address'] ) {
+		return false;
+	}
+	$created = $store->create( $invite['channel_id'], $invite['agents'], $invite['role'], $email, $invite['invited_by'], (int) strtotime( $invite['expires_gmt'] . ' UTC' ), $invite['id'] );
+	return null !== $created && agents_send_invite_email( $created['invite'], $created['token'] );
 }
 
 /**
@@ -164,6 +205,19 @@ function agents_invite_page(): void {
 		$error = is_wp_error( $result ) ? $result : null;
 	}
 
+	$ask  = ! $user->exists() && agents_invite_takes_new_people( $invite );
+	$sent = false;
+	if ( $ask && isset( $_POST['agents_invite_email'] ) && is_string( $_POST['agents_invite_email'] ) ) {
+		check_admin_referer( 'agents_invite_' . $invite['id'] );
+		$email = strtolower( sanitize_email( wp_unslash( $_POST['agents_invite_email'] ) ) );
+		if ( is_email( $email ) ) {
+			agents_send_invite_confirmation( $invite, $email );
+			$sent = true;
+		} else {
+			$error = new \WP_Error( 'agents_invite_invalid_email', __( 'Enter a valid email address.', 'agents-api' ) );
+		}
+	}
+
 	$message = '<p class="message">' . esc_html( agents_invite_summary( $invite ) ) . '</p>';
 	login_header( __( 'Invite', 'agents-api' ), $message, $error );
 	if ( $create || $user->exists() ) {
@@ -182,6 +236,15 @@ function agents_invite_page(): void {
 		if ( ! $create ) {
 			echo '<p id="nav"><a href="' . esc_url( wp_logout_url( agents_invite_url( $token ) ) ) . '">' . esc_html__( 'Use a different account', 'agents-api' ) . '</a></p>';
 		}
+	} elseif ( $sent ) {
+		echo '<form><p>' . esc_html__( 'Check your email for a link to join. It can take a few minutes. If you have asked several times today, use the last email you got.', 'agents-api' ) . '</p></form>';
+	} elseif ( $ask ) {
+		echo '<form method="post" action="' . esc_url( site_url( 'wp-login.php?action=agents_invite', 'login_post' ) ) . '">';
+		wp_nonce_field( 'agents_invite_' . $invite['id'] );
+		echo '<input type="hidden" name="token" value="' . esc_attr( $token ) . '">';
+		echo '<p><label for="user_email">' . esc_html__( 'Your email address', 'agents-api' ) . '</label><input class="input" type="email" id="user_email" name="agents_invite_email" autocomplete="email" maxlength="100" required></p>';
+		echo '<p class="submit"><button type="submit" class="button button-primary button-large">' . esc_html__( 'Email me a link to join', 'agents-api' ) . '</button></p></form>';
+		echo '<p id="nav"><a href="' . esc_url( wp_login_url( agents_invite_url( $token ) ) ) . '">' . esc_html__( 'I have an account on this site', 'agents-api' ) . '</a></p>';
 	} else {
 		echo '<form><p>' . esc_html__( 'Log in to accept. If you have no account on this site, ask for an invite sent to your email address.', 'agents-api' ) . '</p><br>';
 		echo '<p class="submit"><a class="button button-primary button-large" href="' . esc_url( wp_login_url( agents_invite_url( $token ) ) ) . '">' . esc_html__( 'Log in', 'agents-api' ) . '</a></p></form>';

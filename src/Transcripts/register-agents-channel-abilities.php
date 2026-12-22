@@ -19,6 +19,8 @@ add_filter(
 	}
 );
 
+add_filter( 'user_has_cap', array( WP_Agent_Channel_Owner_Access::class, 'grant_team_capability' ) );
+
 add_action(
 	'wp_abilities_api_init',
 	static function (): void {
