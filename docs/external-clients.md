@@ -135,6 +135,9 @@ sent it. `agents/create-channel` also requires chat access to the channel's agen
 To find out whether the current user can chat with an agent before offering a
 composer, read `can_chat` from `agents/can-access-agent`.
 
+A host that runs an agent's tools with its own access to the site, not the user's, must
+also apply `chat_tools` from the same answer.
+
 To create a native channel, call `agents/create-channel` with a `name` and the
 `agent` that answers in it, and optionally a native `parent_id` you can read, a
 `visibility`, and other `members` (`user:<id>`). The creator and the agent become

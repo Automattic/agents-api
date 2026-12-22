@@ -372,6 +372,9 @@ foreach ( array(
 ) as $label => [ $targets, $expected ] ) {
 	$called = array();
 	$seen = array();
+	$decision = $run( 'route-chat-message', $chat + array( 'mentions' => array_map( $mention, $targets ) ) );
+	$assert( $expected, is_array( $decision ) ? array_column( $decision['responders'], 'agent_slug' ) : $decision, $label . ': a host gets the same responders' );
+	$assert( array(), $called, $label . ': asking runs nothing' );
 	$result = $run( 'chat', $chat + array( 'message' => $label, 'mentions' => array_map( $mention, $targets ) ) );
 	$assert( $expected, is_array( $result ) ? array_column( $result['responders'], 'agent_slug' ) : $result, $label . ': response' );
 	$assert( $expected, $called, $label . ': runtime calls' );
@@ -396,6 +399,16 @@ $called = array();
 $run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'always', 'agents' => 'message', 'who' => array( 'agent:bot-a' ) ) ) );
 $result = $run( 'chat', $chat + array( 'message' => 'writer then editor' ) );
 $assert( array( 'bot-a', 'bot-b' ), $called, 'agents: message answers the writer reply' );
+$streamed = array();
+AgentsAPI\AI\Connectors\agents_chat_jsonrpc_stream_turn(
+	1,
+	$chat + array( 'message' => 'streamed writer then editor' ),
+	static function ( array $frame ) use ( &$streamed ): void {
+		$streamed = $frame;
+	},
+	'1.0'
+);
+$assert( array( 'bot-a' => 'Reply from bot-a', 'bot-b' => 'Reply from bot-b' ), array_column( $streamed['result']['statusUpdate']['metadata']['responders'] ?? array(), 'reply', 'agent_slug' ), 'a stream ends with every reply and who wrote it' );
 $editor_run = is_array( $result ) ? AgentsAPI\AI\WP_Agent_Chat_Run_Control::get_run( $result['responders'][1]['run_id'] ?? '', null, array( 'type' => 'user', 'key' => '1' ) ) : null;
 $assert( 1, $editor_run['metadata']['hops'] ?? null, 'the editor run records its hop count' );
 $run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'mention' ) ) );
@@ -443,6 +456,8 @@ $assert( array( 'bot-a', 'bot-a' ), $called, 'cancelling the active run still dr
 
 $legacy = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
 $legacy_chat = array( 'agent' => 'bot-a', 'session_id' => $legacy['session_id'] );
+$assert( array( 'responders' => array( array( 'agent_slug' => 'bot-a', 'judge' => false ) ) ), $run( 'route-chat-message', $legacy_chat ), 'a session without members routes to the addressed agent' );
+$assert( array( 'bot-a' ), array_column( $run( 'route-chat-message', array( 'session_id' => 'not-started' ) + $legacy_chat )['responders'], 'agent_slug' ), 'a new conversation routes to the addressed agent' );
 $queue = true;
 $run( 'chat', $legacy_chat + array( 'message' => 'legacy first' ) );
 $assert( 'agents_chat_run_session_busy', $run( 'chat', $legacy_chat + array( 'message' => 'legacy second' ) ), 'legacy sessions without members still reject concurrent chat' );
@@ -497,6 +512,16 @@ $assert( 'permission_denied', $run( 'update-member', $team_scope + array( 'opera
 $thread = $run( 'create-conversation-session', $team_owner + array( 'agent' => 'bot-a' ) )['session']['session_id'] ?? null;
 $transcripts->update_title( (string) $thread, 'Launch plan' );
 $assert( 'Reply from bot-a', $run( 'chat', array( 'session_id' => $thread, 'agent' => 'bot-a', 'message' => 'Draft the launch plan' ) )['reply'] ?? null, 'bot-a answers Bob in the thread' );
+$route = array( 'session_id' => $thread, 'agent' => 'bot-a' );
+$assert( array( 'responders' => array() ), $run( 'route-chat-message', $route + array( 'mentions' => array( $mention( 'bot-c' ) ) ) ), 'Bob cannot bring in an agent he may not chat with' );
+$assert( false, in_array( 'agent:bot-c', array_column( $run( 'list-members', $team_scope )['members'], 'member' ), true ), 'the refused agent does not join' );
+$private = $member_scope( 'session', $legacy['session_id'] );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $private + $set_a + array( 'policy' => array( 'respond' => 'never' ) ) );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( 'agents_a2a_context_unavailable', $run( 'route-chat-message', $legacy_chat + array( 'mentions' => array( $mention( 'bot-b' ) ) ) ), 'Bob cannot route a message in a conversation he is not in' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( array( 'agent:bot-a' ), array_column( $run( 'list-members', $private )['members'], 'member' ), 'his mention adds nobody to it' );
 $GLOBALS['channel_smoke_user'] = 1;
 $assert( array( $thread ), array_column( $run( 'list-conversation-sessions', $team_owner )['sessions'], 'session_id' ), 'Alice sees Bob’s thread' );
 $assert( array( $thread ), array_values( array_unique( array_column( $run( 'search-conversation-sessions', array( 'query' => 'launch' ) )['hits'], 'session_id' ) ) ), 'Alice finds the thread by search' );
