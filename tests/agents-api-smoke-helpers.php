@@ -89,6 +89,18 @@ if ( ! function_exists( 'add_filter' ) ) {
 	}
 }
 
+if ( ! function_exists( 'remove_filter' ) ) {
+	function remove_filter( string $hook, $callback, int $priority = 10 ): bool {
+		foreach ( $GLOBALS['__agents_api_smoke_actions'][ $hook ][ $priority ] ?? array() as $index => $registered ) {
+			if ( $registered === $callback ) {
+				unset( $GLOBALS['__agents_api_smoke_actions'][ $hook ][ $priority ][ $index ] );
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
 if ( ! function_exists( 'apply_filters' ) ) {
 	function apply_filters( string $hook, $value, ...$args ) {
 		$GLOBALS['__agents_api_smoke_current'][] = $hook;

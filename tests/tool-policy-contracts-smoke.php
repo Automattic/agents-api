@@ -220,6 +220,27 @@ $resolved_names = array_keys( $resolved );
 sort( $resolved_names );
 agents_api_smoke_assert_equals( array( 'client/ambient', 'client/mandatory', 'client/read', 'client/write', 'web_fetch' ), $resolved_names, 'runtime category opt-in composes with final explicit deny without hiding host tools', $failures, $passes );
 
+echo "\n[5a] Caller policy only narrows what trusted policy resolved:\n";
+$trusted_context = array(
+	'mode'         => 'chat',
+	'principal'    => $user_principal,
+	'agent_config' => array( 'tool_policy' => array( 'mode' => 'allow', 'tools' => array( 'web_fetch' ) ) ),
+);
+$trusted_names   = array_keys( $resolver->resolve( $tools, $trusted_context ) );
+$widening        = array(
+	'mode'                 => 'allow',
+	'tools'                => array_keys( $tools ),
+	'mandatory_tools'      => array_keys( $tools ),
+	'mandatory_categories' => array( 'read', 'write' ),
+	'runtime_tools'        => array_keys( $tools ),
+	'runtime_categories'   => array( 'read', 'write' ),
+	'allow_write_tools'    => true,
+);
+$caller_names    = array_keys( $resolver->resolve( $tools, $trusted_context + array( 'caller_policy' => array( 'tool_policy' => $widening, 'allow_only' => array_keys( $tools ) ) ) ) );
+agents_api_smoke_assert_equals( $trusted_names, $caller_names, 'caller policy adds no tools to the trusted set', $failures, $passes );
+$caller_names = array_keys( $resolver->resolve( $tools, $trusted_context + array( 'caller_policy' => array( 'tool_policy' => array( 'mode' => 'deny', 'tools' => array( 'web_fetch' ) ) ) ) ) );
+agents_api_smoke_assert_equals( false, in_array( 'web_fetch', $caller_names, true ), 'caller deny removes an optional tool', $failures, $passes );
+
 echo "\n[6] Sensitive required parameters stay auditable and intentional:\n";
 $parameters = AgentsAPI\AI\Tools\WP_Agent_Tool_Parameters::buildParameters(
 	array(),

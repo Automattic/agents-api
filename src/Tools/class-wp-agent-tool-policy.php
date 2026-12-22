@@ -55,6 +55,11 @@ if ( ! class_exists( 'WP_Agent_Tool_Policy' ) ) {
 		/**
 		 * Resolve the visible tool set for a runtime context.
 		 *
+		 * `caller_policy` carries request input. It is applied after agent, host,
+		 * and provider policy have resolved and can only remove tools: it never
+		 * opts a tool in and cannot declare mandatory, runtime, or write access.
+		 * Every other context key is trusted host input.
+		 *
 		 * @param array<string, array<mixed>> $tools   Tool definitions keyed by tool name.
 		 * @param array<string, mixed>        $context Runtime context.
 		 * @return array<string, array<string, mixed>> Visible tools keyed by tool name.
@@ -124,9 +129,38 @@ if ( ! class_exists( 'WP_Agent_Tool_Policy' ) ) {
 				$tools = array_diff_key( $tools, array_flip( array_values( array_unique( $deny ) ) ) );
 			}
 
+			if ( is_array( $context['caller_policy'] ?? null ) ) {
+				$tools = $this->narrow_by_caller_policy( $tools, $this->string_keyed_array( $context['caller_policy'] ), $preserve_tool );
+			}
+
 			if ( function_exists( 'apply_filters' ) ) {
 				$filtered = apply_filters( 'agents_api_resolved_tools', $tools, $mode, $context, $this );
 				$tools    = is_array( $filtered ) ? $this->normalize_tools( $filtered ) : $tools;
+			}
+
+			return $tools;
+		}
+
+		/**
+		 * Narrow an already-resolved tool set with untrusted request input.
+		 *
+		 * @param array<string, array<string, mixed>> $tools         Resolved tools.
+		 * @param array<string, mixed>                $caller_policy `allow_only` list and `tool_policy` fragment.
+		 * @param callable                            $preserve_tool Trusted mandatory-tool check.
+		 * @return array<string, array<string, mixed>> Subset of the resolved tools.
+		 */
+		private function narrow_by_caller_policy( array $tools, array $caller_policy, callable $preserve_tool ): array {
+			$policy = is_array( $caller_policy['tool_policy'] ?? null ) ? $this->string_keyed_array( $caller_policy['tool_policy'] ) : array();
+			if ( array() !== $policy ) {
+				$tools = $this->filter->apply_named_policy( $tools, $this->normalize_named_policy( $policy ), $preserve_tool );
+				$tools = array_diff_key( $tools, array_flip( $this->filter->string_list( $policy['deny'] ?? array() ) ) );
+			}
+
+			foreach ( array( $caller_policy['allow_only'] ?? array(), $policy['allow_only'] ?? array() ) as $allow_only ) {
+				$allow_only = $this->filter->string_list( $allow_only );
+				if ( ! empty( $allow_only ) ) {
+					$tools = $this->filter->filter_by_allow_only( $tools, $allow_only, $preserve_tool );
+				}
 			}
 
 			return $tools;

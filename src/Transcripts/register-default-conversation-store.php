@@ -15,7 +15,9 @@
  * `wp_agent_conversation_store` (priority 5), so a host store registered at the
  * default priority always wins. The post type is registered only for 'posts';
  * the table schema is installed only for 'table'. When not enabled (the
- * default) or any other value, nothing is registered and a vanilla install is unchanged.
+ * default) or any other value, no store, post type or schema is registered. The
+ * capability mapping for session posts always applies, so posts left by an earlier
+ * 'posts' selection stay owner-scoped.
  *
  * Under 'table', session posts saved by the 'posts' backend move into the
  * table automatically, a batch per request, the way plugin schema upgrades
@@ -127,6 +129,7 @@ if ( function_exists( 'add_action' ) ) {
 }
 
 if ( function_exists( 'add_filter' ) ) {
+	add_filter( 'map_meta_cap', array( WP_Agent_Cpt_Conversation_Store::class, 'map_meta_cap' ), 10, 4 );
 	add_filter(
 		'wp_agent_conversation_store',
 		static function ( $store ) {

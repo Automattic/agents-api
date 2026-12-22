@@ -73,6 +73,10 @@ Registered abilities:
 | `agents/get-task-run` | Read the canonical status/result for an addressable task run. |
 | `agents/cancel-task-run` | Request best-effort cancellation for an addressable task run. |
 
+`agents/run-task` requires `manage_options` by default. Hosts can permit other
+callers with the `agents_run_task_permission` filter; `session_owner` in the input
+does not grant permission.
+
 ## Stable host import and invocation boundary
 
 Hosts that load generated runtime bundles depend on the plugin or Composer
@@ -673,6 +677,13 @@ allows them by name or category. Explicit opt-in can come from `runtime_tools`,
 mandatory policy returned by a `WP_Agent_Tool_Access_Policy` provider. The final
 explicit `deny` list still wins after opt-in.
 
+Request input goes in the separate `caller_policy` context key, as
+`agents/chat` does with its `allow_only` and `tool_policy` input. It is applied
+after agent, host, and provider policy have resolved and can only remove tools.
+It never counts as an opt-in, and `mandatory_*`, `runtime_*`, and
+`allow_write_tools` keys inside it are ignored. All other context keys are
+trusted host input.
+
 This policy only decides model visibility. Required argument sourcing remains
 auditable through each tool declaration: runtime context keys fill required
 parameters only when listed in `client_context_bindings`. Sensitive ambient keys
@@ -689,6 +700,29 @@ Canonical action-policy values are `direct`, `preview`, and `forbidden`. Resolut
 - `wp_pre_execute_ability` -> decision-driven approval gate. Hosts opt into per-call approval by hooking `agents_api_ability_pre_execute_decision` and returning either a `WP_Agent_Pending_Action` or an array shape `WP_Agent_Pending_Action::from_array()` accepts. The bridge mints (when needed), best-effort stages through the `wp_agent_pending_action_store` filter, and short-circuits with a `WP_Agent_Message::approvalRequired` envelope. Sentinel pass-through preserves any earlier short-circuit so stacked consumers coexist.
 
 On WordPress < 7.1 the underlying filters are never applied, so registered handlers stay idle.
+
+## Native chat request scope
+
+The native `agents/chat` handler treats request input as follows:
+
+- `provider` and `model` override the agent's binding only for callers with `manage_options` (within the principal's capability ceiling, if any). Otherwise they are ignored, so an agent without a configured binding returns `agents_chat_provider_required` or `agents_chat_model_required`.
+- `max_turns` can lower the agent's configured limit (default `12`) but not exceed it.
+- `input_messages` may continue only client-executed tools declared for the run. Other tool names return `agents_chat_input_tool_not_client_executed`. For routed conversations, whose ingress is stored first, such pairs are left out of the responder's history instead.
+- `tool_call_rules` count calls recorded by the loop, including stored calls of a resumed session. Caller-supplied tool messages reach the model but do not satisfy a rule.
+
+Hosts can permit an override per field. For `max_turns`, returning `true` lets input exceed the agent's limit:
+
+```php
+add_filter( 'agents_chat_runtime_override_permission', function ( bool $permitted, string $field, array $input, ?WP_Agent $agent ): bool {
+	return $permitted || my_host_trusts_this_request( $field, $input );
+}, 10, 4 );
+```
+
+Hosts can also set request-specific values through `agents_api_runtime_agent_config`.
+
+## Capability ceiling during ability execution
+
+When the execution principal declares a `capability_ceiling`, ability tools run inside `WP_Agent_Capability_Scope`. Until the ability returns, `current_user_can()` checks for the current user and the ceiling's user are limited to capabilities the ceiling permits, including checks in the ability's permission callback. Nested scopes intersect. An allow-list entry matches either the requested capability or the primitive capabilities it maps to. Principals without a declared ceiling are unaffected.
 
 ## Capability-denied audit event
 

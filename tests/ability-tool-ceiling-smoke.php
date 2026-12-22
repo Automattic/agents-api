@@ -399,4 +399,53 @@ $unrestricted_result = $core->executeTool(
 agents_api_smoke_assert_equals( true, $unrestricted_result['success'] ?? false, 'principal without ceiling restriction executes when WordPress user allows capability', $failures, $passes );
 agents_api_smoke_assert_equals( 1, $GLOBALS['__agents_api_ceiling_dispatched']['local/publish-draft'] ?? 0, 'unrestricted ceiling dispatches the ability', $failures, $passes );
 
+echo "\n[10] The ceiling bounds capability checks made while the ability runs:\n";
+/** Mirror WP_User::has_cap() filtering for a user holding these primitives. */
+function ceiling_smoke_has_cap( string $capability, int $user_id = 7, ?string $primitive = null ): bool {
+	$primitive = $primitive ?? $capability;
+	$granted   = array( 'read' => true, 'edit_posts' => true, 'manage_options' => true );
+	$caps      = apply_filters( 'user_has_cap', $granted, array( $primitive ), array( $capability, $user_id ) );
+	return ! empty( $caps[ $primitive ] );
+}
+$scope_checks = array();
+$scope_check  = static function () use ( &$scope_checks ): array {
+	$scope_checks[] = array( ceiling_smoke_has_cap( 'read' ), ceiling_smoke_has_cap( 'manage_options' ), ceiling_smoke_has_cap( 'manage_options', 8 ) );
+	return array();
+};
+$GLOBALS['__agents_api_ceiling_abilities']['local/scope-check'] = new WP_Ability( 'local/scope-check', $scope_check );
+$GLOBALS['__agents_api_ceiling_abilities']['local/scope-throw'] = new WP_Ability(
+	'local/scope-throw',
+	static function (): void {
+		throw new RuntimeException( 'ability failed' );
+	}
+);
+$GLOBALS['__agents_api_ceiling_abilities']['local/scope-nested'] = new WP_Ability(
+	'local/scope-nested',
+	static function () use ( $scope_check ): array {
+		$wider = new WP_Agent_Capability_Ceiling( 7, array( 'read', 'manage_options' ) );
+		AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::dispatch_for_model( 'local/scope-check', array(), AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::CALLER_ABILITY_CALL, '', null, $wider );
+		return $scope_check();
+	}
+);
+$scope_principal = WP_Agent_Execution_Principal::user_session( 7, 'publishing-agent', WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST, array(), null, null, new WP_Agent_Capability_Ceiling( 7, array( 'read' ) ) );
+$run_scoped      = static fn( string $ability, $principal ): array => $executor->executeWP_Agent_Tool_Call( array( 'tool_name' => $ability, 'parameters' => array() ), array( 'name' => $ability ), array( 'principal' => $principal ) );
+
+$run_scoped( 'local/scope-check', $scope_principal );
+agents_api_smoke_assert_equals( array( true, false, true ), $scope_checks[0] ?? null, 'a ceiling permits listed capabilities, refuses others, and leaves other users alone', $failures, $passes );
+$run_scoped( 'local/scope-check', $scope_principal->to_array() );
+agents_api_smoke_assert_equals( array( true, false, true ), $scope_checks[1] ?? null, 'a serialized principal carries its ceiling', $failures, $passes );
+$run_scoped( 'local/scope-nested', $scope_principal );
+agents_api_smoke_assert_equals( array( true, false, true ), $scope_checks[2] ?? null, 'a nested dispatch cannot widen the outer ceiling', $failures, $passes );
+agents_api_smoke_assert_equals( array( true, false, true ), $scope_checks[3] ?? null, 'the outer ceiling survives a nested dispatch', $failures, $passes );
+$run_scoped( 'local/scope-check', $unrestricted_principal );
+agents_api_smoke_assert_equals( array( true, true, true ), $scope_checks[4] ?? null, 'a principal without a ceiling keeps the user capabilities', $failures, $passes );
+try {
+	$run_scoped( 'local/scope-throw', $scope_principal );
+} catch ( RuntimeException $error ) {
+	unset( $error );
+}
+agents_api_smoke_assert_equals( true, ceiling_smoke_has_cap( 'manage_options' ), 'the scope ends when the ability throws', $failures, $passes );
+$meta_scope = static fn( array $allowed, ?array $denied = null ): bool => WP_Agent_Capability_Scope::run( new WP_Agent_Capability_Ceiling( 7, $allowed, array(), $denied ), static fn(): bool => ceiling_smoke_has_cap( 'edit_post', 7, 'edit_posts' ) );
+agents_api_smoke_assert_equals( array( true, true, false, false ), array( $meta_scope( array( 'edit_posts' ) ), $meta_scope( array( 'edit_post' ) ), $meta_scope( array( 'read' ) ), $meta_scope( array( 'edit_post' ), array( 'edit_posts' ) ) ), 'meta capabilities follow the ceiling by name or by primitive', $failures, $passes );
+
 agents_api_smoke_finish( 'ability tool ceiling smoke', $failures, $passes );
