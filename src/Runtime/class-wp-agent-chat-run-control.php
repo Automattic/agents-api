@@ -279,7 +279,8 @@ class WP_Agent_Chat_Run_Control {
 		if ( '' === $claim_token && 'conversation_loop' === self::string_value( $metadata['source'] ?? '' ) ) {
 			$claim_token = self::$active_claim_tokens[ $run_id ] ?? '';
 		}
-		unset( $metadata['_claim_token'] );
+		$lease = max( 0, self::int_value( $metadata['_lease_seconds'] ?? 0 ) );
+		unset( $metadata['_claim_token'], $metadata['_lease_seconds'] );
 
 		/** Filter the maximum number of pending routed messages per session. */
 		$cap     = null === $pending ? 0 : max( 0, self::int_value( apply_filters( 'agents_chat_pending_message_limit', self::MAX_QUEUED_ITEMS_PER_SESSION, $session_id ) ) );
@@ -289,12 +290,33 @@ class WP_Agent_Chat_Run_Control {
 		};
 		try {
 			$result = self::mutate_state(
-				static function ( array $state ) use ( $run_id, $session_id, $metadata, $canonical_owner, $claim_token, $pending, $previous, $cap, $defer ): array {
+				static function ( array $state ) use ( $run_id, $session_id, $metadata, $canonical_owner, $claim_token, $lease, $pending, $previous, $cap, $defer ): array {
 					$existing = $state['runs'][ $run_id ] ?? null;
 					if ( is_array( $existing ) && ! self::fingerprint_matches( $existing['_owner'] ?? null, $canonical_owner ) ) {
 						return array(
 							'state'  => $state,
 							'result' => new \WP_Error( 'agents_chat_run_owner_forbidden', 'The run_id is already bound to another session or owner.' ),
+						);
+					}
+					$suspended = array( self::STATUS_RUNTIME_TOOL_PENDING, self::STATUS_APPROVAL_REQUIRED );
+					if ( $lease > 0 && isset( $existing['_lease_seconds'] ) && ( $existing['session_id'] ?? null ) === $session_id && in_array( $existing['status'] ?? null, $suspended, true ) ) {
+						// The caller answers the pause, so the same run goes on under a new claim.
+						if ( null !== self::active_session_claim( $state['runs'], $session_id, $run_id ) ) {
+							return array(
+								'state'  => $state,
+								'result' => self::session_busy(),
+							);
+						}
+						$existing['status']         = self::STATUS_RUNNING;
+						$existing['updated_at']     = self::now();
+						$existing['_claim_token']   = $claim_token;
+						$existing['_lease_seconds'] = $lease;
+						$existing['_lease_until']   = time() + $lease;
+						$state['runs'][ $run_id ]   = $existing;
+						$state                      = self::record_event( $state, $run_id, 'run_updated', array( 'status' => self::STATUS_RUNNING ) );
+						return array(
+							'state'  => $state,
+							'result' => self::normalize_run( $existing ),
 						);
 					}
 					if ( is_array( $existing ) ) {
@@ -368,6 +390,18 @@ class WP_Agent_Chat_Run_Control {
 						'_owner'       => $canonical_owner,
 						'_claim_token' => $claim_token,
 					);
+					if ( $lease > 0 ) {
+						$run['_lease_seconds'] = $lease;
+						$run['_lease_until']   = time() + $lease;
+						// The conversation moved on, so nothing will answer its paused runs.
+						foreach ( $state['runs'] as $paused_id => $paused ) {
+							if ( isset( $paused['_lease_seconds'] ) && ( $paused['session_id'] ?? null ) === $session_id && in_array( $paused['status'] ?? null, $suspended, true ) ) {
+								$state['runs'][ $paused_id ]['status']     = self::STATUS_INTERRUPTED;
+								$state['runs'][ $paused_id ]['updated_at'] = $now;
+								$state                                     = self::record_event( $state, (string) $paused_id, 'run_finished', array( 'status' => self::STATUS_INTERRUPTED ) );
+							}
+						}
+					}
 					// Keep the session claimed between responders, even when one run has finished.
 					if ( null !== $pending || null !== $prior ) {
 						$run['_routing_chain']    = true;
@@ -694,8 +728,8 @@ class WP_Agent_Chat_Run_Control {
 			return null;
 		}
 
-		$run = WP_Agent_Run_Control::get_run( self::OPTION_KEY, $run_id, $workspace );
-		return null === $run ? null : self::normalize_run( $run );
+		$run = self::state( $workspace )['runs'][ $run_id ] ?? null;
+		return is_array( $run ) ? self::normalize_run( $run ) : null;
 	}
 
 	/**
@@ -1201,10 +1235,13 @@ class WP_Agent_Chat_Run_Control {
 	 *
 	 * @param string $run_id      Run ID.
 	 * @param string $claim_token Presented run claim token.
-	 * @param string $status      Requested canonical status (any chat status except `queued`).
+	 * Each call renews the lease of a run started with one.
+	 *
+	 * @param string      $status Requested canonical status (any chat status except `queued`).
+	 * @param string|null $reply  Reply text of the turn, read back by its A2A task.
 	 * @return array<string,mixed>|\WP_Error Normalized run, or an error.
 	 */
-	public static function set_run_status( string $run_id, string $claim_token, string $status, ?WP_Agent_Workspace_Scope $workspace = null ) {
+	public static function set_run_status( string $run_id, string $claim_token, string $status, ?WP_Agent_Workspace_Scope $workspace = null, ?string $reply = null ) {
 		$requested = strtolower( trim( $status ) );
 		if ( ! in_array( $requested, self::statuses(), true ) || self::STATUS_QUEUED === $requested ) {
 			return new \WP_Error( 'agents_chat_run_invalid_status', 'status must be a canonical chat run status other than queued.' );
@@ -1213,7 +1250,7 @@ class WP_Agent_Chat_Run_Control {
 		$allow_legacy = null === $workspace && ( ! class_exists( '\wpdb' ) || self::run_is_unowned( $run_id, $workspace ) );
 		try {
 			$result = self::mutate_state(
-				static function ( array $state ) use ( $run_id, $claim_token, $requested ): array {
+				static function ( array $state ) use ( $run_id, $claim_token, $requested, $reply ): array {
 					$run = self::claimed_run_from_state( $state, $run_id, $claim_token );
 					if ( $run instanceof \WP_Error ) {
 						return array(
@@ -1238,6 +1275,12 @@ class WP_Agent_Chat_Run_Control {
 						$next = self::is_terminal_status( $requested ) ? self::STATUS_CANCELLED : self::STATUS_CANCELLING;
 					}
 
+					if ( isset( $run['_lease_seconds'] ) ) {
+						$run['_lease_until'] = time() + self::int_value( $run['_lease_seconds'] );
+					}
+					if ( null !== $reply ) {
+						$run['metadata'] = array( 'a2a_output_reply' => $reply ) + ( is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array() );
+					}
 					$run['status']            = $next;
 					$run['updated_at']        = self::now();
 					$run                      = self::normalize_cancellation_state( $run );
@@ -1519,7 +1562,31 @@ class WP_Agent_Chat_Run_Control {
 
 	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} */
 	private static function state( ?WP_Agent_Workspace_Scope $workspace = null ): array {
-		return WP_Agent_Run_Control::state( self::OPTION_KEY, $workspace );
+		return self::expire_leases( WP_Agent_Run_Control::state( self::OPTION_KEY, $workspace ) );
+	}
+
+	/**
+	 * End running runs whose runtime let its lease lapse, so a crashed runtime
+	 * never holds its session. A suspended run waits on a person, not a runtime.
+	 *
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state
+	 * @param list<array<string,mixed>> $expired Receives each run ended here.
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 */
+	private static function expire_leases( array $state, array &$expired = array() ): array {
+		$expired = array();
+		foreach ( $state['runs'] as $run_id => $run ) {
+			if ( ! isset( $run['_lease_until'] ) || self::int_value( $run['_lease_until'] ) > time() || ! in_array( $run['status'] ?? null, array( self::STATUS_RUNNING, self::STATUS_CANCELLING ), true ) ) {
+				continue;
+			}
+			$run['status']            = self::is_cancellation_requested( $run ) ? self::STATUS_CANCELLED : self::STATUS_INTERRUPTED;
+			$run['updated_at']        = gmdate( 'c', self::int_value( $run['_lease_until'] ) );
+			$run                      = self::normalize_cancellation_state( $run );
+			$state['runs'][ $run_id ] = $run;
+			$state                    = self::record_event( $state, (string) $run_id, 'run_finished', array( 'status' => $run['status'] ) );
+			$expired[]                = self::normalize_run( $run );
+		}
+		return $state;
 	}
 
 	private static function string_value( mixed $value ): string {
@@ -1667,14 +1734,26 @@ class WP_Agent_Chat_Run_Control {
 	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:mixed} $mutation
 	 */
 	private static function mutate_state( callable $mutation, ?WP_Agent_Workspace_Scope $workspace, bool $allow_unowned_site_legacy ): mixed {
+		$expired  = array();
 		$inner    = $mutation;
-		$mutation = static function ( array $state ) use ( $inner ): array {
+		$mutation = static function ( array $state ) use ( $inner, &$expired ): array {
 			/** @var array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state */
-			$mutated          = $inner( $state );
+			$mutated          = $inner( self::expire_leases( $state, $expired ) );
 			$mutated['state'] = self::prune_state( $mutated['state'] );
 			return $mutated;
 		};
-		$store    = WP_Agent_Run_Control::store();
+		$result   = self::commit_state( $mutation, $workspace, $allow_unowned_site_legacy );
+		foreach ( $expired as $run ) {
+			do_action( 'agents_chat_run_terminal', $run, $workspace );
+		}
+		return $result;
+	}
+
+	/**
+	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:mixed} $mutation
+	 */
+	private static function commit_state( callable $mutation, ?WP_Agent_Workspace_Scope $workspace, bool $allow_unowned_site_legacy ): mixed {
+		$store = WP_Agent_Run_Control::store();
 		if ( null === $workspace && method_exists( $store, 'mutate_state' ) ) {
 			try {
 				return $store->mutate_state( self::OPTION_KEY, $mutation );
@@ -1688,7 +1767,7 @@ class WP_Agent_Chat_Run_Control {
 			return $store->mutate_workspace_state( self::OPTION_KEY, $workspace, $mutation );
 		}
 		if ( null === $workspace && $allow_unowned_site_legacy ) {
-			$mutated = $mutation( self::state() );
+			$mutated = $mutation( WP_Agent_Run_Control::state( self::OPTION_KEY ) );
 			WP_Agent_Run_Control::save_state( self::OPTION_KEY, $mutated['state'] );
 			return $mutated['result'];
 		}

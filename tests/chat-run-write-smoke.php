@@ -454,4 +454,50 @@ AgentsAPI\AI\Connectors\agents_cancel_chat_run( array( 'session_id' => 'session-
 $honored = AgentsAPI\AI\Connectors\agents_set_chat_run_status( array( 'run_id' => 'run-cancel-honor', 'claim_token' => 'claim_cancel_honor', 'status' => 'cancelled' ) );
 agents_api_smoke_assert_equals( 'cancelled', $honored['status'] ?? null, 'runtime honors cancellation with an explicit cancelled terminal', $failures, $passes );
 
+// --- Runs a host reserves without agents/chat ------------------------------------
+$conversation_store->seed( 'session-host' );
+$start      = static fn( array $input = array() ) => AgentsAPI\AI\Connectors\agents_start_chat_run( $input + array( 'agent' => 'demo-agent', 'session_id' => 'session-host' ) );
+$set_status = static fn( array $run, string $status, array $input = array() ) => AgentsAPI\AI\Connectors\agents_set_chat_run_status( $input + array( 'run_id' => $run['run_id'], 'claim_token' => $run['claim_token'], 'status' => $status ) );
+$task       = static fn( string $id ) => AgentsAPI\Core\Database\Chat\agents_get_task( array( 'agent' => 'demo-agent', 'id' => $id ) );
+$state_of   = static function ( string $id ) use ( $task ): string {
+	$found = $task( $id );
+	return $found instanceof WP_Error ? $found->get_error_code() : $found['status']['state'];
+};
+$lapse      = static function ( string $id ): void {
+	$key   = 'agents_api_chat_run_control';
+	$state = AgentsAPI\AI\WP_Agent_Run_Control::state( $key );
+	$state['runs'][ $id ]['_lease_until'] = time() - 1;
+	AgentsAPI\AI\WP_Agent_Run_Control::save_state( $key, $state );
+};
+
+$first = $start( array( 'run_id' => 'host-1' ) );
+agents_api_smoke_assert_equals( array( 'host-1', 'running', 'TASK_STATE_WORKING' ), array( $first['run_id'] ?? null, $first['status'] ?? null, $state_of( 'host-1' ) ), 'a started run is a working task under the same id', $failures, $passes );
+$busy = $start();
+agents_api_smoke_assert_equals( 'agents_chat_run_session_busy', $busy instanceof WP_Error ? $busy->get_error_code() : null, 'a leased run holds its session', $failures, $passes );
+$set_status( $first, 'completed', array( 'reply' => 'All done.' ) );
+agents_api_smoke_assert_equals( array( 'TASK_STATE_COMPLETED', 'All done.' ), array( $state_of( 'host-1' ), $task( 'host-1' )['artifacts'][0]['parts'][0]['text'] ?? null ), 'the task carries the reply the host reported', $failures, $passes );
+
+$crashed = $start( array( 'run_id' => 'host-2' ) );
+$lapse( 'host-2' );
+agents_api_smoke_assert_equals( 'TASK_STATE_CANCELED', $state_of( 'host-2' ), 'a lapsed lease ends the run', $failures, $passes );
+$paused = $start( array( 'run_id' => 'host-3' ) );
+agents_api_smoke_assert_equals( 'running', is_array( $paused ) ? $paused['status'] : $paused->get_error_code(), 'a crashed run does not block its session', $failures, $passes );
+agents_api_smoke_assert_equals( 'interrupted', $set_status( $crashed, 'completed' )['status'] ?? null, 'a late write does not revive a lapsed run', $failures, $passes );
+
+$set_status( $paused, 'runtime_tool_pending' );
+$lapse( 'host-3' );
+agents_api_smoke_assert_equals( 'TASK_STATE_INPUT_REQUIRED', $state_of( 'host-3' ), 'a paused run waits past its lease', $failures, $passes );
+$resumed = $start( array( 'run_id' => 'host-3' ) );
+agents_api_smoke_assert_equals( array( 'running', false ), array( $resumed['status'] ?? null, ( $resumed['claim_token'] ?? '' ) === $paused['claim_token'] ), 'answering a paused run resumes it under a new claim', $failures, $passes );
+$set_status( $resumed, 'runtime_tool_pending' );
+$next = $start( array( 'run_id' => 'host-4' ) );
+agents_api_smoke_assert_equals( array( 'TASK_STATE_CANCELED', 'TASK_STATE_WORKING' ), array( $state_of( 'host-3' ), $state_of( 'host-4' ) ), 'a new turn ends the run it left paused', $failures, $passes );
+
+$listed = AgentsAPI\Core\Database\Chat\agents_list_tasks( array( 'agent' => 'demo-agent', 'protocolVersion' => '1.0', 'contextId' => 'session-host' ) );
+agents_api_smoke_assert_equals( 4, $listed['totalSize'] ?? null, 'list-tasks lists each run as a 1.0 task', $failures, $passes );
+AgentsAPI\Core\Database\Chat\agents_cancel_task( array( 'agent' => 'demo-agent', 'id' => 'host-4' ) );
+agents_api_smoke_assert_equals( array( true, 'cancelled' ), array( $set_status( $next, 'running' )['cancelled'] ?? null, $set_status( $next, 'completed' )['status'] ?? null ), 'cancel-task reaches the host through its status writes', $failures, $passes );
+$GLOBALS['__agents_api_smoke_user_id'] = 456;
+agents_api_smoke_assert_equals( 'agents_a2a_task_not_found', $state_of( 'host-1' ), 'another user cannot read the task', $failures, $passes );
+
 agents_api_smoke_finish( 'chat run write', $failures, $passes );

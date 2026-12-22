@@ -322,6 +322,11 @@ Run the ability with GET at
 `?input[agent]=support-agent&input[pageSize]=20`, with the brackets URL-encoded).
 The response contains `tasks`, `nextPageToken`, `pageSize` and `totalSize`.
 
+With `protocolVersion` set to `1.0`, the ability returns what a 1.0 `ListTasks`
+request does: the caller's own turns, with the `status` and `includeArtifacts`
+params. `agents/get-task` and `agents/cancel-task` take `agent` and `id` and
+return the 1.0 `Task`, for a host that serves A2A on the site's behalf.
+
 For a channel-owned session, `metadata.channel` identifies the channel and its
 immediate parent (for example, a Discord server):
 
