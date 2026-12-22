@@ -644,6 +644,10 @@ function agents_chat_input_schema(): array {
 				'type'        => 'string',
 				'description' => 'User-side text shorthand for the agent to respond to. Required when input_messages is empty.',
 			),
+			'model'                 => array(
+				'type'        => array( 'string', 'null' ),
+				'description' => 'Optional model ID for this turn only. Omit it to use the agent\'s configured model.',
+			),
 			'mentions'              => agents_chat_mentions_schema(),
 			'input_messages'        => array(
 				'type'        => 'array',

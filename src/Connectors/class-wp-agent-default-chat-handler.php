@@ -539,12 +539,16 @@ class WP_Agent_Default_Chat_Handler {
 			$permitted = ! is_wp_error( $principal )
 				&& \WP_Agent_Capability_Scope::run( $ceiling, static fn(): bool => current_user_can( 'manage_options' ) );
 		}
+		if ( 'model' === $field && $agent instanceof \WP_Agent ) {
+			$permitted = $permitted || in_array( $input['model'] ?? null, array_column( $agent->get_models()['models'], 'id' ), true );
+		}
 
 		/**
 		 * Filters whether chat input may override a runtime setting.
 		 *
-		 * Provider and model default to callers with `manage_options`. `max_turns`
-		 * may always lower the agent's limit; return true to let it exceed it.
+		 * Provider and model default to callers with `manage_options`; anyone who
+		 * can chat may pick a model the agent offers. `max_turns` may always
+		 * lower the agent's limit; return true to let it exceed it.
 		 *
 		 * @param bool                $permitted Whether the override is permitted.
 		 * @param string              $field     `provider`, `model`, or `max_turns`.

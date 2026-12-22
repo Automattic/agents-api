@@ -1045,6 +1045,14 @@ namespace {
 	AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( $override_input );
 	remove_filter( 'agents_chat_runtime_override_permission', $permit_override );
 	agents_api_smoke_assert_equals( 'explicit-model', $GLOBALS['__adapter_smoke']['model']->model_id ?? '', 'a host can permit runtime overrides', $failures, $passes );
+	$offer_model = static fn(): array => array( 'models' => array( array( 'id' => 'explicit-model', 'name' => 'Explicit' ) ) );
+	add_filter( 'wp_agent_models', $offer_model );
+	foreach ( array( 'explicit-model' => 'explicit-model', 'unlisted-model' => 'profile-model' ) as $picked => $expected ) {
+		$reset_provider();
+		AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'model' => $picked ) + $override_input );
+		agents_api_smoke_assert_equals( array( 'profile-provider', $expected ), array( $GLOBALS['__adapter_smoke']['model']->provider_id ?? '', $GLOBALS['__adapter_smoke']['model']->model_id ?? '' ), 'other callers can pick only a model the agent offers: ' . $picked, $failures, $passes );
+	}
+	remove_filter( 'wp_agent_models', $offer_model );
 
 	echo "\n[2b1] Caller max_turns stays within the agent limit:\n";
 	$turn_config = array( 'provider' => 'fake-provider', 'model' => 'fake-model', 'tools' => array( 'kitchen/lookup' ), 'max_turns' => 3 );
