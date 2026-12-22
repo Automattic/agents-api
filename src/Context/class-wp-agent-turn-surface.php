@@ -25,6 +25,10 @@ final class WP_Agent_Turn_Surface {
 		$channel  = null === $session ? null : \AgentsAPI\AI\Connectors\agents_a2a_task_channel( $session, $channels );
 		if ( null !== $channel ) {
 			$surface['channel'] = $channel;
+			$site_url           = self::one_line( $channels[ \AgentsAPI\AI\agents_api_numeric_to_int( $channel['id'] ) ]['site_url'] ?? null );
+			if ( '' !== $site_url ) {
+				$surface['channel']['site_url'] = $site_url;
+			}
 			$title              = self::one_line( $session['title'] ?? null );
 			if ( '' !== $title ) {
 				$surface['thread_title'] = $title;
@@ -92,7 +96,9 @@ final class WP_Agent_Turn_Surface {
 			static fn( string $part ): bool => '' !== $part
 		);
 
-		return 'You are replying in ' . $label . ( array() === $parts ? '' : ': ' . implode( ' > ', $parts ) ) . '.';
+		$site_url = self::one_line( $channel['site_url'] ?? null );
+		return 'You are replying in ' . $label . ( array() === $parts ? '' : ': ' . implode( ' > ', $parts ) ) . '.'
+			. ( '' === $site_url ? '' : ' This channel is about ' . $site_url );
 	}
 
 	/** @param mixed $value Raw client identifier. */

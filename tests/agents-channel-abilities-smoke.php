@@ -524,6 +524,21 @@ $space = $run( 'create-channel', array( 'name' => 'Studio', 'agent' => 'bot-a' )
 $team = $run( 'create-channel', array( 'name' => 'team', 'agent' => 'bot-a', 'parent_id' => $space['id'] ) )['channel'];
 $assert( array( '', 'members', 1, $space['id'] ), array( $team['connector'], $team['visibility'], $team['created_by'], $team['parent_id'] ), 'creator owns a members-only native child channel' );
 $team_scope = $member_scope( 'channel', $team['id'] );
+
+// A channel can be about a site, here or elsewhere.
+$assert( null, $team['site_url'], 'a channel is about no site by default' );
+$assert( 'agents_channel_invalid_site', $run( 'create-channel', array( 'name' => 'nope', 'agent' => 'bot-a', 'site_url' => 'javascript:alert(1)' ) ), 'the site must be a web address' );
+$shop = $run( 'create-channel', array( 'name' => 'shop', 'agent' => 'bot-a', 'site_url' => 'https://shop.example/' ) )['channel'];
+$assert( 'https://shop.example', $shop['site_url'], 'a channel is created with its site' );
+$assert( array( 'store', 'https://shop.example' ), array_values( array_intersect_key( $run( 'update-channel', array( 'id' => $shop['id'], 'name' => 'store' ) )['channel'], array( 'name' => 1, 'site_url' => 1 ) ) ), 'renaming keeps the site' );
+$assert( 'https://elsewhere.example/blog', $run( 'update-channel', array( 'id' => $shop['id'], 'site_url' => 'https://elsewhere.example/blog' ) )['channel']['site_url'], 'the site can change' );
+$assert( array( 'https://elsewhere.example/blog' ), array_column( array_filter( $run( 'list-channels' )['channels'], static fn ( array $row ): bool => $row['id'] === $shop['id'] ), 'site_url' ), 'channel lists return the site' );
+$assert( null, $run( 'update-channel', array( 'id' => $shop['id'], 'site_url' => null ) )['channel']['site_url'], 'the site can be cleared' );
+$assert( 'agents_channel_bridged', $run( 'update-channel', array( 'id' => $channel['id'], 'name' => 'mine now' ) ), 'a bridged channel keeps its platform name' );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( 'permission_denied', $run( 'update-channel', array( 'id' => $shop['id'], 'name' => 'nope' ) ), 'only people who manage a channel can update it' );
+$assert( 'permission_denied', $run( 'update-channel', array( 'id' => $shop['id'], 'name' => 'nope' ) + $bot_a ), 'agents cannot update channels' );
+$GLOBALS['channel_smoke_user'] = 1;
 $team_roster = $run( 'list-members', $team_scope )['members'];
 $assert( array( 'user:1', 'agent:bot-a', 'always' ), array( $team_roster[0]['member'], $team_roster[1]['member'], $team_roster[1]['policy']['respond'] ), 'creator and agent join the channel' );
 $assert( true, $run( 'update-member', $team_scope + array( 'operation' => 'set', 'member' => 'user:2' ) )['success'] ?? false, 'creator adds Bob' );

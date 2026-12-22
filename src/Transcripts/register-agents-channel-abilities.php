@@ -36,6 +36,11 @@ add_action(
 			'minimum' => 0,
 		);
 		$external = $string + array( 'maxLength' => 191 );
+		$site_url = array(
+			'type'        => array( 'string', 'null' ),
+			'maxLength'   => 255,
+			'description' => 'URL of the site the channel is about, on this WordPress or elsewhere, or null. Gives nobody access to that site.',
+		);
 		$channel  = agents_channel_object_schema(
 			array(
 				'id'                => $id,
@@ -49,6 +54,7 @@ add_action(
 					'description' => 'WordPress user who created a native channel, or 0.',
 				),
 				'name'              => $string,
+				'site_url'          => $site_url,
 				'metadata'          => $metadata,
 				'last_activity_gmt' => array( 'type' => array( 'string', 'null' ) ),
 			)
@@ -112,6 +118,7 @@ add_action(
 							'default'     => 'members',
 							'description' => 'members: only members can read and post. site: anyone who can read the site.',
 						),
+						'site_url'   => $site_url,
 						'members'    => array(
 							'type'        => 'array',
 							'items'       => $string + array( 'pattern' => '^user:[1-9][0-9]*$' ),
@@ -125,6 +132,26 @@ add_action(
 				'callback'      => 'agents_create_channel',
 				'write'         => true,
 				'permission'    => 'agents_create_channel_permission',
+			),
+			'agents/update-channel'            => array(
+				'label'         => 'Update Channel',
+				'description'   => 'Change the fields given and keep the rest. Only native channels can change name and visibility.',
+				'input_schema'  => agents_channel_object_schema(
+					array(
+						'id'         => $id,
+						'name'       => $string + array(
+							'minLength' => 1,
+							'maxLength' => 255,
+						),
+						'visibility' => $string + array( 'enum' => array( 'members', 'site' ) ),
+						'site_url'   => $site_url,
+					),
+					array( 'id' )
+				),
+				'output_schema' => $output,
+				'callback'      => 'agents_update_channel',
+				'write'         => true,
+				'permission'    => 'agents_update_channel_permission',
 			),
 			'agents/list-channels'             => array(
 				'label'         => 'List Channels',
@@ -274,6 +301,10 @@ function agents_create_channel( array $input ) {
 			return new \WP_Error( 'agents_channel_invalid_parent', 'The parent must be a native channel you can read.', array( 'status' => 400 ) );
 		}
 	}
+	$site_url = agents_channel_site_url( $input['site_url'] ?? null );
+	if ( is_wp_error( $site_url ) ) {
+		return $site_url;
+	}
 	$visibility = agents_conversation_sessions_string_value( $input['visibility'] ?? WP_Agent_Channel_Store::VISIBILITY_MEMBERS );
 	$kind       = agents_conversation_sessions_string_value( $input['kind'] ?? 'channel' );
 	$channel    = $store->create_native_channel( agents_conversation_sessions_string_value( $input['name'] ?? '' ), $kind, $parent_id, $visibility, $principal->acting_user_id );
@@ -282,11 +313,84 @@ function agents_create_channel( array $input ) {
 		return new \WP_Error( 'agents_channel_record_failed', 'The channel could not be created.' );
 	}
 	$id = (string) agents_conversation_sessions_int_value( $channel['id'] );
+	if ( '' !== $site_url ) {
+		if ( ! $store->set_site_url( (int) $id, $site_url ) ) {
+			return new \WP_Error( 'agents_channel_record_failed', 'The channel was created without its site.' );
+		}
+		$channel['site_url'] = $site_url;
+	}
 	foreach ( array_unique( $members ) as $member ) {
 		$roster->update( 'channel', $id, $member, array() );
 	}
 	$roster->update( 'channel', $id, 'agent:' . $agent, array( 'respond' => 'always' ) );
 	return array( 'channel' => $channel );
+}
+
+/**
+ * People who can manage a channel's members can update it. Agent tokens can't.
+ *
+ * @param array<string,mixed> $input Ability input.
+ */
+function agents_update_channel_permission( array $input ): bool {
+	$principal = agents_conversation_sessions_principal( $input );
+	return null !== $principal && WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN !== $principal->auth_source && ! is_wp_error(
+		agents_member_scope(
+			array(
+				'scope' => array(
+					'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
+					'id'   => $input['id'] ?? '',
+				),
+			) + $input,
+			true
+		)
+	);
+}
+
+/**
+ * Change a channel's name, visibility or site.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_update_channel( array $input ): array|\WP_Error {
+	$store = WP_Agent_Channel_Owner_Access::store();
+	if ( null === $store ) {
+		return agents_channel_store_unavailable();
+	}
+	if ( ! agents_update_channel_permission( $input ) ) {
+		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
+	}
+	$id      = agents_conversation_sessions_int_value( $input['id'] );
+	$channel = $store->get_channel( $id );
+	$name    = isset( $input['name'] ) ? trim( agents_conversation_sessions_string_value( $input['name'] ) ) : null;
+	if ( '' === $name ) {
+		return new \WP_Error( 'agents_channel_invalid_name', 'A channel needs a name.', array( 'status' => 400 ) );
+	}
+	if ( ( null !== $name || isset( $input['visibility'] ) ) && '' !== ( $channel['connector'] ?? null ) ) {
+		return new \WP_Error( 'agents_channel_bridged', 'A bridged channel takes its name and access from its platform.', array( 'status' => 400 ) );
+	}
+	$site_url = agents_channel_site_url( $input['site_url'] ?? null );
+	if ( is_wp_error( $site_url ) ) {
+		return $site_url;
+	}
+	$saved = ( null === $name || $store->set_name( $id, $name ) )
+		&& ( ! isset( $input['visibility'] ) || $store->set_visibility( $id, agents_conversation_sessions_string_value( $input['visibility'] ) ) )
+		&& ( ! array_key_exists( 'site_url', $input ) || $store->set_site_url( $id, $site_url ) );
+	$channel = $saved ? $store->get_channel( $id ) : null;
+	return null === $channel ? new \WP_Error( 'agents_channel_record_failed', 'The channel could not be updated.' ) : array( 'channel' => $channel );
+}
+
+/**
+ * Validate the address of the site a channel is about.
+ *
+ * @param mixed $value Submitted URL, or null for none.
+ * @return string|\WP_Error URL without a trailing slash, or empty for none.
+ */
+function agents_channel_site_url( mixed $value ): string|\WP_Error {
+	$url = rtrim( trim( agents_conversation_sessions_string_value( $value ) ), '/' );
+	return '' === $url || ( strlen( $url ) <= 255 && 1 === preg_match( '~^https?://[^\s/?#@"<>]+(/[^\s?#"<>]*)?$~iu', $url ) )
+		? $url
+		: new \WP_Error( 'agents_channel_invalid_site', 'The site must be an http or https URL without a login, query or fragment.', array( 'status' => 400 ) );
 }
 
 /**

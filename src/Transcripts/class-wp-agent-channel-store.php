@@ -12,7 +12,7 @@ namespace AgentsAPI\Core\Database\Chat;
 final class WP_Agent_Channel_Store {
 	public const TABLE_SUFFIX              = 'agents_api_channels';
 	public const PARTICIPANTS_TABLE_SUFFIX = 'agents_api_channel_participants';
-	public const SCHEMA_VERSION            = '3';
+	public const SCHEMA_VERSION            = '4';
 	public const VISIBILITY_MEMBERS        = 'members';
 	public const VISIBILITY_SITE           = 'site';
 	public const SCHEMA_VERSION_OPTION     = 'agents_api_channels_schema_version';
@@ -65,6 +65,30 @@ final class WP_Agent_Channel_Store {
 		$prepared = $this->db->prepare( "UPDATE %i SET visibility = %s, updated_gmt = %s WHERE id = %d AND connector = ''", $this->table_name(), $visibility, gmdate( 'Y-m-d H:i:s' ), $id );
 		$updated  = null === $prepared ? false : $this->db->query( $prepared );
 		return is_int( $updated ) && $updated > 0;
+	}
+
+	/**
+	 * Rename a native channel. Bridged channels take their name from their platform.
+	 *
+	 * @param int    $id   Channel ID.
+	 * @param string $name Display name.
+	 */
+	public function set_name( int $id, string $name ): bool {
+		$prepared = $this->db->prepare( "UPDATE %i SET name = %s, updated_gmt = %s WHERE id = %d AND connector = ''", $this->table_name(), $name, gmdate( 'Y-m-d H:i:s' ), $id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $prepared && false !== $this->db->query( $prepared );
+	}
+
+	/**
+	 * Set the site a channel is about. It gives nobody access to that site.
+	 *
+	 * @param int    $id       Channel ID.
+	 * @param string $site_url Site URL, or empty for none.
+	 */
+	public function set_site_url( int $id, string $site_url ): bool {
+		$prepared = $this->db->prepare( 'UPDATE %i SET site_url = %s, updated_gmt = %s WHERE id = %d', $this->table_name(), $site_url, gmdate( 'Y-m-d H:i:s' ), $id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $prepared && false !== $this->db->query( $prepared );
 	}
 
 	/** @return list<int> Native channels every site user can read. */
@@ -168,6 +192,7 @@ final class WP_Agent_Channel_Store {
  visibility varchar(10) NOT NULL DEFAULT 'members',
  created_by bigint(20) unsigned NOT NULL DEFAULT 0,
  name varchar(255) NOT NULL DEFAULT '',
+ site_url varchar(255) NOT NULL DEFAULT '',
  metadata longtext NOT NULL,
  created_gmt datetime NOT NULL,
  updated_gmt datetime NOT NULL,
@@ -291,6 +316,8 @@ final class WP_Agent_Channel_Store {
 		$row['id']         = agents_conversation_sessions_int_value( $row['id'] );
 		$row['parent_id']  = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
 		$row['created_by'] = agents_conversation_sessions_int_value( $row['created_by'] ?? 0 );
+		$site_url          = agents_conversation_sessions_string_value( $row['site_url'] ?? '' );
+		$row['site_url']   = '' === $site_url ? null : $site_url;
 		$metadata          = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
 		$row['metadata']   = is_array( $metadata ) ? $metadata : array();
 		return agents_conversation_sessions_array_value( $row );
