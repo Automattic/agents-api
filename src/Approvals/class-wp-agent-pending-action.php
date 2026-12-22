@@ -296,7 +296,7 @@ class WP_Agent_Pending_Action {
 		try {
 			return WP_Agent_Pending_Action_Status::normalize( $value );
 		} catch ( \InvalidArgumentException $error ) {
-			throw new \InvalidArgumentException( 'invalid_ai_pending_action: status must be pending, accepted, rejected, expired, or deleted', 0, $error );
+			throw new \InvalidArgumentException( 'invalid_ai_pending_action: status must be pending, applying, accepted, rejected, expired, deleted, or failed', 0, $error );
 		}
 	}
 

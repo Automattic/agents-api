@@ -9,7 +9,9 @@
 namespace AgentsAPI\AI\Abilities;
 
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action;
+use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Receipt;
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Store;
+use AgentsAPI\AI\Approvals\WP_Agent_Table_Pending_Action_Store;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -49,6 +51,31 @@ class WP_Agent_Ability_Lifecycle_Bridge {
 	public const ACTION_ABILITY_EXECUTED     = 'agents_api_ability_executed';
 	public const FILTER_PRE_EXECUTE_DECISION = 'agents_api_ability_pre_execute_decision';
 	public const FILTER_PENDING_ACTION_STORE = 'wp_agent_pending_action_store';
+
+	/**
+	 * Receipt for the approved action being applied, if any.
+	 *
+	 * @var WP_Agent_Pending_Action_Receipt|null
+	 */
+	private static ?WP_Agent_Pending_Action_Receipt $receipt = null;
+
+	/**
+	 * Apply an approved action. The gate lets the one call it was approved for through.
+	 *
+	 * @template T
+	 * @param WP_Agent_Pending_Action_Receipt $receipt  Receipt for the approved action.
+	 * @param callable():T                    $callback Applies the action.
+	 * @return T Callback result.
+	 */
+	public static function run_approved( WP_Agent_Pending_Action_Receipt $receipt, callable $callback ) {
+		$outer         = self::$receipt;
+		self::$receipt = $receipt;
+		try {
+			return $callback();
+		} finally {
+			self::$receipt = $outer;
+		}
+	}
 
 	/**
 	 * Register lifecycle-filter handlers with WordPress.
@@ -120,11 +147,16 @@ class WP_Agent_Ability_Lifecycle_Bridge {
 	 * - A `WP_Agent_Pending_Action` instance the host already minted.
 	 * - An array shape `WP_Agent_Pending_Action::from_array()` accepts.
 	 *
-	 * On a non-null decision the bridge mints (when needed), best-effort stages
-	 * through {@see self::FILTER_PENDING_ACTION_STORE}, and returns the canonical
+	 * On a non-null decision the bridge mints (when needed), saves through
+	 * {@see self::FILTER_PENDING_ACTION_STORE}, and returns the canonical
 	 * `approval_required` envelope so
 	 * `WP_Agent_Conversation_Loop::mediate_tool_calls()` can surface it as an
-	 * approval pause instead of running the call.
+	 * approval pause instead of running the call. When there is no store or
+	 * saving fails, the call does not run and gets an error instead.
+	 *
+	 * With the built-in store, accepting the action runs the ability with the
+	 * action's `apply_input`, which an array decision may leave out to use the
+	 * call's input. {@see self::run_approved()} lets that call through here.
 	 *
 	 * Sentinel pass-through is honored: when another consumer already
 	 * short-circuited the filter (so `$pre` is not a `WP_Filter_Sentinel`), the
@@ -134,7 +166,7 @@ class WP_Agent_Ability_Lifecycle_Bridge {
 	 * @param string $ability_name Ability name.
 	 * @param mixed  $input        Raw input passed to execute().
 	 * @param object $ability      `WP_Ability` instance.
-	 * @return mixed Original `$pre`, or the approval_required envelope on short-circuit.
+	 * @return mixed Original `$pre`, the approval_required envelope, or a WP_Error when the action was not saved.
 	 */
 	public static function gate_pre_execute( $pre, string $ability_name, $input, $ability ) {
 		if ( ! ( $pre instanceof \WP_Filter_Sentinel ) ) {
@@ -145,20 +177,34 @@ class WP_Agent_Ability_Lifecycle_Bridge {
 			return $pre;
 		}
 
+		if ( null !== self::$receipt && self::$receipt->consume( $ability_name, $input ) ) {
+			return $pre;
+		}
+
 		$decision = apply_filters( self::FILTER_PRE_EXECUTE_DECISION, null, $ability_name, $input, $ability );
 		if ( null === $decision ) {
 			return $pre;
 		}
 
-		$decision_array = is_array( $decision ) ? self::string_keyed_array( $decision ) : array();
+		$decision_array = is_array( $decision ) ? self::string_keyed_array( $decision ) + array( 'apply_input' => $input ) : array();
 
 		$pending = $decision instanceof WP_Agent_Pending_Action
 			? $decision
 			: WP_Agent_Pending_Action::from_array( $decision_array );
 
 		$store = apply_filters( self::FILTER_PENDING_ACTION_STORE, null );
-		if ( $store instanceof WP_Agent_Pending_Action_Store ) {
-			$store->store( $pending );
+		if ( ! $store instanceof WP_Agent_Pending_Action_Store ) {
+			return new \WP_Error( 'agents_approval_no_store', 'This call needs approval, but no pending action store is available. It was not run.', array( 'status' => 500 ) );
+		}
+		if ( $store instanceof WP_Agent_Table_Pending_Action_Store ) {
+			$saved = $store->store_ability_call( $pending, $ability_name );
+			// The store fills in who raised the action.
+			$pending = $saved ? ( $store->get( $pending->get_action_id(), true ) ?? $pending ) : $pending;
+		} else {
+			$saved = $store->store( $pending );
+		}
+		if ( ! $saved ) {
+			return new \WP_Error( 'agents_approval_not_saved', 'This call needs approval, but the pending action could not be saved. It was not run.', array( 'status' => 500 ) );
 		}
 
 		// A host that hands the bridge a raw decision array may attach the
