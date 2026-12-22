@@ -192,40 +192,42 @@ final class WP_Agent_Conversation_Member_Store {
 	}
 
 	/**
-	 * Resolve the closest non-empty roster. Policies for its agents inherit
-	 * field by field from matching rows at broader scopes.
+	 * Resolve who is in a conversation. A thread adds members to its channel's; a
+	 * channel with its own members doesn't take in its parent's. Agent policies
+	 * inherit field by field from matching rows at broader scopes.
 	 *
 	 * @param list<array{type:string,id:string}> $scopes Most specific first (session, thread, channel as applicable).
-	 * @param string                             $solo_agent Starting agent for a 1:1 session with no configured roster.
-	 * @param array{type:string,id:string}|null $roster_scope Receives the scope of the effective explicit roster.
+	 * @param string                             $starter Agent the session was started with. It is always a member, and answers every message unless a policy says otherwise.
+	 * @param array{type:string,id:string}|null $roster_scope Receives the closest scope with explicit members.
 	 * @return list<array{member:string,policy?:array<string,mixed>}>|null Null on read failure.
 	 */
-	public function resolve( array $scopes, string $solo_agent = '', ?array &$roster_scope = null ): ?array {
-		$roster = array();
-		$layers = array();
+	public function resolve( array $scopes, string $starter = '', ?array &$roster_scope = null ): ?array {
+		$channel = array();
+		$thread  = array();
+		$layers  = array();
 		foreach ( $scopes as $scope ) {
 			$local = $this->local_members( $scope['type'], $scope['id'] );
 			if ( null === $local ) {
 				return null;
 			}
-			if ( array() !== $local ) {
-				if ( array() === $roster ) {
-					$roster       = array_keys( $local );
-					$roster_scope = $scope;
-				}
-				$layers[] = $local;
+			if ( array() === $local ) {
+				continue;
+			}
+			$roster_scope ??= $scope;
+			$layers[]       = $local;
+			if ( 'session' === $scope['type'] ) {
+				$thread = array_keys( $local );
+			} elseif ( array() === $channel ) {
+				$channel = array_keys( $local );
 			}
 		}
-		$default = self::site_policy();
-		if ( array() === $roster && WP_Agent_Response_Policy::is_member( 'agent:' . $solo_agent ) ) {
-			return array(
-				array(
-					'member' => 'agent:' . $solo_agent,
-					'policy' => WP_Agent_Response_Policy::with_defaults( array( 'respond' => 'always' ) + $default ),
-				),
-			);
+		$starter = 'agent:' . $starter;
+		$roster  = array_unique( array_merge( $channel, $thread ) );
+		if ( WP_Agent_Response_Policy::is_member( $starter ) && ! in_array( $starter, $roster, true ) ) {
+			array_unshift( $roster, $starter );
 		}
 
+		$default = self::site_policy();
 		$members = array();
 		foreach ( $roster as $member ) {
 			$entry = array( 'member' => $member );
@@ -233,6 +235,9 @@ final class WP_Agent_Conversation_Member_Store {
 				$policy = array();
 				foreach ( $layers as $layer ) {
 					$policy += $layer[ $member ] ?? array();
+				}
+				if ( $starter === $member ) {
+					$policy += array( 'respond' => 'always' );
 				}
 				$entry['policy'] = WP_Agent_Response_Policy::with_defaults( $policy + $default );
 			}

@@ -624,6 +624,35 @@ $GLOBALS['channel_smoke_user'] = 3;
 $assert( false, in_array( $team['id'], array_column( $run( 'list-channels' )['channels'], 'id' ), true ), 'Carol does not see #team' );
 $assert( 'agents_conversation_session_owner_forbidden', $run( 'get-conversation-session', array( 'session_id' => $thread ) + $team_owner ), 'Carol cannot read the thread' );
 
+// Adding a member never changes who else is in a conversation or how they answer.
+$GLOBALS['channel_smoke_user'] = 1;
+$with_a  = array( 'agent' => 'bot-a' );
+$start   = static fn ( array $input ): string => $run( 'create-conversation-session', $input )['session']['session_id'];
+$add     = static fn ( string $session, string $member ) => $run( 'update-member', $member_scope( 'session', $session ) + array( 'operation' => 'set', 'member' => $member ) );
+$answers = static function ( string $session, array $input = array() ) use ( $run ): array|string {
+	$result = $run( 'chat', $input + array( 'session_id' => $session, 'message' => 'Hello' ) );
+	return $result instanceof WP_Error ? $result->get_error_code() : array_column( $result['responders'], 'agent_slug' );
+};
+$no_bots = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $run( 'create-channel', array( 'name' => 'no-bots' ) )['channel']['id'] ) );
+$one_bot = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $run( 'create-channel', array( 'name' => 'one-bot' ) + $with_a )['channel']['id'] ) );
+foreach ( array( 'agent:bot-b', 'user:2' ) as $member ) {
+	$chat = $start( $with_a );
+	$add( $chat, $member );
+	$assert( array( 'bot-a' ), $answers( $chat, $with_a ), "one-to-one chat: its agent keeps answering after $member is added" );
+}
+$assert( array( 'bot-a' ), $answers( $start( $with_a + $no_bots ) ), 'an agent answers in a thread started with it, in a channel without agents' );
+$chat = $start( $one_bot );
+$add( $chat, 'agent:bot-b' );
+$assert( array( 'bot-a' ), $answers( $chat ), 'a thread keeps its channel members when it gets its own' );
+$run( 'update-member', $member_scope( 'session', $chat ) + $set_a + array( 'policy' => array( 'respond' => 'never' ) ) );
+$assert( array(), $answers( $chat ), 'a channel agent can be silenced in one thread' );
+$sub = $run( 'create-channel', array( 'name' => 'private-sub', 'parent_id' => (int) $one_bot['session_owner']['key'] ) )['channel']['id'];
+$run( 'update-member', $member_scope( 'channel', $one_bot['session_owner']['key'] ) + array( 'operation' => 'set', 'member' => 'user:2' ) );
+$sub_thread = $start( array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $sub ) ) );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( false, in_array( $sub, array_column( $run( 'list-channels' )['channels'], 'id' ), true ), 'a sub-channel with its own members stays closed to its parent' );
+$assert( 'agents_chat_agent_required', $answers( $sub_thread ), 'and nobody outside it can post in its threads' );
+
 $GLOBALS['channel_smoke_user'] = 1;
 $event_session = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
 $event_scope = $member_scope( 'session', $event_session );

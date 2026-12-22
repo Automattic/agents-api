@@ -209,11 +209,7 @@ function agents_list_members( array $input ): array|\WP_Error {
 	}
 
 	$scopes  = agents_member_context_scopes( $context );
-	$channel = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'];
-	$solo    = ! $channel || 'direct' === ( WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $context['owner']['key'] )['kind'] ?? null )
-		? agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' )
-		: '';
-	$members = $store->resolve( $scopes, $solo );
+	$members = $store->resolve( $scopes, agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' ) );
 	if ( null === $members ) {
 		return agents_member_store_unavailable();
 	}
