@@ -66,7 +66,7 @@ the substrate can match their own components against it.
 
 | Capability | Agents API primitive | Contract | Detail |
 |---|---|---|---|
-| Human-in-the-loop approvals | Pending action primitives (`WP_Agent_Pending_Action`, store, resolver, handler) | [`src/Approvals/`](../src/Approvals/) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
+| Human-in-the-loop approvals | Pending action primitives (`WP_Agent_Pending_Action`, handler) with a built-in store and resolver | [`src/Approvals/`](../src/Approvals/) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
 | Consent decisions | `WP_Agent_Consent_Policy` | [`src/Consent/class-wp-agent-consent-policy.php`](../src/Consent/class-wp-agent-consent-policy.php) | [Auth, Consent, Context, and Memory](auth-consent-context-memory.md) |
 
 ## Orchestration and registration
@@ -89,6 +89,9 @@ filter, so a consumer plugs in its own backend without forking:
 | `wp_agent_conversation_store` | Transcript / session backend |
 | `wp_agent_memory_store` | Memory backend |
 | `wp_agent_pending_action_store` | Approval queue backend |
+| `wp_agent_pending_action_resolver` | How a decision on an action is carried out |
+| `wp_agent_pending_action_handlers` | Handlers that apply an action, keyed by `kind` |
+| `agents_api_enable_default_store` | Turn off a built-in store by name, such as `approvals` |
 | `wp_agent_execution_targets` | Task executor target declarations |
 | `wp_agent_task_handler` | Task executor dispatch handler |
 | `wp_agent_task_run_status_handler` | Task run status backend |

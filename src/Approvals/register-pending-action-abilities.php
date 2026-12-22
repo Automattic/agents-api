@@ -41,7 +41,7 @@ add_action(
 		$abilities = array(
 			AGENTS_LIST_PENDING_ACTIONS_ABILITY    => array(
 				'label'            => 'List Pending Actions',
-				'description'      => 'List pending action records from the host-provided pending action store.',
+				'description'      => 'List pending action records from the pending action store.',
 				'input_schema'     => agents_pending_action_filters_input_schema(),
 				'output_schema'    => agents_list_pending_actions_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_list_pending_actions',
@@ -49,7 +49,7 @@ add_action(
 			),
 			AGENTS_SUMMARY_PENDING_ACTIONS_ABILITY => array(
 				'label'            => 'Summarize Pending Actions',
-				'description'      => 'Summarize pending action records from the host-provided pending action store.',
+				'description'      => 'Summarize pending action records from the pending action store.',
 				'input_schema'     => agents_pending_action_filters_input_schema(),
 				'output_schema'    => array( 'type' => 'object' ),
 				'execute_callback' => __NAMESPACE__ . '\\agents_summary_pending_actions',
@@ -57,7 +57,7 @@ add_action(
 			),
 			AGENTS_GET_PENDING_ACTION_ABILITY      => array(
 				'label'            => 'Get Pending Action',
-				'description'      => 'Fetch one pending action record from the host-provided pending action store.',
+				'description'      => 'Fetch one pending action record from the pending action store.',
 				'input_schema'     => agents_get_pending_action_input_schema(),
 				'output_schema'    => agents_get_pending_action_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_get_pending_action',
@@ -65,7 +65,7 @@ add_action(
 			),
 			AGENTS_RESOLVE_PENDING_ACTION_ABILITY  => array(
 				'label'            => 'Resolve Pending Action',
-				'description'      => 'Accept or reject a pending action through the host-provided pending action resolver.',
+				'description'      => 'Accept or reject a pending action through the pending action resolver.',
 				'input_schema'     => agents_resolve_pending_action_input_schema(),
 				'output_schema'    => agents_resolve_pending_action_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_resolve_pending_action',
@@ -103,7 +103,7 @@ add_action(
 );
 
 /**
- * Discover the host-provided pending action store.
+ * Discover the pending action store.
  *
  * @param array<string,mixed> $input Ability input.
  * @return WP_Agent_Pending_Action_Store|null
@@ -115,7 +115,7 @@ function agents_get_pending_action_store( array $input = array() ): ?WP_Agent_Pe
 }
 
 /**
- * Discover the host-provided pending action resolver.
+ * Discover the pending action resolver.
  *
  * @param array<string,mixed> $input Ability input.
  * @return WP_Agent_Pending_Action_Resolver|null
@@ -138,6 +138,10 @@ function agents_list_pending_actions( array $input ) {
 		return agents_pending_action_no_store_error();
 	}
 
+	if ( $store instanceof WP_Agent_Table_Pending_Action_Store ) {
+		return array( 'actions' => agents_pending_action_visible_list( $store, agents_pending_action_filters( $input ) ) );
+	}
+
 	$actions = array();
 	foreach ( $store->list( agents_pending_action_filters( $input ) ) as $action ) {
 		$actions[] = $action->to_array();
@@ -158,7 +162,15 @@ function agents_summary_pending_actions( array $input ) {
 		return agents_pending_action_no_store_error();
 	}
 
-	return $store->summary( agents_pending_action_filters( $input ) );
+	$filters = agents_pending_action_filters( $input );
+	if ( $store instanceof WP_Agent_Table_Pending_Action_Store ) {
+		$viewer = agents_pending_action_viewer();
+		if ( ! $viewer['manages'] ) {
+			$filters['user_id'] = $viewer['person'];
+		}
+	}
+
+	return $store->summary( $filters );
 }
 
 /**
@@ -178,7 +190,17 @@ function agents_get_pending_action( array $input ) {
 		return agents_pending_action_no_store_error();
 	}
 
-	$action = $store->get( $action_id, (bool) ( $input['include_resolved'] ?? false ) );
+	$include_resolved = (bool) ( $input['include_resolved'] ?? false );
+	if ( $store instanceof WP_Agent_Table_Pending_Action_Store ) {
+		$record  = $store->find( $action_id );
+		$viewer  = agents_pending_action_viewer();
+		$visible = null !== $record
+			&& ( $include_resolved || ! WP_Agent_Pending_Action_Status::is_terminal( $record['action']->get_status() ) )
+			&& WP_Agent_Default_Pending_Action_Resolver::can_view( $record, $viewer['person'], $viewer['manages'] );
+		return array( 'action' => $visible ? agents_pending_action_public_array( $record['action'] ) : null );
+	}
+
+	$action = $store->get( $action_id, $include_resolved );
 
 	return array( 'action' => null === $action ? null : $action->to_array() );
 }
@@ -232,13 +254,11 @@ function agents_resolve_pending_action( array $input ) {
 		);
 	}
 
-	$result = $resolver->resolve_pending_action(
-		$action_id,
-		$decision,
-		$actor,
-		$payload,
-		$context
-	);
+	$resolve = static fn() => $resolver->resolve_pending_action( $action_id, $decision, $actor, $payload, $context );
+	// The built-in resolver checks and uses the person's capabilities, so keep the principal's limits.
+	$result = $resolver instanceof WP_Agent_Default_Pending_Action_Resolver
+		? \WP_Agent_Capability_Scope::run( $principal->capability_ceiling, $resolve )
+		: $resolve();
 
 	if ( is_wp_error( $result ) ) {
 		return $result;
@@ -287,17 +307,92 @@ function agents_pending_action_execution_principal(): ?WP_Agent_Execution_Princi
 }
 
 /**
+ * Who is reading the built-in store, from server-side state only.
+ *
+ * @return array{person:int,manages:bool} Person is 0 for agents, tokens, automation and visitors.
+ */
+function agents_pending_action_viewer(): array {
+	$principal = agents_pending_action_execution_principal();
+	$person    = null === $principal
+		? get_current_user_id()
+		: WP_Agent_Default_Pending_Action_Resolver::person_id( WP_Agent_Resolution_Actor::from_principal( $principal ) );
+
+	return array(
+		'person'  => $person,
+		'manages' => $person > 0 && \WP_Agent_Capability_Scope::run( $principal?->capability_ceiling, static fn() => current_user_can( 'manage_options' ) ),
+	);
+}
+
+/**
+ * List the actions in the built-in store that the caller may decide or raised.
+ *
+ * @param WP_Agent_Table_Pending_Action_Store $store   Built-in store.
+ * @param array<string,mixed>                 $filters Store filters.
+ * @return list<array<string,mixed>>
+ */
+function agents_pending_action_visible_list( WP_Agent_Table_Pending_Action_Store $store, array $filters ): array {
+	$viewer = agents_pending_action_viewer();
+	if ( ! $viewer['manages'] ) {
+		$filters['user_id'] = $viewer['person'];
+		return $viewer['person'] > 0 ? array_map( __NAMESPACE__ . '\\agents_pending_action_public_array', array_values( $store->list( $filters ) ) ) : array();
+	}
+
+	// A handler can hide actions from someone who manages the site, so page over what is left.
+	$limit   = is_numeric( $filters['limit'] ?? null ) ? max( 1, min( WP_Agent_Table_Pending_Action_Store::MAX_LIST_LIMIT, (int) $filters['limit'] ) ) : 50;
+	$skip    = is_numeric( $filters['offset'] ?? null ) ? max( 0, (int) $filters['offset'] ) : 0;
+	$actions = array();
+	$page    = array(
+		'limit'  => WP_Agent_Table_Pending_Action_Store::MAX_LIST_LIMIT,
+		'offset' => 0,
+	);
+	do {
+		$records = $store->find_all( $page + $filters );
+		$found   = count( $records );
+		foreach ( $records as $record ) {
+			if ( ! WP_Agent_Default_Pending_Action_Resolver::can_view( $record, $viewer['person'], true ) || $skip-- > 0 ) {
+				continue;
+			}
+			$actions[] = agents_pending_action_public_array( $record['action'] );
+			if ( count( $actions ) === $limit ) {
+				return $actions;
+			}
+		}
+		$page['offset'] += $page['limit'];
+	} while ( $found === $page['limit'] );
+
+	return $actions;
+}
+
+/**
+ * Export an action from the built-in store without its private audit data.
+ *
+ * @param WP_Agent_Pending_Action $action Stored action.
+ * @return array<string,mixed>
+ */
+function agents_pending_action_public_array( WP_Agent_Pending_Action $action ): array {
+	return array_replace( $action->to_array(), array( 'resolution_metadata' => array() ) );
+}
+
+/**
  * Permission gate for pending action abilities.
  *
- * @param array<string,mixed> $input Ability input.
+ * People who can manage the site pass. With the built-in store, so does every
+ * signed-in person, because each action is then checked against them.
+ *
+ * @param array<string,mixed> $input     Ability input.
+ * @param bool                $resolving Whether the call decides an action.
  * @return bool
  */
-function agents_pending_action_permission( array $input ): bool {
-	return (bool) apply_filters(
-		'agents_pending_action_permission',
-		current_user_can( 'manage_options' ),
-		$input
-	);
+function agents_pending_action_permission( array $input, bool $resolving = false ): bool {
+	$allowed = current_user_can( 'manage_options' );
+	if ( ! $allowed ) {
+		$allowed = ( $resolving
+				? agents_get_pending_action_resolver( $input ) instanceof WP_Agent_Default_Pending_Action_Resolver
+				: agents_get_pending_action_store( $input ) instanceof WP_Agent_Table_Pending_Action_Store )
+			&& agents_pending_action_viewer()['person'] > 0;
+	}
+
+	return (bool) apply_filters( 'agents_pending_action_permission', $allowed, $input );
 }
 
 /**
@@ -311,7 +406,7 @@ function agents_pending_action_permission( array $input ): bool {
  * @return bool
  */
 function agents_resolve_pending_action_permission( array $input ): bool {
-	if ( ! agents_pending_action_permission( $input ) ) {
+	if ( ! agents_pending_action_permission( $input, true ) ) {
 		return false;
 	}
 
@@ -432,7 +527,7 @@ function agents_pending_action_filters_input_schema(): array {
 		'properties' => array(
 			'filters' => array(
 				'type'        => 'object',
-				'description' => 'Implementation-defined pending action store filters such as status, kind, workspace, agent, creator, limit, or offset.',
+				'description' => 'Store filters. The built-in store supports status, kind, workspace_type, workspace_id, agent, creator, resolver, created_after, created_before, limit (at most 200) and offset.',
 				'default'     => array(),
 			),
 		),
@@ -519,7 +614,7 @@ function agents_resolve_pending_action_output_schema(): array {
 		'properties' => array(
 			'action_id' => array( 'type' => 'string' ),
 			'decision'  => array( 'type' => 'string' ),
-			'result'    => array(),
+			'result'    => array( 'type' => array( 'object', 'array', 'string', 'number', 'integer', 'boolean', 'null' ) ),
 		),
 	);
 }

@@ -32,6 +32,7 @@ require_once $agents_api_root . 'src/Packages/register-agent-package-artifacts.p
 add_action( 'wp_agent_package_artifacts_init', array( 'WP_Agent_Workspace_Preload_Artifact', 'register' ) );
 require_once $agents_api_root . 'src/Workspace/register-safe-execution-workspace.php';
 require_once $agents_api_root . 'src/Transcripts/register-default-conversation-store.php';
+require_once $agents_api_root . 'src/Approvals/register-default-pending-action-store.php';
 require_once $agents_api_root . 'src/Approvals/register-pending-action-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-conversation-session-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-channel-abilities.php';

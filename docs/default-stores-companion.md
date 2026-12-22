@@ -4,6 +4,9 @@ Issues: https://github.com/Automattic/agents-api/issues/78, https://github.com/A
 
 `agents-api` remains the canonical substrate for contracts, value objects, and provider-neutral runtime seams. Concrete persistence policy belongs outside this repository unless the policy itself becomes a generic contract.
 
+The approval store is separate from this proposal and on by default. See
+[Built-in approval store](connectors-workflows-operations.md#built-in-approval-store).
+
 ## Decision (resolves #235): opt-in default conversation store in canonical
 
 #235 reopened the question of whether canonical should ship a default conversation

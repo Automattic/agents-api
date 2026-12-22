@@ -84,6 +84,7 @@
       "php tests/memory-store-resolver-smoke.php",
       "php tests/ability-lifecycle-bridge-smoke.php",
       "php tests/pre-execute-approval-smoke.php",
+      "php tests/default-approvals-smoke.php",
       "php tests/approval-action-value-shape-smoke.php",
       "php tests/workspace-scope-smoke.php",
       "php tests/safe-execution-workspace-smoke.php",
