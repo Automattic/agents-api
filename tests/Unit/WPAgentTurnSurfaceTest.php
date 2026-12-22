@@ -90,6 +90,7 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 		$owner   = array( 'type' => 'channel', 'key' => (string) $channel['id'] );
 		$session = $this->store->create_session_for_owner( $this->workspace, $owner, 'test-agent' );
 		$this->assertTrue( $this->store->update_title( $session, 'Outage' ) );
+		$this->assertTrue( $this->channels->set_site_url( $channel['id'], 'https://shop.example' ) );
 		$token = new WP_Agent_Execution_Principal( 0, 'test-agent', WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN, WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST, token_id: 1, owner_type: 'channel', owner_key: $owner['key'] );
 		$input = array(
 			'principal'      => $token,
@@ -98,7 +99,7 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 		);
 
 		$composed = agents_compose_chat_context( $input );
-		$this->assertSame( array( 'text' => 'You are replying in Slack: #ops > thread "Outage".' ), $composed );
+		$this->assertSame( array( 'text' => 'You are replying in Slack: #ops > thread "Outage". This channel is about https://shop.example' ), $composed );
 		$this->assertSame( $composed['text'], $this->chat( $input ) );
 		$this->assertSame( array( 'text' => 'You are replying in Acme Desk.' ), agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'client_context' => array( 'client_name' => 'acme-desk', 'client_label' => 'Acme Desk' ) ) ) );
 		$this->assertInstanceOf( \WP_Error::class, agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'session_id' => $session ) ) );

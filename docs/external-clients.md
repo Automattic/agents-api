@@ -144,7 +144,11 @@ To create a native channel, call `agents/create-channel` with a `name` and the
 members, and the agent answers every message. The creator can manage the
 channel's members with `agents/update-member`. By default people with
 `edit_posts` can create channels; filter `agents_api_can_create_channel` to
-change that. Start a thread in a channel with `agents/create-conversation-session`
+change that. Set `site_url` when the channel is about one
+site, on this WordPress or elsewhere: agents answering there are told which site
+is meant, and nobody gains access to it. `agents/update-channel` changes the
+`name`, `visibility` or `site_url` later (`null` clears the site), for people who
+can manage the channel. Start a thread in a channel with `agents/create-conversation-session`
 and `session_owner` `{ "type": "channel", "key": "<channel id>" }`, then chat in
 it with its `session_id`. The
 credential cannot authenticate other REST routes (including the abilities listing
