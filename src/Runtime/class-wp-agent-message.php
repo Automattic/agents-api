@@ -29,6 +29,11 @@ class WP_Agent_Message {
 	public const TYPE_DELTA             = 'delta';
 	public const TYPE_MULTIMODAL_PART   = 'multimodal_part';
 
+	/** Metadata key marking tool messages supplied by a chat caller rather than recorded by the loop. */
+	public const METADATA_INBOUND   = '_agents_inbound';
+	public const INBOUND_UNVERIFIED = 'unverified';
+	public const INBOUND_ACCEPTED   = 'accepted';
+
 	private const SUPPORTED_TYPES = array(
 		self::TYPE_TEXT,
 		self::TYPE_TOOL_CALL,
@@ -115,6 +120,18 @@ class WP_Agent_Message {
 	 */
 	public static function approvalRequired( string $content, array $payload, array $metadata = array() ): array {
 		return self::buildEnvelope( self::roleForType( self::TYPE_APPROVAL_REQUIRED ), $content, self::TYPE_APPROVAL_REQUIRED, $payload, $metadata, array() );
+	}
+
+	/**
+	 * Whether a tool message was supplied by a chat caller.
+	 *
+	 * @param array<mixed> $message Message array.
+	 * @return bool
+	 */
+	public static function is_inbound_tool_message( array $message ): bool {
+		return is_array( $message['metadata'] ?? null )
+			&& isset( $message['metadata'][ self::METADATA_INBOUND ] )
+			&& in_array( $message['type'] ?? null, array( self::TYPE_TOOL_CALL, self::TYPE_TOOL_RESULT ), true );
 	}
 
 	/**

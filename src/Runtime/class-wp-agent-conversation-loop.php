@@ -458,7 +458,7 @@ class WP_Agent_Conversation_Loop {
 						&& null === $approval_required
 						&& null === $runtime_tool_pending
 					) {
-						$completion_gate = $tool_call_gate->evaluate_completion( $messages );
+						$completion_gate = $tool_call_gate->evaluate_completion( self::recorded_messages( $messages ) );
 						if ( ! $completion_gate['allowed'] ) {
 							$conversation_complete = false;
 							$force_continue        = true;
@@ -2814,7 +2814,7 @@ class WP_Agent_Conversation_Loop {
 				$messages     = is_array( $context['messages'] ?? null ) ? $context['messages'] : array();
 				$tool_call_id = is_string( $context['tool_call_id'] ?? null ) ? $context['tool_call_id'] : '';
 				$prior        = WP_Agent_Tool_Call_Gate::messages_before_tool_call( $messages, $tool_call_id );
-				$evaluation   = $gate->evaluate_call( $tool_name, $prior );
+				$evaluation   = $gate->evaluate_call( $tool_name, self::recorded_messages( $prior ) );
 				if ( ! $evaluation['allowed'] ) {
 					return array(
 						'action'   => 'reject',
@@ -2833,6 +2833,19 @@ class WP_Agent_Conversation_Loop {
 
 			return array( 'action' => 'proceed' );
 		};
+	}
+
+	/**
+	 * Exclude caller-supplied tool messages from tool-call rule evaluation.
+	 *
+	 * Rules count calls the loop recorded, in this run or in the stored history
+	 * of a resumed one. The model still receives the full transcript.
+	 *
+	 * @param array<mixed> $messages Transcript messages.
+	 * @return array<int,mixed>
+	 */
+	private static function recorded_messages( array $messages ): array {
+		return array_values( array_filter( $messages, static fn( $message ): bool => ! is_array( $message ) || ! WP_Agent_Message::is_inbound_tool_message( $message ) ) );
 	}
 
 	/**

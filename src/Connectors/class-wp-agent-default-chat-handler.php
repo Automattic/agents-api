@@ -139,6 +139,7 @@ class WP_Agent_Default_Chat_Handler {
 		if ( is_wp_error( $config ) ) {
 			return $config;
 		}
+		$input           = self::scope_runtime_overrides( $input, $agent );
 		$runtime_profile = self::resolve_runtime_profile( $agent, $input, $config );
 
 		$provider = self::first_non_empty(
@@ -150,7 +151,7 @@ class WP_Agent_Default_Chat_Handler {
 		if ( '' === $provider ) {
 			return new \WP_Error(
 				'agents_chat_provider_required',
-				'A provider id is required. Supply input.provider or set a provider in the agent default config.',
+				'A provider id is required. Set a provider in the agent default config, or supply input.provider as a caller permitted to override it.',
 				array( 'status' => 400 )
 			);
 		}
@@ -164,13 +165,13 @@ class WP_Agent_Default_Chat_Handler {
 		if ( '' === $model ) {
 			return new \WP_Error(
 				'agents_chat_model_required',
-				'A model id is required. Supply input.model or set a model in the agent default config.',
+				'A model id is required. Set a model in the agent default config, or supply input.model as a caller permitted to override it.',
 				array( 'status' => 400 )
 			);
 		}
 
 		$system_prompt     = self::resolve_system_prompt( $config );
-		$max_turns         = self::resolve_max_turns( $input, $config );
+		$max_turns         = self::resolve_max_turns( $input, $config, self::runtime_override_permitted( 'max_turns', $input, $agent ) );
 		$tool_call_rules   = self::resolve_tool_call_rules( $config );
 		$structured_output = $input['structured_output'] ?? $config['structured_output'] ?? null;
 		if ( null !== $structured_output ) {
@@ -186,6 +187,7 @@ class WP_Agent_Default_Chat_Handler {
 		$messages        = array();
 		$persist_session = false;
 		$loaded          = null;
+		$starter         = $agent_slug;
 
 		if ( $store instanceof WP_Agent_Conversation_Store ) {
 			$loaded = ( '' !== $session_id ) ? $store->get_session( $session_id ) : null;
@@ -194,7 +196,7 @@ class WP_Agent_Default_Chat_Handler {
 					return new \WP_Error( 'agents_chat_run_session_unreadable', 'The conversation transcript could not be read.' );
 				}
 				$starter         = is_string( $loaded['agent_slug'] ?? null ) ? $loaded['agent_slug'] : $agent_slug;
-				$messages        = self::history_for_agent( WP_Agent_Message::normalize_many( $loaded['messages'] ), $starter, $agent_slug );
+				$messages        = WP_Agent_Message::normalize_many( $loaded['messages'] );
 				$persist_session = true;
 			} else {
 				$created = self::create_session( $store, $agent_slug, $input );
@@ -233,12 +235,24 @@ class WP_Agent_Default_Chat_Handler {
 				static fn( array $declaration ): bool => WP_Agent_Tool_Declaration::EXECUTOR_CLIENT === ( $declaration['executor'] ?? null )
 			)
 		);
-		$tool_declarations     = ( new \WP_Agent_Tool_Policy() )->resolve(
+		$input_messages        = self::accept_client_tool_messages( $input_messages, $trusted_runtime_tools );
+		if ( is_wp_error( $input_messages ) ) {
+			return $input_messages;
+		}
+		if ( is_array( $loaded ) ) {
+			// Routed ingress is stored before a responder's declarations are known.
+			$messages = self::without_unaccepted_tool_messages( $messages, $trusted_runtime_tools );
+			$messages = self::history_for_agent( $messages, $starter, $agent_slug );
+		}
+		$tool_declarations = ( new \WP_Agent_Tool_Policy() )->resolve(
 			$tool_declarations,
 			array(
 				'agent_config'  => $config,
-				'allow_only'    => is_array( $input['allow_only'] ?? null ) ? $input['allow_only'] : array(),
-				'tool_policy'   => is_array( $input['tool_policy'] ?? null ) ? $input['tool_policy'] : array(),
+				// Request input only narrows what trusted policy resolved.
+				'caller_policy' => array(
+					'allow_only'  => $input['allow_only'] ?? array(),
+					'tool_policy' => $input['tool_policy'] ?? array(),
+				),
 				'principal'     => $input['principal'] ?? null,
 				// These client tools were added by the server-only declaration filter,
 				// not supplied by the caller, so they are trusted policy opt-ins.
@@ -385,6 +399,9 @@ class WP_Agent_Default_Chat_Handler {
 	/**
 	 * Resolve canonical inbound messages while preserving the text shorthand.
 	 *
+	 * Tool messages are marked as caller-supplied here, before any transcript
+	 * write, so later stages can tell them from calls the loop recorded.
+	 *
 	 * @param array<string,mixed> $input Canonical chat input.
 	 * @return array<int,array<string,mixed>>|\WP_Error
 	 */
@@ -410,7 +427,9 @@ class WP_Agent_Default_Chat_Handler {
 			if ( ! WP_Agent_Tool_Pair_Validator::is_paired( $typed_messages ) ) {
 				return new \WP_Error( 'agents_chat_unpaired_input_messages', 'Canonical tool call/result input_messages must be paired.', array( 'status' => 400 ) );
 			}
-			$messages = array_merge( $messages, $typed_messages );
+			foreach ( $typed_messages as $typed_message ) {
+				$messages[] = self::mark_inbound( $typed_message, WP_Agent_Message::INBOUND_UNVERIFIED );
+			}
 		}
 
 		if ( array() === $messages ) {
@@ -418,6 +437,121 @@ class WP_Agent_Default_Chat_Handler {
 		}
 
 		return $messages;
+	}
+
+	/**
+	 * Set the caller-supplied marker on a tool message.
+	 *
+	 * @param array<string,mixed> $message Canonical message.
+	 * @param string              $state   One of the WP_Agent_Message::INBOUND_* states.
+	 * @return array<string,mixed>
+	 */
+	private static function mark_inbound( array $message, string $state ): array {
+		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+
+		$metadata[ WP_Agent_Message::METADATA_INBOUND ] = $state;
+		$message['metadata']                            = $metadata;
+		return $message;
+	}
+
+	/**
+	 * Accept inbound tool messages only for tools the client executes.
+	 *
+	 * @param array<int,array<string,mixed>> $messages     Resolved inbound messages.
+	 * @param string[]                       $client_tools Client-executed tool names for this run.
+	 * @return array<int,array<string,mixed>>|\WP_Error
+	 */
+	private static function accept_client_tool_messages( array $messages, array $client_tools ) {
+		if ( count( self::without_unaccepted_tool_messages( $messages, $client_tools ) ) !== count( $messages ) ) {
+			return new \WP_Error( 'agents_chat_input_tool_not_client_executed', 'Canonical input_messages may continue only client-executed tools available to this run.', array( 'status' => 400 ) );
+		}
+
+		return array_map(
+			static fn( array $message ): array => WP_Agent_Message::is_inbound_tool_message( $message ) ? self::mark_inbound( $message, WP_Agent_Message::INBOUND_ACCEPTED ) : $message,
+			$messages
+		);
+	}
+
+	/**
+	 * Drop unverified inbound tool pairs whose tool the client does not execute.
+	 *
+	 * @param array<int,array<string,mixed>> $messages     Canonical messages.
+	 * @param string[]                       $client_tools Client-executed tool names for this run.
+	 * @return array<int,array<string,mixed>>
+	 */
+	private static function without_unaccepted_tool_messages( array $messages, array $client_tools ): array {
+		$refused     = array();
+		$refused_ids = array();
+		foreach ( $messages as $index => $message ) {
+			$payload  = is_array( $message['payload'] ?? null ) ? $message['payload'] : array();
+			$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+			if ( WP_Agent_Message::INBOUND_UNVERIFIED !== ( $metadata[ WP_Agent_Message::METADATA_INBOUND ] ?? null ) || in_array( $payload['tool_name'] ?? '', $client_tools, true ) ) {
+				continue;
+			}
+			$refused[ $index ] = true;
+			if ( is_string( $metadata['tool_call_id'] ?? null ) && '' !== $metadata['tool_call_id'] ) {
+				$refused_ids[] = $metadata['tool_call_id'];
+			}
+		}
+
+		// Refuse both halves of a pair, whichever half named the other tool.
+		foreach ( $messages as $index => $message ) {
+			$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+			if ( WP_Agent_Message::INBOUND_UNVERIFIED === ( $metadata[ WP_Agent_Message::METADATA_INBOUND ] ?? null ) && in_array( $metadata['tool_call_id'] ?? '', $refused_ids, true ) ) {
+				$refused[ $index ] = true;
+			}
+		}
+
+		return array_values( array_diff_key( $messages, $refused ) );
+	}
+
+	/**
+	 * Remove provider/model overrides the caller is not permitted to choose.
+	 *
+	 * @param array<string,mixed> $input Canonical chat input.
+	 * @param \WP_Agent|null      $agent Selected agent, or null for an agent-less turn.
+	 * @return array<string,mixed>
+	 */
+	private static function scope_runtime_overrides( array $input, ?\WP_Agent $agent ): array {
+		foreach ( array( 'provider', 'model' ) as $field ) {
+			if ( isset( $input[ $field ] ) && ! self::runtime_override_permitted( $field, $input, $agent ) ) {
+				unset( $input[ $field ] );
+			}
+		}
+		return $input;
+	}
+
+	/**
+	 * Whether chat input may override one runtime setting.
+	 *
+	 * @param string              $field `provider`, `model`, or `max_turns`.
+	 * @param array<string,mixed> $input Canonical chat input.
+	 * @param \WP_Agent|null      $agent Selected agent, or null for an agent-less turn.
+	 */
+	private static function runtime_override_permitted( string $field, array $input, ?\WP_Agent $agent ): bool {
+		$permitted = false;
+		if ( 'max_turns' !== $field && function_exists( 'current_user_can' ) ) {
+			$principal = $input['principal'] ?? null;
+			if ( is_array( $principal ) ) {
+				$principal = agents_chat_principal_from_input( $input );
+			}
+			$ceiling   = $principal instanceof WP_Agent_Execution_Principal ? $principal->capability_ceiling : null;
+			$permitted = ! is_wp_error( $principal )
+				&& \WP_Agent_Capability_Scope::run( $ceiling, static fn(): bool => current_user_can( 'manage_options' ) );
+		}
+
+		/**
+		 * Filters whether chat input may override a runtime setting.
+		 *
+		 * Provider and model default to callers with `manage_options`. `max_turns`
+		 * may always lower the agent's limit; return true to let it exceed it.
+		 *
+		 * @param bool                $permitted Whether the override is permitted.
+		 * @param string              $field     `provider`, `model`, or `max_turns`.
+		 * @param array<string,mixed> $input     Canonical agents/chat input.
+		 * @param \WP_Agent|null      $agent     Selected agent, or null for an agent-less turn.
+		 */
+		return true === apply_filters( 'agents_chat_runtime_override_permission', $permitted, $field, $input, $agent );
 	}
 
 	/**
@@ -769,18 +903,22 @@ class WP_Agent_Default_Chat_Handler {
 	/**
 	 * Resolve the maximum number of agent-loop turns for this request.
 	 *
-	 * @param array<string,mixed> $input  Canonical chat input.
-	 * @param array<string,mixed> $config Agent default config.
+	 * Input may lower the agent's limit, and exceed it only when permitted.
+	 *
+	 * @param array<string,mixed> $input      Canonical chat input.
+	 * @param array<string,mixed> $config     Agent default config.
+	 * @param bool                $may_exceed Whether input may exceed the agent's limit.
 	 * @return int
 	 */
-	private static function resolve_max_turns( array $input, array $config ): int {
-		foreach ( array( $input['max_turns'] ?? null, $config['max_turns'] ?? null ) as $candidate ) {
-			if ( is_numeric( $candidate ) && (int) $candidate > 0 ) {
-				return (int) $candidate;
-			}
+	private static function resolve_max_turns( array $input, array $config, bool $may_exceed ): int {
+		$configured = $config['max_turns'] ?? null;
+		$limit      = is_numeric( $configured ) && (int) $configured > 0 ? (int) $configured : self::DEFAULT_MAX_TURNS;
+		$requested  = $input['max_turns'] ?? null;
+		if ( ! is_numeric( $requested ) || (int) $requested <= 0 ) {
+			return $limit;
 		}
 
-		return self::DEFAULT_MAX_TURNS;
+		return $may_exceed ? (int) $requested : min( $limit, (int) $requested );
 	}
 
 	/**
