@@ -121,9 +121,13 @@ creates a credential scoped to `/agents-api/v1/agent/` and
 `/wp-abilities/v1/abilities/agents/list-channels/run` to list channels the user
 can read. A user can read a channel they've posted in, a channel where they're a
 `user:` member (set with `agents/update-member`, directly or on a parent
-channel), and a native channel whose `visibility` is `site`, which any logged-in
-user with the site's `read` capability can read and post in. Native channels
-default to `members`. Bridged channels keep their platform's access and can't be
+channel), and a native channel whose `visibility` is `site`, which everyone on
+the site's team can read and post in. The team is the people with the
+`agents_team_member` capability: by default those who can edit posts, plus anyone
+who accepted an invite from someone who can add people to the site. A customer or
+subscriber with only an account doesn't have it. Check it with
+`current_user_can( 'agents_team_member' )`, and use `add_cap()` or `remove_cap()`
+to change it for a person or role. Native channels default to `members`. Bridged channels keep their platform's access and can't be
 opened to the site. Each ability's permission callback still decides access.
 
 Channel membership and agent access are separate. Membership decides who can
@@ -164,17 +168,25 @@ To bring in a teammate, call `agents/create-invite` with the `channel_id` and th
 `agents` they may chat with. It returns a `url` once, which opens a page on the
 site where the person accepts. A client with a signed-in person can pass the
 `token` to `agents/accept-invite` instead. Accepting joins the channel and grants
-operator access to those agents, and nothing else. With an `email`, set
+operator access to those agents. It also puts the person on the site's team
+(`agents_team_member`) when the inviter can add people to the site, and gives
+nothing else. With an `email`, set
 `send_email` to have the site email the link. If that address has no account, the
-page creates one, provided the inviter has `create_users`. A link without an email
-address works only for people who can log in. Filter `agents_api_invite_email` to
+page creates one, provided the inviter has `create_users`. Without an `email`, the
+invite is a link: anyone who has it can join, until it expires or is cancelled. A
+visitor without an account enters their email address, and the site sends that
+address its own single-use invite, which creates the account. Someone who was
+removed can't rejoin with a link they already used. The site sends at most 50 of
+these emails a day per link and 3 per address; filter
+`agents_api_invite_confirmation_limits` to change that. Filter `agents_api_invite_email` to
 change the email and `agents_api_invite_redirect` to choose where people land. Inviting
 takes managing the channel and being able to give access to every named agent,
 checked on creation and again on acceptance; filter `agents_api_can_invite` to
-change who can. Pass `email` to limit an invite to one address. For a person who is
+change who can. For a person who is
 new to the site, the invite also carries a WordPress `role`, `subscriber` by
 default, which takes `promote_users` to set and can't be one that manages the
-site or its users. Invites work once and expire after `expires_in_days` (7 by
+site or its users. A link gives only `subscriber`. Invites with an `email` work
+once, and every invite expires after `expires_in_days` (7 by
 default, 30 at most). See what is pending with `agents/list-invites`, and cancel
 with `agents/cancel-invite`.
 

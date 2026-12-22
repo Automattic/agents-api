@@ -506,7 +506,8 @@ function get_users( array $args ): array {
 	return array( '1', '3' ); // User 3 can decide but has no conversation access.
 }
 function user_can( int $id, string $capability ): bool {
-	return ( 'read' === $capability && in_array( $id, array( 1, 2, 3 ), true ) ) || ( 'manage_options' === $capability && in_array( $id, array( 1, 3 ), true ) ) || ( 'edit_posts' === $capability && in_array( $id, array( 1, 2 ), true ) );
+	return ( 'read' === $capability && in_array( $id, array( 1, 2, 3 ), true ) ) || ( 'manage_options' === $capability && in_array( $id, array( 1, 3 ), true ) ) || ( 'edit_posts' === $capability && in_array( $id, array( 1, 2 ), true ) )
+		|| ( 'agents_team_member' === $capability && in_array( $id, $GLOBALS['channel_smoke_team'] ?? array(), true ) );
 }
 
 // Native channel lifecycle: Alice (1) creates #team with bot-a, Bob (2) joins and starts a thread, Carol (3) stays outside.
@@ -717,7 +718,9 @@ $assert( false, $run( 'update-member', $native_scope + array( 'operation' => 'se
 $assert( $none, $native_access( 4 ), 'a member removed from the site loses the channel' );
 $assert( false, $store->set_visibility( $channel['id'], 'site' ), 'bridged channels keep their platform access' );
 $assert( true, $store->set_visibility( $native['id'], 'site' ), 'a native channel can be opened to the site' );
-$assert( $all, $native_access( 3 ), 'any site user finds, reads and searches a site channel' );
+$assert( $none, $native_access( 3 ), 'an account alone does not open a site channel' );
+$GLOBALS['channel_smoke_team'] = array( 3, 4 );
+$assert( $all, $native_access( 3 ), 'someone on the team finds, reads and searches a site channel' );
 $assert( $none, $native_access( 4 ), 'a user without read on this site cannot see a site channel' );
 
 

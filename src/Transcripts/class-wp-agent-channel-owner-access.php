@@ -12,6 +12,9 @@ use AgentsAPI\AI\WP_Agent_Execution_Principal;
 final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner_Access {
 	public const OWNER_TYPE = 'channel';
 
+	/** Capability of the people on this site's team, who can use its open channels. */
+	public const TEAM_CAPABILITY = 'agents_team_member';
+
 	public function owner_type(): string {
 		return self::OWNER_TYPE;
 	}
@@ -31,7 +34,7 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 			$slug = self::principal_agent_slug( $principal );
 			return null !== $slug && ( null === $session || in_array( $slug, WP_Agent_Conversation_Sessions::participating_agents( $session ), true ) );
 		}
-		return ( WP_Agent_Channel_Store::VISIBILITY_SITE === ( $channel['visibility'] ?? null ) && '' === ( $channel['connector'] ?? null ) && self::is_site_user( $principal ) )
+		return ( WP_Agent_Channel_Store::VISIBILITY_SITE === ( $channel['visibility'] ?? null ) && '' === ( $channel['connector'] ?? null ) && self::is_team_member( $principal ) )
 			|| self::is_participant( $store, $channel, $id, $principal )
 			|| WP_Agent_Conversation_Sessions::has_user_member( $principal, $owner, agents_conversation_sessions_string_value( $session['session_id'] ?? '' ) );
 	}
@@ -65,7 +68,7 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		}
 		$ids  = $store->participant_channel_ids( self::identities( $principal ) );
 		$site = $store->site_channel_ids();
-		if ( array() !== $site && self::is_site_user( $principal ) ) {
+		if ( array() !== $site && self::is_team_member( $principal ) ) {
 			$ids = array_merge( $ids, $site );
 		}
 		$members = new WP_Agent_Conversation_Member_Store();
@@ -105,6 +108,21 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		return $principal->acting_user_id > 0
 			&& in_array( $principal->auth_source, array( WP_Agent_Execution_Principal::AUTH_SOURCE_USER, WP_Agent_Execution_Principal::AUTH_SOURCE_APPLICATION_PASSWORD ), true )
 			&& user_can( $principal->acting_user_id, 'read' );
+	}
+
+	/** A logged-in person on the site's team. An account alone, such as a customer's, is not enough. */
+	public static function is_team_member( WP_Agent_Execution_Principal $principal ): bool {
+		return self::is_site_user( $principal ) && user_can( $principal->acting_user_id, self::TEAM_CAPABILITY );
+	}
+
+	/**
+	 * People who can edit posts are on the team unless the capability is set for them explicitly.
+	 *
+	 * @param array<string,bool> $allcaps Capabilities the user has.
+	 * @return array<string,bool>
+	 */
+	public static function grant_team_capability( array $allcaps ): array {
+		return ! empty( $allcaps['edit_posts'] ) ? $allcaps + array( self::TEAM_CAPABILITY => true ) : $allcaps;
 	}
 
 	/** @param array<string,mixed> $channel Channel row. */

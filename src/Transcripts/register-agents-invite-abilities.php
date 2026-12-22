@@ -39,7 +39,7 @@ add_action(
 		$abilities = array(
 			'agents/create-invite' => array(
 				'label'            => 'Create Invite',
-				'description'      => 'Create a single-use invite to a native channel. The person who accepts it joins the channel and can chat with the named agents. Returns the token and its link once.',
+				'description'      => 'Create an invite to a native channel. People who accept it join the channel and can chat with the named agents. Without an email address it is a link anyone can use until it expires or is cancelled; with one it works once, for that address. Returns the token and its link once.',
 				'input_schema'     => agents_channel_object_schema(
 					array(
 						'channel_id'      => $id,
@@ -47,14 +47,14 @@ add_action(
 						'email'           => $string + array(
 							'format'      => 'email',
 							'maxLength'   => 100,
-							'description' => 'Only the person with this email address can accept.',
+							'description' => 'Only the person with this email address can accept, once. Leave out for a link anyone can use.',
 						),
 						'send_email'      => array(
 							'type'        => 'boolean',
 							'default'     => false,
 							'description' => 'Email the link to the invited address. Requires email.',
 						),
-						'role'            => $string + array( 'description' => 'WordPress role for a person who is new to the site. Requires promote_users, and defaults to subscriber for callers who have it. People already on the site keep their role.' ),
+						'role'            => $string + array( 'description' => 'WordPress role for a person who is new to the site. Requires promote_users, and defaults to subscriber for callers who have it. People already on the site keep their role. Any role other than subscriber requires email.' ),
 						'expires_in_days' => array(
 							'type'    => 'integer',
 							'minimum' => 1,
@@ -77,7 +77,7 @@ add_action(
 			),
 			'agents/list-invites'  => array(
 				'label'            => 'List Invites',
-				'description'      => 'List the invites to a channel that can still be accepted.',
+				'description'      => 'List the invites and links to a channel that can still be accepted.',
 				'input_schema'     => agents_channel_object_schema( array( 'channel_id' => $id ), array( 'channel_id' ) ),
 				'output_schema'    => agents_channel_object_schema(
 					array(
@@ -92,7 +92,7 @@ add_action(
 			),
 			'agents/cancel-invite' => array(
 				'label'            => 'Cancel Invite',
-				'description'      => 'Cancel an invite that has not been accepted.',
+				'description'      => 'Cancel an invite that has not been accepted, or stop a link from working. People who already joined keep their access.',
 				'input_schema'     => agents_channel_object_schema( array( 'id' => $id ), array( 'id' ) ),
 				'output_schema'    => agents_channel_object_schema( array( 'success' => array( 'type' => 'boolean' ) ), array( 'success' ) ),
 				'execute_callback' => __NAMESPACE__ . '\\agents_cancel_invite',
@@ -261,6 +261,9 @@ function agents_create_invite( array $input ): array|\WP_Error {
 	if ( '' === $email && ! empty( $input['send_email'] ) ) {
 		return new \WP_Error( 'agents_invite_email_required', 'Sending an invite needs an email address.', array( 'status' => 400 ) );
 	}
+	if ( '' === $email && ! in_array( $role, array( '', 'subscriber' ), true ) ) {
+		return new \WP_Error( 'agents_invite_role_needs_email', 'A link anyone can use only adds subscribers. Name an email address to give another role.', array( 'status' => 400 ) );
+	}
 	if ( ! agents_user_can_invite( $user_id, $channel_id, $agents, $role ) ) {
 		return agents_invite_forbidden();
 	}
@@ -268,7 +271,7 @@ function agents_create_invite( array $input ): array|\WP_Error {
 		return new \WP_Error( 'agents_access_store_missing', 'No agent access store is available for this request.', array( 'status' => 501 ) );
 	}
 	$days    = min( 30, max( 1, agents_conversation_sessions_int_value( $input['expires_in_days'] ?? 7 ) ) );
-	$created = $store->create( $channel_id, $agents, $role, $email, $user_id, $days * DAY_IN_SECONDS );
+	$created = $store->create( $channel_id, $agents, $role, $email, $user_id, time() + $days * DAY_IN_SECONDS );
 	if ( null === $created ) {
 		return agents_invite_store_unavailable();
 	}
@@ -287,7 +290,7 @@ function agents_create_invite( array $input ): array|\WP_Error {
  * @return array<string,mixed>
  */
 function agents_invite_output( array $invite ): array {
-	unset( $invite['accepted_by'] );
+	unset( $invite['accepted_by'], $invite['parent_id'] );
 	return $invite;
 }
 
@@ -354,7 +357,8 @@ function agents_invite_invalid(): \WP_Error {
  */
 function agents_invite_stands( array $invite ): bool {
 	return agents_user_can_invite( $invite['invited_by'], $invite['channel_id'], $invite['agents'], $invite['role'] )
-		&& ( '' === $invite['role'] || agents_invite_role_allowed( $invite['role'] ) );
+		&& ( '' === $invite['role'] || agents_invite_role_allowed( $invite['role'] ) )
+		&& ( '' !== $invite['email'] || in_array( $invite['role'], array( '', 'subscriber' ), true ) );
 }
 
 /**
@@ -384,14 +388,17 @@ function agents_accept_invite_as( \WP_User $user, string $token ): array|\WP_Err
 		'agents'     => $agents,
 	);
 
-	if ( 0 !== $invite['accepted_by'] ) {
-		// A repeated request succeeds while its effect stands. A used link never restores removed access.
+	// Joining with an emailed confirmation counts as using the link it came from.
+	$link_id = '' === $email ? $id : $invite['parent_id'];
+	$used    = $user->ID === $invite['accepted_by'] || ( $link_id > 0 && $store->has_used( $link_id, $user->ID ) );
+	if ( $used || 0 !== $invite['accepted_by'] ) {
+		// A repeated request succeeds while its effect stands. A used invite never restores removed access.
 		$owner  = array(
 			'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
 			'key'  => (string) $channel_id,
 		);
 		$member = in_array( 'user:' . $user->ID, ( new WP_Agent_Conversation_Member_Store() )->member_ids( WP_Agent_Conversation_Member_Store::scopes( $owner ) ), true );
-		return $user->ID === $invite['accepted_by'] && $member ? $result : agents_invite_invalid();
+		return $used && $member ? $result : agents_invite_invalid();
 	}
 	if ( '' !== $email && 0 !== strcasecmp( $email, $user->user_email ) ) {
 		return new \WP_Error( 'agents_invite_wrong_account', 'This invite is for a different email address.', array( 'status' => 403 ) );
@@ -403,12 +410,17 @@ function agents_accept_invite_as( \WP_User $user, string $token ): array|\WP_Err
 	if ( $is_new && '' === $role ) {
 		return new \WP_Error( 'agents_invite_needs_site_account', 'This invite is for people who already have access to the site.', array( 'status' => 403 ) );
 	}
-	if ( ! $store->claim( $id, $user->ID ) ) {
+	if ( '' !== $email && ! $store->claim( $id, $user->ID ) ) {
 		return agents_invite_invalid();
 	}
-	$failed = agents_apply_invite( $user, $id, $channel_id, $agents, $is_new ? $role : '', $invited_by );
+	if ( $link_id > 0 && ! $store->record_use( $link_id, $user->ID ) ) {
+		$store->release( $id, $user->ID );
+		return agents_invite_store_unavailable();
+	}
+	$failed = agents_apply_invite( $user, $id, $channel_id, $agents, $is_new ? $role : '', $invited_by, '' !== $role );
 	if ( null !== $failed ) {
 		$store->release( $id, $user->ID );
+		$store->forget_use( $link_id, $user->ID );
 		return $failed;
 	}
 
@@ -432,8 +444,9 @@ function agents_accept_invite_as( \WP_User $user, string $token ): array|\WP_Err
  * @param string[] $agents     Invited agents.
  * @param string   $role       Role to add the person with, or '' when they are already on the site.
  * @param int      $invited_by Inviting user ID.
+ * @param bool     $team       Whether the inviter may add people to the site's team.
  */
-function agents_apply_invite( \WP_User $user, int $invite_id, int $channel_id, array $agents, string $role, int $invited_by ): ?\WP_Error {
+function agents_apply_invite( \WP_User $user, int $invite_id, int $channel_id, array $agents, string $role, int $invited_by, bool $team ): ?\WP_Error {
 	if ( '' !== $role ) {
 		if ( is_multisite() ) {
 			$added = add_user_to_blog( get_current_blog_id(), $user->ID, $role );
@@ -465,7 +478,12 @@ function agents_apply_invite( \WP_User $user, int $invite_id, int $channel_id, a
 		);
 	}
 	$members = new WP_Agent_Conversation_Member_Store();
-	return $members->maybe_install_schema() && $members->update( 'channel', (string) $channel_id, 'user:' . $user->ID, array() )
-		? null
-		: agents_member_store_unavailable();
+	if ( ! $members->maybe_install_schema() || ! $members->update( 'channel', (string) $channel_id, 'user:' . $user->ID, array() ) ) {
+		return agents_member_store_unavailable();
+	}
+	if ( $team && ! user_can( $user->ID, WP_Agent_Channel_Owner_Access::TEAM_CAPABILITY ) ) {
+		// Load the person again: adding them to the site changed their stored capabilities.
+		( new \WP_User( $user->ID ) )->add_cap( WP_Agent_Channel_Owner_Access::TEAM_CAPABILITY );
+	}
+	return null;
 }

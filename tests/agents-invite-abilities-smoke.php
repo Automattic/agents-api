@@ -21,8 +21,10 @@ const BOB   = 2; // Author.
 const CAROL = 3; // Subscriber.
 const DAVE  = 4; // Has an account, but no role on this site.
 const ERIN  = 5; // Administrator until demoted.
+const FRANK = 6; // Customer: subscriber who was never added to the team.
 $GLOBALS['smoke_user']  = 0;
-$GLOBALS['smoke_roles'] = array( ALICE => 'administrator', BOB => 'author', CAROL => 'subscriber', DAVE => '', ERIN => 'administrator' );
+$GLOBALS['smoke_roles'] = array( ALICE => 'administrator', BOB => 'author', CAROL => 'subscriber', DAVE => '', ERIN => 'administrator', FRANK => 'subscriber' );
+$GLOBALS['smoke_added'] = array();
 $GLOBALS['smoke_caps']  = array(
 	'administrator' => array( 'read', 'edit_posts', 'manage_options', 'promote_users' ),
 	'author'        => array( 'read', 'edit_posts' ),
@@ -36,13 +38,15 @@ class WP_Role {
 class WP_User {
 	public string $user_email;
 	public function __construct( public int $ID ) { $this->user_email = "user$ID@example.com"; }
+	public function add_cap( string $cap ): void { $GLOBALS['smoke_added'][ $this->ID ][ $cap ] = true; }
 	public function set_role( string $role ): void { $GLOBALS['smoke_roles'][ $this->ID ] = $role; }
 }
 function get_role( string $role ): ?WP_Role { return isset( $GLOBALS['smoke_caps'][ $role ] ) ? new WP_Role( $role ) : null; }
 function get_userdata( int $id ) { return isset( $GLOBALS['smoke_roles'][ $id ] ) ? new WP_User( $id ) : false; }
 function user_can( $user, string $cap ): bool {
 	$role = $GLOBALS['smoke_roles'][ $user instanceof WP_User ? $user->ID : $user ] ?? '';
-	return in_array( $cap, $GLOBALS['smoke_caps'][ $role ] ?? array(), true );
+	$caps = array_fill_keys( $GLOBALS['smoke_caps'][ $role ] ?? array(), true ) + ( $GLOBALS['smoke_added'][ $user instanceof WP_User ? $user->ID : $user ] ?? array() );
+	return apply_filters( 'user_has_cap', $caps )[ $cap ] ?? false;
 }
 function current_user_can( string $cap ): bool { return user_can( get_current_user_id(), $cap ); }
 function get_current_user_id(): int { return $GLOBALS['smoke_user']; }
@@ -94,6 +98,8 @@ $channels = static fn ( int $user ): array => array_column( $as( $user, 'list-ch
 $create   = static fn ( int $user, string $name ): int => $as( $user, 'create-channel', array( 'name' => $name, 'agent' => 'helper' ) )['channel']['id'];
 $team     = $create( ALICE, 'team' );
 $private  = $create( ALICE, 'private' );
+$open     = $as( ALICE, 'create-channel', array( 'name' => 'everyone', 'visibility' => 'site' ) )['channel']['id'];
+$assert( array( array( $open ), array() ), array( $channels( BOB ), $channels( FRANK ) ), 'an open channel is for the team, not every account' );
 $offer    = array( 'channel_id' => $team, 'agents' => array( 'helper' ) );
 
 foreach ( array(
@@ -111,14 +117,19 @@ $assert( false, str_contains( implode( $GLOBALS['wpdb']->writes ), $token ), 'th
 $assert( 1, count( $as( ALICE, 'list-invites', $offer )['invites'] ), 'a pending invite is listed' );
 $assert( array(), $channels( CAROL ), 'Carol sees no channel before accepting' );
 $assert( $offer, $as( CAROL, 'accept-invite', array( 'token' => $token ) ), 'Carol accepts' );
-$assert( array( $team ), $channels( CAROL ), 'she sees the invited channel only' );
+$assert( array( $open, $team ), $channels( CAROL ), 'she sees the invited channel and the open one' );
 $assert( array( 'helper' . CAROL ), array_keys( $grants->grants ), 'she has access to the invited agent only' );
 $assert( 'operator', $grants->grants[ 'helper' . CAROL ]->role, 'her access is enough to chat' );
-$assert( array(), $as( ALICE, 'list-invites', $offer )['invites'], 'an accepted invite is no longer pending' );
+$assert( 1, count( $as( ALICE, 'list-invites', $offer )['invites'] ), 'a used link is still listed' );
 $assert( $offer, $as( CAROL, 'accept-invite', array( 'token' => $token ) ), 'accepting twice succeeds for the same person' );
-$assert( 'agents_invite_invalid', $as( BOB, 'accept-invite', array( 'token' => $token ) ), 'the link works once' );
+$assert( $offer, $as( BOB, 'accept-invite', array( 'token' => $token ) ), 'the link works for more than one person' );
 $as( ALICE, 'update-member', array( 'scope' => array( 'type' => 'channel', 'id' => (string) $team ), 'operation' => 'remove', 'member' => 'user:' . CAROL ) );
 $assert( 'agents_invite_invalid', $as( CAROL, 'accept-invite', array( 'token' => $token ) ), 'a used link does not restore removed access' );
+$assert( 'agents_invite_role_needs_email', $as( ALICE, 'create-invite', $offer + array( 'role' => 'author' ) ), 'a link adds only subscribers' );
+$emailed = $as( ALICE, 'create-invite', $offer + array( 'email' => 'user4@example.com', 'role' => 'author' ) );
+$assert( array( 'author', $offer ), array( $emailed['invite']['role'], $as( DAVE, 'accept-invite', array( 'token' => $emailed['token'] ) ) ), 'an email invite can carry another role' );
+$assert( 'agents_invite_invalid', $as( BOB, 'accept-invite', array( 'token' => $emailed['token'] ) ), 'and works once' );
+$GLOBALS['smoke_roles'][ DAVE ] = '';
 
 $accept = static fn ( int $user, array $created ) => $as( $user, 'accept-invite', array( 'token' => $created['token'] ) );
 $assert( 'agents_invite_wrong_account', $accept( BOB, $as( ALICE, 'create-invite', $offer + array( 'email' => 'user3@example.com' ) ) ), 'an invite for one address refuses another' );
@@ -137,11 +148,13 @@ $assert( 'agents_invite_invalid', $accept( BOB, $sent ), 'an invite fails once i
 $assert( 'agents_invite_forbidden', $as( ERIN, 'create-invite', $erins ), 'a channel creator cannot offer an agent they do not manage' );
 $channel_only = $as( ERIN, 'create-invite', array( 'agents' => array() ) + $erins );
 $assert( 'agents_invite_needs_site_account', $accept( DAVE, $channel_only ), 'only someone who can add people brings in a new person' );
+$accept( FRANK, $channel_only );
+$assert( array( $erins['channel_id'] ), $channels( FRANK ), 'and only they put someone on the team' );
 
 $grants->grant_access( WP_Agent_Access_Grant::from_array( array( 'agent_id' => 'helper', 'user_id' => BOB, 'role' => 'admin' ) ) );
 $accept( BOB, $as( ALICE, 'create-invite', $offer ) );
 $assert( array( 'author', 'admin' ), array( $GLOBALS['smoke_roles'][ BOB ], $grants->grants[ 'helper' . BOB ]->role ), 'existing access is never lowered' );
 $accept( DAVE, $as( ALICE, 'create-invite', $offer ) );
-$assert( array( 'subscriber', array( $team ) ), array( $GLOBALS['smoke_roles'][ DAVE ], $channels( DAVE ) ), 'someone new to the site joins as a subscriber' );
+$assert( array( 'subscriber', array( $open, $team ) ), array( $GLOBALS['smoke_roles'][ DAVE ], $channels( DAVE ) ), 'someone new to the site joins as a subscriber' );
 
 agents_api_smoke_finish( 'agents-invite-abilities', $failures, $passes );
