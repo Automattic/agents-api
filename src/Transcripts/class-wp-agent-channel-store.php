@@ -370,6 +370,21 @@ final class WP_Agent_Channel_Store {
 	}
 
 	/**
+	 * Forget that a person created or posted in this site's own channels. Creating
+	 * one lets them read and manage it, and posting lets them read it.
+	 *
+	 * @param int $user_id User who was deleted or removed from the site.
+	 */
+	public function delete_user( int $user_id ): void {
+		if ( false !== get_option( self::SCHEMA_VERSION_OPTION ) ) {
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared here.
+			$this->db->query( (string) $this->db->prepare( 'DELETE FROM %i WHERE external_user_id = %s', $this->participants_table_name(), 'wp:' . $user_id ) );
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared here.
+			$this->db->query( (string) $this->db->prepare( 'UPDATE %i SET created_by = 0 WHERE created_by = %d', $this->table_name(), $user_id ) );
+		}
+	}
+
+	/**
 	 * Extract observed authors from a trusted message page.
 	 *
 	 * @param int         $channel_id Channel being recorded.

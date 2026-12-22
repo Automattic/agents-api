@@ -144,6 +144,18 @@ final class WP_Agent_Conversation_Member_Store {
 		return $scopes;
 	}
 
+	/**
+	 * Remove a person from every channel and conversation on this site.
+	 *
+	 * @param int $user_id User who was deleted or removed from the site.
+	 */
+	public function delete_user( int $user_id ): void {
+		if ( false !== get_option( self::SCHEMA_VERSION_OPTION ) ) {
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared here.
+			$this->db->query( (string) $this->db->prepare( 'DELETE FROM %i WHERE member = %s', $this->table_name(), 'user:' . $user_id ) );
+		}
+	}
+
 	/** @return list<int> Channels with an explicit row for this member (candidates, not an access grant). */
 	public function channel_ids_for_member( string $member ): array {
 		if ( ! self::enabled() ) {

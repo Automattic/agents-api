@@ -146,10 +146,18 @@ $offer   = array( 'channel_id' => $channel, 'agents' => array( 'helper' ) );
 $assert( $offer, $as( CAROL, 'accept-invite', array( 'token' => $as( ALICE, 'create-invite', $offer )['token'] ) ), 'Carol accepts an invite naming the agent' );
 $assert( true, $can_chat( CAROL ), 'and can chat with it' );
 
+add_filter( 'agents_api_can_create_channel', static fn (): bool => true );
 foreach ( array( 'deleted_user', 'remove_user_from_blog' ) as $hook ) {
 	$as( ALICE, 'grant-agent-access', $carol + array( 'role' => 'operator', 'workspace_id' => null ) );
 	$store->grant_access( new WP_Agent_Access_Grant( 'helper', CAROL, 'operator', 'site:2' ) );
+	$as( ALICE, 'update-member', array( 'scope' => array( 'type' => 'channel', 'id' => $channel ), 'member' => 'user:' . CAROL, 'operation' => 'set' ) );
+	$as( ALICE, 'update-member', array( 'scope' => array( 'type' => 'channel', 'id' => $channel ), 'member' => 'user:' . BOB, 'operation' => 'set' ) );
+	$own      = $as( CAROL, 'create-channel', array( 'name' => 'own' ) )['channel']['id'];
+	$channels = static fn ( int $user ): array => array_column( $as( $user, 'list-channels' )['channels'], 'id' );
+	$add_self = array( 'scope' => array( 'type' => 'channel', 'id' => $own ), 'member' => 'user:' . CAROL, 'operation' => 'set' );
+	$before   = array( count( $channels( CAROL ) ), $as( CAROL, 'update-member', $add_self ) );
 	do_action( $hook, CAROL );
+	$assert( array( array( 2, array( 'success' => true ) ), array(), 'permission_denied', array( $channel ) ), array( $before, $channels( CAROL ), $as( CAROL, 'update-member', $add_self ), $channels( BOB ) ), "$hook takes away the person's channels, including managing one they created, and nobody else's" );
 	$assert( array( false, false, true ), array( $can_chat( CAROL ), $can_chat( CAROL, array( 'workspace_id' => 'site:2' ) ), is_array( $as( ALICE, 'list-agent-users', $bob ) ) ), "$hook removes only that person's grants" );
 }
 

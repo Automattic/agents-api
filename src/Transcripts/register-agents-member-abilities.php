@@ -11,6 +11,15 @@ use AgentsAPI\AI\WP_Agent_Execution_Principal;
 
 defined( 'ABSPATH' ) || exit;
 
+// Runs even while the table backend is off, so turning it back on can't restore what a person had.
+$agents_api_delete_user_channels = static function ( int $user_id ): void {
+	( new WP_Agent_Conversation_Member_Store() )->delete_user( $user_id );
+	( new WP_Agent_Channel_Store() )->delete_user( $user_id );
+};
+add_action( 'deleted_user', $agents_api_delete_user_channels );
+// WordPress switches to the site before this action.
+add_action( 'remove_user_from_blog', $agents_api_delete_user_channels );
+
 add_action(
 	'wp_abilities_api_init',
 	static function (): void {

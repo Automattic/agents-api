@@ -124,6 +124,10 @@ field. `remove` deletes the local row. User entries have no response policy;
 management access. Removing the entry revokes that grant. Owners and observed
 channel participants keep their existing access.
 
+Removing someone from the site, or deleting their account, takes them out of its
+channels and conversations. They can no longer manage channels they created; site
+managers still can. Adding them to the site again doesn't bring any of it back.
+
 A thread has its channel's members plus its own. A channel with members of its own
 doesn't take in its parent's, so a sub-channel can be private. The agent a session
 was started with is always a member. To silence an agent that comes from the
