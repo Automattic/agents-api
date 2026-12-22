@@ -551,6 +551,27 @@ $assert( 'Reply from bot-a', $run( 'chat', array( 'session_id' => $thread, 'agen
 $GLOBALS['channel_smoke_user'] = 1;
 $assert( array( $thread ), array_column( $run( 'list-conversation-sessions', $team_owner )['sessions'], 'session_id' ), 'Alice sees Bob’s thread' );
 
+// A channel without an agent: people talk, and an agent answers once mentioned.
+$people = $run( 'create-channel', array( 'name' => 'people', 'members' => array( 'user:2' ) ) )['channel'];
+$people_scope = $member_scope( 'channel', $people['id'] );
+$assert( array( 'user:1', 'user:2' ), array_column( $run( 'list-members', $people_scope )['members'], 'member' ), 'a channel can start without an agent' );
+$people_thread = $run( 'create-conversation-session', array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $people['id'] ) ) )['session'];
+$assert( '', $people_thread['agent_slug'] ?? '', 'its thread belongs to no agent' );
+$people_chat = array( 'session_id' => $people_thread['session_id'] );
+$GLOBALS['channel_smoke_user'] = 2;
+$called = array();
+$talk = $run( 'chat', $people_chat + array( 'message' => 'Lunch?' ) );
+$assert( array( array(), true, array() ), array( $talk['responders'], $talk['message_appended'], $called ), 'Bob’s message is kept and nobody answers' );
+$run( 'chat', $people_chat + array( 'message' => 'Hey @bot-c', 'mentions' => array( $mention( 'bot-c' ) ) ) );
+$assert( array(), $called, 'Bob cannot bring in an agent he may not chat with' );
+$asked = $run( 'chat', $people_chat + array( 'message' => 'Any ideas @bot-a?', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+$assert( array( 'bot-a' ), array_column( $asked['responders'], 'agent_slug' ), 'the agent Bob mentions answers' );
+$assert( array(), $run( 'chat', $people_chat + array( 'message' => 'Thanks' ) )['responders'], 'it stays quiet until it is mentioned again' );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( 'permission_denied', $run( 'chat', $people_chat + array( 'message' => 'Hi' ) ), 'Carol cannot post in a channel she is not in' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( 'agents_chat_agent_required', $run( 'chat', array( 'message' => 'Hi' ) ), 'outside a channel thread a message needs an agent' );
+
 // Pausing: messages are kept, nobody answers, and the thread's own members can do it.
 $thread_pause = $member_scope( 'session', $thread );
 $thread_chat = array( 'session_id' => $thread, 'agent' => 'bot-a' );

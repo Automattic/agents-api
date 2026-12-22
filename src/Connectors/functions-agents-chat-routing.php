@@ -21,6 +21,9 @@ use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Response_Policy;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Response_Router;
 
+use function AgentsAPI\Core\Database\Chat\agents_conversation_session_owner_allowed;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_principal;
+use function AgentsAPI\Core\Database\Chat\agents_member_scope;
 use function AgentsAPI\Core\Database\Chat\agents_member_store_unavailable;
 use function AgentsAPI\Core\Database\Chat\agents_pause_store_unavailable;
 
@@ -82,11 +85,41 @@ function agents_chat_mentions_another_agent( array $input, string $agent ): bool
 }
 
 /**
+ * Whether the current person may post in the channel thread this message is for.
+ *
+ * @param array<mixed> $input Chat input.
+ */
+function agents_chat_can_post_in_channel( array $input ): bool {
+	$session_id = agents_chat_optional_string( $input['session_id'] ?? null );
+	if ( null === $session_id || ! WP_Agent_Conversation_Member_Store::enabled() ) {
+		return false;
+	}
+	$input     = agents_chat_string_keyed_array( $input );
+	$principal = agents_conversation_sessions_principal( $input );
+	if ( null === $principal || WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+		return false;
+	}
+	$context = agents_member_scope(
+		array(
+			'scope' => array(
+				'type' => 'session',
+				'id'   => $session_id,
+			),
+		) + $input,
+		false
+	);
+	return ! is_wp_error( $context )
+		&& WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type']
+		&& agents_conversation_session_owner_allowed( $principal, $context['owner'], 'append', $context['session'] );
+}
+
+/**
  * Resolve who may answer, only after verifying session access.
  *
  * Without a roster the addressed agent handles the turn, unless the message mentions another
  * agent the sender may chat with. Then the session's own agent is the roster, and `solo` keeps it
- * answering once others join. A paused conversation is always routed, so its messages are kept.
+ * answering once others join. A paused conversation is always routed, so its messages are kept, and
+ * so is a channel message without an agent, which may have nobody to answer it.
  *
  * @param array<mixed> $input Chat input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
@@ -119,7 +152,8 @@ function agents_chat_routing_context( array $input, array $context ) {
 	if ( false === $pause ) {
 		return agents_pause_store_unavailable();
 	}
-	if ( null === $scope && null === $pause && ! agents_chat_mentions_another_agent( $input, $agent ) ) {
+	$in_channel = '' === $agent && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'];
+	if ( null === $scope && null === $pause && ! $in_channel && ! agents_chat_mentions_another_agent( $input, $agent ) ) {
 		return null;
 	}
 	if ( ! is_array( $session['messages'] ?? null ) ) {
@@ -135,7 +169,7 @@ function agents_chat_routing_context( array $input, array $context ) {
 		'messages' => $session['messages'],
 		'paused'   => null !== $pause,
 	);
-	return null === $scope ? $routing + array( 'solo' => 'agent:' . $solo ) : $routing;
+	return null === $scope && '' !== $solo ? $routing + array( 'solo' => 'agent:' . $solo ) : $routing;
 }
 
 /**
@@ -369,7 +403,7 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 			'_agents_routed_turn'    => true,
 			'_agents_reply_to_agent' => $turn['depth'] > 0,
 			'_agents_hops'           => $turn['depth'],
-			'_agents_original_agent' => $turn_input['agent'],
+			'_agents_original_agent' => $turn_input['agent'] ?? null,
 		) );
 		$result        = agents_chat_dispatch_turn( $runtime_input, $turn_context, $prepare, $pending_ingress, $previous );
 		if ( is_wp_error( $result ) || true === ( $result['queued'] ?? false ) ) {

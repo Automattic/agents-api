@@ -229,7 +229,7 @@ smoke_assert( true, agents_chat_permission( array() ), 'permission_filter_widens
 
 // 8. Schemas exist with the expected required fields.
 $in = agents_chat_input_schema();
-smoke_assert( array( 'agent' ), $in['required'] ?? array(), 'input_schema_required_fields', $failures, $passes );
+smoke_assert( array(), $in['required'] ?? array(), 'input_schema_leaves_the_agent_optional', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['input_messages'] ), 'input_schema_has_canonical_input_messages', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['structured_output']['properties']['schema'] ), 'input_schema_has_structured_output', $failures, $passes );
 smoke_assert( true, isset( $in['properties']['client_context'] ), 'input_schema_has_client_context', $failures, $passes );
