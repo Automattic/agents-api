@@ -390,6 +390,11 @@ $called = array();
 $run( 'chat', $chat + array( 'message' => 'bounded chain' ) );
 $assert( array( 'bot-a', 'bot-b', 'bot-a', 'bot-b' ), $called, 'structured reply mentions route up to three hops' );
 
+$reply_mentions = array( 'bot-a' => array( $mention( 'bot-b' ) ) );
+$called = array();
+$run( 'chat', $chat + array( 'message' => 'both, please', 'mentions' => array( $mention( 'bot-a' ), $mention( 'bot-b' ) ) ) );
+$assert( array( 'bot-a', 'bot-b' ), $called, 'a reply that mentions an agent already waiting does not have it answer twice' );
+
 // An editor set to `agents: message` reviews every writer reply without a mention.
 $reply_mentions = array();
 $called = array();
