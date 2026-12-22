@@ -125,12 +125,18 @@ A thread has its channel's members plus its own. A channel with members of its o
 doesn't take in its parent's, so a sub-channel can be private. The agent a session
 was started with is always a member. To silence an agent that comes from the
 channel or started the session, set `respond: never`. For each agent, the flat
-policy fields (`respond`, `who`, `start`, `continue`, `join`, `other`, `agents`) inherit
+policy fields (`respond`, `who`, `start`, `continue`, `join`, `other`, `agents`, `criteria`) inherit
 independently from session → thread → parent channel → site. Deleting the last
 local entry restores inheritance. Set site defaults in the
 `agents_api_default_response_policy` option or filter. Agents default
 to `respond: mention`, and the agent a session was started with to `respond: always`.
 Adding a member never changes how another one answers.
+
+`criteria` says in plain words which messages the agent should answer, such as
+"Questions about events or venues" (up to 1,000 characters). It makes the agent
+judge each message (`continue: judge`) unless `continue` is set. An agent judges
+when another person has spoken or another agent would answer the same message. It
+doesn't when it's mentioned, or alone with one person: then it answers.
 
 `agents` sets what a message from another agent can trigger: `mention` (the
 default) answers only when this agent is mentioned, `message` answers any agent
@@ -154,7 +160,9 @@ Runtimes receive `_agents_routed_turn: true`: use the stored transcript rather
 than appending the inbound message again. Return a `reply` (optionally with
 structured `mentions`), or append replies through the claim-bound transcript
 write ability with `metadata.mentions`. For a turn marked `judge: true`, a
-runtime can return `declined: true` without writing a reply.
+runtime can return `declined: true` without writing a reply. `judge_criteria`
+holds the agent's `criteria`, or an empty string. The default chat handler does
+this, so agents that run on the site's own AI provider need nothing more.
 
 ### Pausing agents in a conversation (#693)
 

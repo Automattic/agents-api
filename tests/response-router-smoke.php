@@ -55,6 +55,22 @@ foreach ( $policies as $label => list( $policy, $message, $expected ) ) {
 	agents_api_smoke_assert_equals( $expected, $result['decisions']['a'], $label, $failures, $passes );
 }
 
+// Two agents that answer everything, in a chat with one person: each judges by its own criteria.
+$events = array( 'member' => 'agent:events', 'policy' => array( 'respond' => 'always', 'criteria' => 'Questions about events' ) );
+$venues = array( 'member' => 'agent:venues', 'policy' => array( 'respond' => 'always', 'criteria' => 'Questions about venues' ) );
+$plain  = array( 'member' => 'agent:plain', 'policy' => array( 'respond' => 'always' ) );
+$judges = static fn ( array $member ): array => $respond + array( 'judge' => true, 'criteria' => $member['policy']['criteria'] );
+foreach ( array(
+	'each judges by its own criteria' => array( array( $events, $venues ), array(), array( 'events' => $judges( $events ), 'venues' => $judges( $venues ) ) ),
+	'and on the first message' => array( array( $events, $venues ), array( 'is_new_conversation' => true ), array( 'events' => $judges( $events ), 'venues' => $judges( $venues ) ) ),
+	'a mentioned agent does not judge' => array( array( $events, $venues ), array( 'mentions' => array( $mention( 'events' ) ) ), array( 'events' => $respond, 'venues' => $ignore ) ),
+	'an agent without criteria just answers' => array( array( $events, $plain ), array(), array( 'events' => $judges( $events ), 'plain' => $respond ) ),
+	'alone with one person, an agent answers' => array( array( $events ), array(), array( 'events' => $respond ) ),
+) as $label => list( $members, $message, $expected ) ) {
+	$result = WP_Agent_Response_Router::decide( $members, $message + array( 'author' => 'user:1' ), array( 'user:1' ) );
+	agents_api_smoke_assert_equals( $expected, $result['decisions'], $label, $failures, $passes );
+}
+
 // Agent-to-agent replies: writer answers every user, editor reviews the writer per its `agents` policy.
 $writer = array( 'member' => 'agent:writer', 'policy' => array( 'respond' => 'always', 'who' => array( 'owner' ) ) );
 $editor = static fn ( array $policy ): array => array( 'member' => 'agent:editor', 'policy' => $policy + array( 'respond' => 'always', 'who' => array( 'agent:writer' ) ) );

@@ -1183,6 +1183,34 @@ namespace {
 	$items = is_array( $async_turn ) ? $principal_store->get_session( $async_turn['session_id'] )['messages'] ?? array() : array();
 	agents_api_smoke_assert_equals( array( 'Async question', 'Async answer', 'Sync follow-up', 'Second answer.' ), array_column( $items, 'content' ), 'a native turn preserves the preceding asynchronous turn', $failures, $passes );
 	agents_api_smoke_assert_equals( '[history-brain]: Async answer', $second_history[1]['content'] ?? null, 'the native turn sees the completed asynchronous reply', $failures, $passes );
+
+	echo "\n[2e] An agent judging a message can leave it to someone else:\n";
+	$registry->register( 'judging-brain', array( 'label' => 'Judging Brain', 'default_config' => array( 'provider' => 'fake-provider', 'model' => 'fake-model' ) ) );
+	$judge_prompt = '';
+	$judge_reply  = '';
+	add_filter( 'wp_agent_provider_turn_dispatch', static function ( $dispatcher, $request ) use ( $make_result, &$judge_prompt, &$judge_reply ) {
+		if ( ! $request instanceof \AgentsAPI\AI\WP_Agent_Provider_Turn_Request || 'judging-brain' !== ( $request->context()['agent_slug'] ?? '' ) ) {
+			return $dispatcher;
+		}
+		return static function ( array $payload ) use ( $make_result, &$judge_prompt, &$judge_reply ) {
+			$judge_prompt = json_encode( $payload );
+			return $make_result( $judge_reply, array(), array( 2, 2, 4 ) );
+		};
+	}, 10, 2 );
+	foreach ( array(
+		'declines'        => array( true, "[no answer]\n", '', array() ),
+		'answers'         => array( true, 'It starts at 8.', 'It starts at 8.', array( 'It starts at 8.' ) ),
+		'was not judging' => array( false, '[no answer]', '[no answer]', array( '[no answer]' ) ),
+	) as $label => list( $judge, $judge_reply, $expected_reply, $expected_messages ) ) {
+		$judged_id = $principal_store->create_session( \AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' ), 17, 'judging-brain' );
+		$principal_store->append_messages( $judged_id, array( \AgentsAPI\AI\WP_Agent_Message::text( 'user', 'When is the show?' ) ) );
+		$judged = AgentsAPI\AI\Connectors\agents_chat_run_claimed(
+			array( 'agent' => 'judging-brain', 'session_id' => $judged_id, 'message' => 'When is the show?', '_agents_routed_turn' => true, 'judge' => $judge, 'judge_criteria' => 'Questions about events' ),
+			static fn( array $input ) => AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( $input )
+		);
+		$stored = array_column( $principal_store->get_session( $judged_id )['messages'] ?? array(), 'content' );
+		agents_api_smoke_assert_equals( array( $expected_reply, $expected_messages, $judge ), array( is_array( $judged ) ? $judged['reply'] : $judged->get_error_message(), array_slice( $stored, 1 ), str_contains( $judge_prompt, 'Questions about events' ) ), 'an agent that ' . $label, $failures, $passes );
+	}
 	$GLOBALS['__chat_handler_user_id'] = 0;
 
 	echo "\n[3] Error contracts: empty message, unknown agent, missing provider:\n";

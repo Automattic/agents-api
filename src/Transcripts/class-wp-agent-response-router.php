@@ -19,7 +19,7 @@ final class WP_Agent_Response_Router {
 	 * @param array{author:string,roles?:list<string>,is_owner?:bool,mentions?:list<array{type:string,id:string|int}>,is_command?:bool,is_new_conversation?:bool,hops?:int,hop_limit?:int} $message Trusted author principal (user:<id> or agent:<slug>) and message facts. For an agent author, hops counts the agent-triggered hops already taken since the user message.
 	 * @param list<string> $authors Attributed principals in transcript order, before the incoming message. The first is the starter.
 	 * @param array<string,mixed> $nonmember_policy Resolved defaults for mentioned agents outside the roster, if configured.
-	 * @return array{decisions:array<string,array{outcome:string,judge?:true}>,responders:list<string>,to_add:list<array{member:string,policy:array{respond:string}}>}
+	 * @return array{decisions:array<string,array{outcome:string,judge?:true,criteria?:string}>,responders:list<string>,to_add:list<array{member:string,policy:array{respond:string}}>}
 	 *         Decisions and responders use agent slugs; additions use member keys and the policy to persist.
 	 */
 	public static function decide( array $members, array $message, array $authors, array $nonmember_policy = array() ): array {
@@ -44,10 +44,12 @@ final class WP_Agent_Response_Router {
 			'responders' => array(),
 			'to_add'     => array(),
 		);
+		$policies   = array();
 		foreach ( $candidates as $key => $policy ) {
 			$slug                         = substr( $key, strlen( 'agent:' ) );
 			$is_member                    = isset( $agents[ $key ] );
-			$decision                     = self::decide_agent( $key, WP_Agent_Response_Policy::with_defaults( $policy ), $message, $authors, $targets, $is_member, $directed );
+			$policies[ $slug ]            = WP_Agent_Response_Policy::with_defaults( $policy );
+			$decision                     = self::decide_agent( $key, $policies[ $slug ], $message, $authors, $targets, $is_member, $directed );
 			$result['decisions'][ $slug ] = $decision;
 			if ( 'respond' === $decision['outcome'] ) {
 				$result['responders'][] = $slug;
@@ -56,6 +58,17 @@ final class WP_Agent_Response_Router {
 						'member' => $key,
 						'policy' => array( 'respond' => 'mention' ),
 					);
+				}
+			}
+		}
+		// A message meant for one agent is never judged. Otherwise judging takes someone else who could answer or be addressed.
+		$explicit = $directed || ( $message['is_command'] ?? false );
+		$others   = array_filter( $authors, static fn( string $previous ): bool => $previous !== $message['author'] && str_starts_with( $previous, 'user:' ) );
+		if ( ! $explicit && ( count( $result['responders'] ) > 1 || array() !== $others ) ) {
+			foreach ( $result['responders'] as $slug ) {
+				if ( 'judge' === $policies[ $slug ]['continue'] ) {
+					$criteria                      = $policies[ $slug ]['criteria'] ?? '';
+					$result['decisions'][ $slug ] += array( 'judge' => true ) + ( is_string( $criteria ) && '' !== trim( $criteria ) ? array( 'criteria' => $criteria ) : array() );
 				}
 			}
 		}
@@ -70,7 +83,7 @@ final class WP_Agent_Response_Router {
 	 * @param array<string,true>  $targets Mentioned agent principals.
 	 * @param bool                $is_member Whether the agent is already in the roster.
 	 * @param bool                $directed  Whether the message mentions anyone.
-	 * @return array{outcome:string,judge?:true}
+	 * @return array{outcome:string}
 	 */
 	private static function decide_agent( string $key, array $policy, array $message, array $authors, array $targets, bool $is_member, bool $directed ): array {
 		$author    = $message['author'];
@@ -100,13 +113,6 @@ final class WP_Agent_Response_Router {
 				'command' => $command ? $respond : $ignore,
 				default   => $ignore,
 			};
-		}
-		if ( 'judge' === $policy['continue'] && ! $explicit ) {
-			foreach ( $authors as $previous ) {
-				if ( $previous !== $author && str_starts_with( $previous, 'user:' ) ) {
-					return $respond + array( 'judge' => true );
-				}
-			}
 		}
 		$continues = match ( $policy['continue'] ) {
 			'eligible', 'judge' => true,

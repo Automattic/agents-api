@@ -81,6 +81,9 @@ class WP_Agent_Default_Chat_Handler {
 	 */
 	public const DEFAULT_MAX_TURNS = 12;
 
+	/** What an agent replies when it judges that a message isn't one it should answer. Never shown or stored. */
+	private const DECLINE_REPLY = '[no answer]';
+
 	/**
 	 * Register the default handler as a fallback chat runtime.
 	 *
@@ -214,7 +217,7 @@ class WP_Agent_Default_Chat_Handler {
 			$session_id = self::generate_session_id();
 		}
 
-		$runtime_context   = array(
+		$runtime_context = array(
 			'agent'           => $agent,
 			'agent_slug'      => $agent_slug,
 			'session_id'      => $session_id,
@@ -224,6 +227,10 @@ class WP_Agent_Default_Chat_Handler {
 			'client_context'  => self::runtime_client_context( $input ),
 			'judge'           => $routed && true === ( $input['judge'] ?? false ),
 		);
+		if ( $runtime_context['judge'] ) {
+			// A declined turn shows nothing, so nothing can be streamed before the reply is known.
+			$delta_sink = null;
+		}
 		$executor_registry = WP_Agent_Tool_Executor_Registry::fromFilters( $runtime_context );
 		$tool_declarations = self::resolve_tool_declarations( $config, self::runtime_tool_declarations( $agent, $runtime_context ), $executor_registry );
 		if ( is_wp_error( $tool_declarations ) ) {
@@ -271,6 +278,10 @@ class WP_Agent_Default_Chat_Handler {
 		$context_sections = is_string( $input['context_sections'] ?? null ) ? $input['context_sections'] : agents_chat_compose_context( $input, $loaded );
 		if ( '' !== $context_sections ) {
 			$system_prompt = '' === $system_prompt ? $context_sections : $system_prompt . "\n\n" . $context_sections;
+		}
+
+		if ( $runtime_context['judge'] ) {
+			$system_prompt = trim( $system_prompt . "\n\n" . self::judge_instruction( $input['judge_criteria'] ?? '' ) );
 		}
 
 		$loop_options = array(
@@ -325,7 +336,10 @@ class WP_Agent_Default_Chat_Handler {
 			$workspace = $loop_options['workspace'];
 			$principal = $input['principal'] ?? null;
 			$owner     = $input['_agents_run_owner'] ?? ( $principal instanceof WP_Agent_Execution_Principal ? $principal->conversation_owner() : null );
-			$persist   = static function ( array $final_messages, array $result, bool $append ) use ( $store, $session_id, $agent_slug, $user_id, $history_count, $provider, $model, $routed, $run_id, $workspace, $owner ): string {
+			$persist   = static function ( array $final_messages, array $result, bool $append ) use ( $store, $session_id, $agent_slug, $user_id, $history_count, $provider, $model, $routed, $run_id, $workspace, $owner, $runtime_context ): string {
+				if ( $runtime_context['judge'] && self::is_decline( $result ) ) {
+					return $session_id;
+				}
 				if ( $append ) {
 					$turn_messages = array_map(
 						static function ( array $message ) use ( $agent_slug, $user_id, $routed, $run_id ): array {
@@ -367,7 +381,31 @@ class WP_Agent_Default_Chat_Handler {
 		}
 
 		$result = WP_Agent_Conversation_Loop::run_conversation( $messages, $tool_declarations, $provider, $model, $loop_options );
-		return self::to_canonical_output( $session_id, $result, $runtime_profile );
+		$output = self::to_canonical_output( $session_id, $result, $runtime_profile );
+		if ( $runtime_context['judge'] && self::is_decline( $result ) ) {
+			$output['reply']    = '';
+			$output['declined'] = true;
+		}
+		return $output;
+	}
+
+	/**
+	 * Tell the agent how to decide whether this message is one it should answer.
+	 *
+	 * @param mixed $criteria The team's description of what the agent answers, if any.
+	 */
+	private static function judge_instruction( mixed $criteria ): string {
+		$criteria = is_string( $criteria ) ? trim( $criteria ) : '';
+		$when     = '' === $criteria
+			? 'you have something essential to add, such as an answer only you have, a correction, or an action you were asked for'
+			: "it fits what your team wants you to answer:\n" . $criteria . "\n";
+		return 'Other people or agents are in this conversation, and the latest message names nobody. Answer it only if ' . $when
+			. ( '' === $criteria ? '. ' : '' ) . 'Otherwise use no tools and reply with exactly ' . self::DECLINE_REPLY . ' and nothing else. Do not explain that you are staying quiet.';
+	}
+
+	/** @param array<mixed> $result Conversation loop result. */
+	private static function is_decline( array $result ): bool {
+		return is_string( $result['final_content'] ?? null ) && self::DECLINE_REPLY === trim( $result['final_content'] );
 	}
 
 	/**
