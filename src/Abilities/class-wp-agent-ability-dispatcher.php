@@ -44,16 +44,19 @@ class WP_Agent_Ability_Dispatcher {
 	 *
 	 * Marks the execution as model-driven for its duration so permission
 	 * callbacks can distinguish it from a direct human/operator request, and
-	 * drops any caller-supplied identity parameter.
+	 * drops any caller-supplied identity parameter. A declared capability ceiling
+	 * bounds every capability check the ability makes, including its permission
+	 * callback; nested dispatches stay inside the ceilings already in effect.
 	 *
 	 * @param string                            $ability_name Registered ability name.
 	 * @param array<mixed>                      $parameters   Ability parameters.
 	 * @param string                            $source       Caller source (one of the CALLER_* constants).
 	 * @param string                            $agent        Effective agent driving the call, when known.
 	 * @param WP_Agent_Execution_Principal|null $principal    Trusted host execution principal, if available.
+	 * @param \WP_Agent_Capability_Ceiling|null $ceiling      Capability ceiling for this call. Defaults to the principal's ceiling.
 	 * @return mixed|\WP_Error Ability result, or a WP_Error before dispatch.
 	 */
-	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '', ?WP_Agent_Execution_Principal $principal = null ) {
+	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '', ?WP_Agent_Execution_Principal $principal = null, ?\WP_Agent_Capability_Ceiling $ceiling = null ) {
 		unset( $parameters[ WP_Agent_Tool_Parameters::RESERVED_IDENTITY_PARAMETER ] );
 
 		$parent = self::current_model_call();
@@ -68,7 +71,10 @@ class WP_Agent_Ability_Dispatcher {
 		);
 
 		try {
-			return self::dispatch( $ability_name, $parameters );
+			return \WP_Agent_Capability_Scope::run(
+				$ceiling ?? $principal?->capability_ceiling,
+				static fn() => self::dispatch( $ability_name, $parameters )
+			);
 		} finally {
 			array_pop( self::$model_calls );
 		}
