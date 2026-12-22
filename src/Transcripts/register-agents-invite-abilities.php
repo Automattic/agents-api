@@ -365,10 +365,10 @@ function agents_accept_invite( array $input ): array|\WP_Error {
 	if ( ! $store->claim( $id, $user->ID ) ) {
 		return $invalid;
 	}
-	$applied = agents_apply_invite( $user, $id, $channel_id, $agents, $is_new ? $role : '', $invited_by );
-	if ( is_wp_error( $applied ) ) {
+	$failed = agents_apply_invite( $user, $id, $channel_id, $agents, $is_new ? $role : '', $invited_by );
+	if ( null !== $failed ) {
 		$store->release( $id, $user->ID );
-		return $applied;
+		return $failed;
 	}
 
 	/**
@@ -392,7 +392,7 @@ function agents_accept_invite( array $input ): array|\WP_Error {
  * @param string   $role       Role to add the person with, or '' when they are already on the site.
  * @param int      $invited_by Inviting user ID.
  */
-function agents_apply_invite( \WP_User $user, int $invite_id, int $channel_id, array $agents, string $role, int $invited_by ): true|\WP_Error {
+function agents_apply_invite( \WP_User $user, int $invite_id, int $channel_id, array $agents, string $role, int $invited_by ): ?\WP_Error {
 	if ( '' !== $role ) {
 		if ( is_multisite() ) {
 			$added = add_user_to_blog( get_current_blog_id(), $user->ID, $role );
@@ -425,6 +425,6 @@ function agents_apply_invite( \WP_User $user, int $invite_id, int $channel_id, a
 	}
 	$members = new WP_Agent_Conversation_Member_Store();
 	return $members->maybe_install_schema() && $members->update( 'channel', (string) $channel_id, 'user:' . $user->ID, array() )
-		? true
+		? null
 		: agents_member_store_unavailable();
 }
