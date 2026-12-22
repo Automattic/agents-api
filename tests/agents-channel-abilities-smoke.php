@@ -530,6 +530,53 @@ $transcripts->update_title( (string) $thread, 'Launch plan' );
 $assert( 'Reply from bot-a', $run( 'chat', array( 'session_id' => $thread, 'agent' => 'bot-a', 'message' => 'Draft the launch plan' ) )['reply'] ?? null, 'bot-a answers Bob in the thread' );
 $GLOBALS['channel_smoke_user'] = 1;
 $assert( array( $thread ), array_column( $run( 'list-conversation-sessions', $team_owner )['sessions'], 'session_id' ), 'Alice sees Bob’s thread' );
+
+// Pausing: messages are kept, nobody answers, and the thread's own members can do it.
+$thread_pause = $member_scope( 'session', $thread );
+$thread_chat = array( 'session_id' => $thread, 'agent' => 'bot-a' );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( 'permission_denied', $run( 'pause-conversation', $thread_pause ), 'someone who cannot post in the thread cannot pause it' );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( 'permission_denied', $run( 'pause-conversation', $team_scope ), 'a member cannot pause the whole channel' );
+$paused = $run( 'pause-conversation', $thread_pause )['pause'];
+$assert( array( $thread_pause['scope'], 2 ), array( $paused['scope'], $paused['paused_by'] ), 'Bob pauses his thread' );
+$called = array();
+$silent = $run( 'chat', $thread_chat + array( 'message' => 'Between us, @bot-b', 'mentions' => array( $mention( 'bot-b' ) ) ) );
+$assert( array( array(), true, true ), array( $silent['responders'], $silent['message_appended'], $silent['paused'] ), 'a paused thread keeps the message without an answer' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'pause-conversation', $team_scope );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( $team_scope['scope']['id'], (int) $run( 'resume-conversation', $thread_pause )['pause']['scope']['id'], 'a resumed thread stays paused by its channel' );
+$run( 'chat', $thread_chat + array( 'message' => 'Still paused' ) );
+$assert( array(), $called, 'no agent answers while the thread or its channel is paused' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( array( 'pause' => null ), $run( 'resume-conversation', $team_scope ), 'Alice resumes the channel' );
+$assert( null, $run( 'list-members', $thread_pause )['pause'], 'the thread is no longer paused' );
+$run( 'chat', $thread_chat + array( 'message' => 'Welcome back' ) );
+$assert( array( 'bot-a' ), $called, 'the next message is answered once' );
+$assert( array( 'Between us, @bot-b', 'Still paused', 'Welcome back' ), array_slice( array_column( end( $seen ), 'content' ), -3 ), 'the agent sees what was said while paused' );
+
+// Pausing while an agent works: agents waiting behind it never start.
+$queue = true;
+$run( 'update-member', $team_scope + array( 'operation' => 'set', 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'always' ) ) );
+$run( 'update-member', $team_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'always' ) ) );
+$called = array();
+$run( 'chat', $thread_chat + array( 'message' => 'Both of you' ) );
+$run( 'pause-conversation', $thread_pause );
+$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
+$assert( array( 'bot-a' ), $called, 'the running agent finishes and the next one does not start' );
+$queue = false;
+$run( 'resume-conversation', $thread_pause );
+$run( 'chat', $thread_chat + array( 'message' => 'Go on' ) );
+$assert( array( 'bot-a', 'bot-a', 'bot-b' ), $called, 'both answer after resuming' );
+
+// An ordinary chat without members can be paused too.
+$own_chat = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
+$run( 'pause-conversation', $member_scope( 'session', $own_chat ) );
+$called = array();
+$assert( true, $run( 'chat', array( 'agent' => 'bot-a', 'session_id' => $own_chat, 'message' => 'Note to self' ) )['paused'] ?? false, 'a 1:1 chat can be paused' );
+$assert( array(), $called, 'its agent stays quiet' );
+$assert( array( 'agent:bot-a' ), array_column( $run( 'list-members', $member_scope( 'session', $own_chat ) )['members'], 'member' ), 'pausing adds no members' );
 $assert( array( $thread ), array_values( array_unique( array_column( $run( 'search-conversation-sessions', array( 'query' => 'launch' ) )['hits'], 'session_id' ) ) ), 'Alice finds the thread by search' );
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( false, in_array( $team['id'], array_column( $run( 'list-channels' )['channels'], 'id' ), true ), 'Carol does not see #team' );

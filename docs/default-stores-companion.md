@@ -154,6 +154,28 @@ structured `mentions`), or append replies through the claim-bound transcript
 write ability with `metadata.mentions`. For a turn marked `judge: true`, a
 runtime can return `declined: true` without writing a reply.
 
+### Pausing agents in a conversation (#693)
+
+`agents/pause-conversation` stops every agent from answering in a session or
+channel, and `agents/resume-conversation` undoes it. Both take the same `scope`
+as `agents/update-member` and return `pause`: the pause that applies now
+(`scope`, `paused_by`, `paused_at`) or `null`. `agents/list-members` returns it
+too. Pausing a channel covers its threads, so a resumed thread can still be
+paused by its channel.
+
+Anyone who can post in a session can pause or resume it. Pausing a channel takes
+the right to manage it, and agent tokens can do neither.
+
+While paused, messages are saved and nobody answers, even when mentioned.
+`agents/chat` returns no `responders`, `message_appended: true` and
+`paused: true`; A2A clients find the same fields in the task's metadata. A turn
+that is already running finishes, and agents waiting behind it don't start. Use
+`agents/cancel-chat-run` to stop the running one. Resuming doesn't answer earlier
+messages; agents see them in the history of the next turn. To silence one agent,
+set its policy to `respond: never`.
+
+### Routed runs
+
 Queued runs must reach a terminal status before the next responder starts. A
 completed reply can trigger more agents through structured mentions or their
 `agents: message` policy. Each user message allows at most three agent-triggered

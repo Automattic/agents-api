@@ -939,7 +939,12 @@ function agents_chat_jsonrpc_routing_metadata( array $output ): array {
 	return array(
 		'responders'       => $output['responders'],
 		'message_appended' => $output['message_appended'] ?? false,
-	) + ( true === ( $output['queued'] ?? false ) ? array( 'queued' => true ) : array() );
+	) + array_filter(
+		array(
+			'queued' => true === ( $output['queued'] ?? false ),
+			'paused' => true === ( $output['paused'] ?? false ),
+		)
+	);
 }
 
 /**

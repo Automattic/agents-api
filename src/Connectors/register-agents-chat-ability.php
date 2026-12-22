@@ -945,6 +945,10 @@ function agents_chat_output_schema(): array {
 				'description' => 'The message was appended and will be routed after the active responder chain.',
 			),
 			'message_appended'     => array( 'type' => 'boolean' ),
+			'paused'               => array(
+				'type'        => 'boolean',
+				'description' => 'The conversation is paused: the message was saved and no agent answers it.',
+			),
 			'reply'                => array(
 				'type'        => 'string',
 				'description' => 'Primary assistant text. Must be set even when the runtime supplies multi-message output via `messages`.',
