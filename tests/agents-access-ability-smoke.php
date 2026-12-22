@@ -46,6 +46,11 @@ if ( ! function_exists( 'is_user_logged_in' ) ) {
 }
 
 if ( ! function_exists( 'current_user_can' ) ) {
+	/**
+	 * The smoke user is never an administrator.
+	 *
+	 * @param string $capability Capability name.
+	 */
 	function current_user_can( string $capability ): bool {
 		unset( $capability );
 		return false;
