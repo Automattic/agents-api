@@ -359,6 +359,9 @@ AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) 
 	}
 	if ( $queue && 'bot-a' === $input['agent'] ) {
 		$claim = $input;
+		if ( 'offline' === $queue ) {
+			wp_get_ability( 'agents/set-chat-run-status' )->execute( array( 'run_id' => $input['run_id'], 'claim_token' => $input['_agents_run_claim_token'], 'status' => 'waiting_for_agent' ) );
+		}
 		return array( 'session_id' => $input['session_id'], 'reply' => '', 'status' => empty( $input['_agents_routed_turn'] ) ? 'pending' : 'queued' );
 	}
 	return array( 'session_id' => $input['session_id'], 'reply' => 'Reply from ' . $input['agent'], 'mentions' => $reply_mentions[ $input['agent'] ] ?? array() );
@@ -457,6 +460,84 @@ $run( 'chat', $chat + array( 'message' => 'route even after cancellation' ) );
 $queue = false;
 $runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'cancelled' );
 $assert( array( 'bot-a', 'bot-a' ), $called, 'cancelling the active run still drains pending chat' );
+
+// An agent that can't be reached lets the others go on, and answers when it is back.
+$status = static fn ( array $held, string $to ) => $run( 'set-chat-run-status', array( 'run_id' => $held['run_id'], 'claim_token' => $held['_agents_run_claim_token'], 'status' => $to ) );
+$of_run = static fn ( array $held ): array => array( 'run_id' => $held['run_id'], 'session_id' => $held['session_id'] );
+$task_status = static function ( array $held ): array {
+	$task = AgentsAPI\Core\Database\Chat\agents_get_task( array( 'agent' => 'bot-a', 'id' => $held['run_id'] ) );
+	return $task instanceof WP_Error ? array( $task->get_error_code() ) : array( $task['status']['state'], $task['status']['message']['parts'][0]['text'] ?? null );
+};
+$tail = static fn ( int $count ): array => array_map( static fn ( array $message ): array => array( $message['metadata']['agent_slug'] ?? 'user', $message['content'] ), array_slice( WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'], -$count ) );
+$ask_both = array( 'mentions' => array( $mention( 'bot-a' ), $mention( 'bot-b' ) ) );
+$reply_mentions = array();
+$called = array();
+$queue = true;
+$run( 'chat', $chat + $ask_both + array( 'message' => 'to both' ) );
+$offline = $claim;
+$queue = false;
+$assert( array( 'bot-a' ), $called, 'B waits while A may still be working' );
+$assert( 'waiting_for_agent', $status( $offline, 'waiting_for_agent' )['status'] ?? null, 'the integration reports that A cannot be reached' );
+$status( $offline, 'waiting_for_agent' );
+$assert( array( 'bot-a', 'bot-b' ), $called, 'B takes its turn exactly once' );
+$assert( 'waiting_for_agent', $run( 'get-chat-run', $of_run( $offline ) )['status'] ?? null, 'clients see that the run is waiting' );
+$assert( true, in_array( 'waiting_for_agent', array_column( array_column( $run( 'list-chat-run-events', $of_run( $offline ) )['events'], 'metadata' ), 'status' ), true ), 'its events say so' );
+$assert( array( 'TASK_STATE_SUBMITTED', 'The agent is offline. It will answer when it is back.' ), $task_status( $offline ), 'its A2A task stays open and says why' );
+$assert( 'agents_chat_run_waiting_for_agent', $run( 'append-chat-run-messages', array( 'run_id' => $offline['run_id'], 'claim_token' => $offline['_agents_run_claim_token'], 'messages' => array( array( 'role' => 'assistant', 'content' => 'Too early' ) ) ) ), 'a waiting run cannot write to the conversation' );
+$queue = true;
+$run( 'chat', $chat + array( 'message' => 'and now?' ) );
+$busy = $claim;
+$queue = false;
+$assert( array( 'agents_chat_run_session_busy', 'agents_chat_run_session_busy' ), array_map( static fn ( string $to ) => $status( $offline, $to )->get_error_code(), array( 'running', 'completed' ) ), 'A waits its turn while another run is active' );
+$run( 'append-chat-run-messages', array( 'run_id' => $busy['run_id'], 'claim_token' => $busy['_agents_run_claim_token'], 'messages' => array( array( 'role' => 'assistant', 'content' => 'Answer to the new message' ) ) ) );
+$status( $busy, 'completed' );
+$assert( 'running', $status( $offline, 'running' )['status'] ?? null, 'A takes the session once it is free' );
+$called = array();
+$assert( true, $run( 'chat', $chat + array( 'message' => 'while A is back', 'mentions' => array( $mention( 'bot-b' ) ) ) )['queued'] ?? false, 'the run is active again, so new messages wait for it' );
+$run( 'append-chat-run-messages', array( 'run_id' => $offline['run_id'], 'claim_token' => $offline['_agents_run_claim_token'], 'messages' => array( array( 'role' => 'assistant', 'content' => 'Late answer', 'metadata' => array( 'mentions' => array( $mention( 'bot-c' ) ) ) ) ) ) );
+$assert( array( array( 'user', 'to both' ), array( 'bot-b', 'Reply from bot-b' ), array( 'user', 'and now?' ), array( 'bot-a', 'Answer to the new message' ), array( 'user', 'while A is back' ), array( 'bot-a', 'Late answer' ) ), $tail( 6 ), 'A answers last, under its own name' );
+$status( $offline, 'completed' );
+$assert( array( 'bot-c', 'bot-b' ), $called, 'the late answer calls on C, then the waiting message is answered' );
+
+// Cancelled while waiting: the run ends at once and hands nothing on again.
+$wait = static function () use ( $run, $chat, $ask_both, $status, &$queue, &$claim, &$called ): array {
+	$called = array();
+	$queue = true;
+	$run( 'chat', $chat + $ask_both + array( 'message' => 'are you there?' ) );
+	$queue = false;
+	$status( $claim, 'waiting_for_agent' );
+	return $claim;
+};
+$offline = $wait();
+$queue = true;
+$run( 'chat', $chat + array( 'message' => 'another turn is active' ) );
+$busy = $claim;
+$queue = false;
+$assert( 'cancelled', $run( 'cancel-chat-run', $of_run( $offline ) )['status'] ?? null, 'a waiting run can be cancelled' );
+$assert( array( 'cancelled', array( 'bot-a', 'bot-b', 'bot-a' ) ), array( $status( $offline, 'running' )['status'] ?? null, $called ), 'its integration sees that, and nobody answers twice' );
+$run( 'cancel-chat-run', $of_run( $busy ) );
+$assert( 'cancelled', $status( $busy, 'waiting_for_agent' )['status'] ?? null, 'cancelling an agent that turns out to be unreachable ends its run' );
+
+// The integration can also find out while it is handed the turn, and in a chat with one agent.
+$called = array();
+$queue = 'offline';
+$run( 'chat', $chat + $ask_both + array( 'message' => 'offline from the start' ) );
+$one = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
+$run( 'chat', array( 'agent' => 'bot-a', 'session_id' => $one, 'message' => 'hello?' ) );
+$queue = false;
+$assert( 'Reply from bot-a', $run( 'chat', array( 'agent' => 'bot-a', 'session_id' => $one, 'message' => 'hello again' ) )['reply'] ?? null, 'a waiting run does not make a one-agent chat busy' );
+$assert( array( 'bot-a', 'bot-b', 'bot-a', 'bot-a' ), $called, 'a run that waits from the start hands on once' );
+
+// Nobody came back within a day.
+$offline = $wait();
+$state = AgentsAPI\AI\WP_Agent_Run_Control::state( 'agents_api_chat_run_control' );
+$state['runs'][ $offline['run_id'] ]['_waiting_until'] = time() - 1;
+AgentsAPI\AI\WP_Agent_Run_Control::save_state( 'agents_api_chat_run_control', $state );
+$events = $run( 'list-chat-run-events', $of_run( $offline ) )['events'];
+$assert( 'The agent didn\'t answer within 24 hours.', end( $events )['message'] ?? null, 'a client watching the events sees that the agent did not answer' );
+$assert( array( 'TASK_STATE_FAILED', 'The agent didn\'t answer within 24 hours.' ), $task_status( $offline ), 'after 24 hours the run fails and says the agent did not answer' );
+$assert( array( 'failed', array( 'bot-a', 'bot-b' ) ), array( $status( $offline, 'running' )['status'] ?? null, $called ), 'a run that expired does not come back' );
+$assert( 'Reply from bot-a', $run( 'chat', $chat + array( 'message' => 'still open' ) )['reply'] ?? null, 'the chat goes on' );
 
 $legacy = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
 $legacy_chat = array( 'agent' => 'bot-a', 'session_id' => $legacy['session_id'] );

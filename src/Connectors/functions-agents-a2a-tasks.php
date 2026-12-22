@@ -138,6 +138,16 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 		$task['history']           = $history;
 		$task['status']['message'] = $history[ count( $history ) - 1 ];
 	}
+	$failure = is_array( $metadata['failure'] ?? null ) ? $metadata['failure'] : array();
+	$notice  = '';
+	if ( WP_Agent_Chat_Run_Control::STATUS_WAITING_FOR_AGENT === $run['status'] ) {
+		$notice = 'The agent is offline. It will answer when it is back.';
+	} elseif ( WP_Agent_Chat_Run_Control::FAILURE_NO_ANSWER === ( $failure['code'] ?? null ) ) {
+		$notice = \AgentsAPI\AI\agents_api_scalar_to_string( $failure['message'] ?? null );
+	}
+	if ( '' !== $notice ) {
+		$task['status']['message'] = agents_chat_jsonrpc_agent_message( $notice, $run_id, $session_id, $run_id . '-status' );
+	}
 	return $task;
 }
 
@@ -603,7 +613,7 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 /** Map the canonical run lifecycle to internal (A2A 0.3) TaskState values; see agents_a2a_v1_state(). */
 function agents_a2a_state( mixed $status ): string {
 	return match ( $status ) {
-		'queued' => 'submitted',
+		'queued', 'waiting_for_agent' => 'submitted',
 		'running', 'cancelling' => 'working',
 		'completed' => 'completed',
 		'approval_required', 'runtime_tool_pending' => 'input-required',

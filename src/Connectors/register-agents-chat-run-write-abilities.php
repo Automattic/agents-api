@@ -96,7 +96,7 @@ add_action(
 			),
 			AGENTS_SET_CHAT_RUN_STATUS_ABILITY      => array(
 				'label'            => 'Set Chat Run Status',
-				'description'      => 'Transition the status of a claimed chat run (running to completed/failed/cancelled or a suspended status). The response carries cancellation visibility.',
+				'description'      => 'Transition the status of a claimed chat run (running to completed/failed/cancelled or a suspended status). waiting_for_agent lets the rest of the chat go on while the agent cannot be reached; running takes the turn back, or returns agents_chat_run_session_busy while another run is active. The response carries cancellation visibility.',
 				'input_schema'     => agents_set_chat_run_status_input_schema(),
 				'output_schema'    => agents_chat_run_write_run_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_set_chat_run_status',

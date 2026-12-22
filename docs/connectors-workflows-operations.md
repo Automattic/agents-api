@@ -87,7 +87,7 @@ Clients can expose status, Stop, and Queue controls whenever these canonical abi
 
 The default run-control state is bounded. Client-supplied run ids (`run_id`, or the legacy A2A 0.3 JSON-RPC `params.id`; A2A 1.0 task ids are always server-generated) must be 1-128 characters of `[A-Za-z0-9_.:-]` and are rejected before any state is written. Terminal runs and their events are evicted after one day and beyond the 100 most recent. The default queue only accepts messages for a non-terminal run, caps each item (message, attachments and client context) at 64 KB, a session at 20 queued items and the whole queue at 1 MB, and drops queued items once their run reaches a terminal status. Reserved pseudo-agent ids such as `__wordpress_user__` are never valid `agents/chat` targets.
 
-Run status vocabulary is bounded to `queued`, `running`, `cancelling`, `cancelled`, `completed`, `failed`, `runtime_tool_pending`, `approval_required`, `budget_exceeded`, `stalled`, and `interrupted`. The canonical run payload is:
+Run status vocabulary is bounded to `queued`, `running`, `cancelling`, `cancelled`, `completed`, `failed`, `runtime_tool_pending`, `approval_required`, `budget_exceeded`, `stalled`, `interrupted`, and `waiting_for_agent`. The canonical run payload is:
 
 ```php
 array(
@@ -118,7 +118,7 @@ Mapping guidance:
 
 | External status field | Agents API field |
 | --- | --- |
-| `run.state` | `status`, mapped into the bounded Agents API vocabulary: `queued`, `running`, `cancelling`, `cancelled`, `completed`, `failed`, `stalled`, or `interrupted`. |
+| `run.state` | `status`, mapped into the bounded Agents API vocabulary: `queued`, `running`, `cancelling`, `cancelled`, `completed`, `failed`, `stalled`, `interrupted`, or `waiting_for_agent`. |
 | `run.id` | `metadata.orchestration.run_id`; keep the client-addressable chat `run_id` unchanged at the top level. |
 | `totals` | `metadata.orchestration.totals`. |
 | `latest_event_cursor` | `cursor` on event pages and `metadata.orchestration.event_cursor` on status/event payloads. |
@@ -208,12 +208,28 @@ These runs have a lease (`lease_seconds`, 900 by default). Each `agents/set-chat
 | `agents/append-chat-run-messages` | Append canonical message envelopes (assistant text, tool calls/results, `input_required`, `approval_required`, notices) to the session transcript. Each appended message receives a stable `id`. |
 | `agents/update-chat-run-message` | Replace one previously appended message by its stable `id`, so streamed text is edited in place. |
 | `agents/append-chat-run-events` | Append lifecycle events to the same event stream served by `agents/list-chat-run-events`. |
-| `agents/set-chat-run-status` | Transition run status (`running` → `completed`/`failed`/`cancelled`, or a suspended status such as `approval_required`). The response always carries `cancelled`, so a status heartbeat doubles as cancellation observation. An optional `reply` is the text the run's A2A task returns. |
+| `agents/set-chat-run-status` | Transition run status (`running` → `completed`/`failed`/`cancelled`, a suspended status such as `approval_required`, or [`waiting_for_agent`](#agents-that-cant-be-reached)). The response always carries `cancelled`, so a status heartbeat doubles as cancellation observation. An optional `reply` is the text the run's A2A task returns. |
 | `agents/claim-chat-run-input` | Drain queued user answers (for example to an `input_required` message) submitted through `agents/queue-chat-message`. |
 
 Authorization is bound to the run claim: the presented `claim_token` must match the token stored when the run was reserved, so a runtime can only write runs it claimed, for sessions it was handed. A client-supplied `principal` or `session_owner` never grants write access, and the permission callbacks never consult the current user's capabilities. Hosts can veto (never widen) the decision with the `agents_chat_run_write_claim_permission` filter.
 
 To return immediately with an accepted-pending run, an external handler returns the canonical output with `status => 'pending'` and `completed => false`. The dispatcher then leaves the stored run open (`running`) instead of terminalizing it, and the runtime finalizes status later through `agents/set-chat-run-status`. A committed cancellation request still wins over a late success claim, exactly like the in-process finish path.
+
+#### Agents that can't be reached
+
+When an integration can't reach the runtime it hands a turn to, it sets the run to `waiting_for_agent` with `agents/set-chat-run-status`. Deciding that an agent is unreachable is up to the integration. The run lets go of the chat: agents behind it in the chain answer, and new messages are routed as usual. Reporting it again changes nothing, and does not extend the time limit.
+
+When the agent is back:
+
+1. Set the run to `running`. If another run holds the session, this returns `409 agents_chat_run_session_busy` and the run keeps waiting. Try again later.
+2. Read the conversation again before handing over the turn, because others may have written since.
+3. Write the reply and finish the run as usual. The reply is added at the end, under the agent's own name, and can call on other agents.
+
+A waiting run can't write to the conversation: message writes return `409 agents_chat_run_waiting_for_agent`. Setting it straight to `completed` also needs the session to be free. It can end as `failed` or `cancelled` at any time.
+
+`agents/cancel-chat-run` ends a waiting run as `cancelled` right away. Reporting `waiting_for_agent` on a run that is already `cancelling` ends it as `cancelled` too. After 24 hours the run ends as `failed`, with `metadata.failure.code` set to `agent_did_not_answer` and a message on its `run_finished` event. Like a lapsed lease, this is applied the next time run state is read or written.
+
+Clients see the status on the run and in its events. Its A2A task is `TASK_STATE_SUBMITTED`, with a status message saying the agent is offline.
 
 ### Conversation notification events
 

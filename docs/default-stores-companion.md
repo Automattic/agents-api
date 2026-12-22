@@ -193,7 +193,9 @@ set its policy to `respond: never`.
 
 ### Routed runs
 
-Queued runs must reach a terminal status before the next responder starts. A
+Queued runs must reach a terminal status, or report `waiting_for_agent`, before
+the next responder starts. A waiting run doesn't hold up the chat; see
+[Agents that can't be reached](connectors-workflows-operations.md#agents-that-cant-be-reached). A
 completed reply can trigger more agents through structured mentions or their
 `agents: message` policy. Each user message allows at most three agent-triggered
 hops; the `agents_chat_mention_depth_limit` filter (which receives the chat input,

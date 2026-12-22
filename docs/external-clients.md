@@ -309,6 +309,7 @@ Parts use the 1.0 shape without a `kind` discriminator: `{"text": …}`,
 `SendMessage` returns `{"task": Task}`: `id` is the server-generated run id,
 `contextId` is the session id, `status.state` is a `TASK_STATE_*` value
 (`TASK_STATE_COMPLETED`, `TASK_STATE_WORKING` while a queued run is pending,
+`TASK_STATE_SUBMITTED` while its agent is offline, which `status.message` says,
 `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, …), and `status.message` can contain
 an agent reply with both `taskId` and `contextId`. Every turn is a new task.
 Use `message.contextId` to continue a conversation or to create a new one with
