@@ -5,7 +5,7 @@
  * Version: 0.49.0
  * Requires at least: 7.0
  * Tested up to: 7.0
- * Requires PHP: 8.1
+ * Requires PHP: 8.3
  * Author: Automattic
  * License: GPL-2.0-or-later
  * Text Domain: agents-api
