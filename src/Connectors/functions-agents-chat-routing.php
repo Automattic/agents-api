@@ -513,12 +513,13 @@ function agents_chat_reply_turns( array $input, array $context, array $turn ): a
  */
 function agents_chat_queue_reply_turns( array $turns, array $reply_turns ): array {
 	foreach ( $reply_turns as $reply_turn ) {
-		$waiting = array_search( $reply_turn['agent_slug'], array_column( $turns, 'agent_slug' ), true );
-		if ( false === $waiting ) {
-			$turns[] = $reply_turn;
-		} else {
-			$turns[ $waiting ]['judge'] = $turns[ $waiting ]['judge'] && $reply_turn['judge'];
+		foreach ( $turns as $index => $turn ) {
+			if ( $turn['agent_slug'] === $reply_turn['agent_slug'] ) {
+				$turns[ $index ]['judge'] = $turn['judge'] && $reply_turn['judge'];
+				continue 2;
+			}
 		}
+		$turns[] = $reply_turn;
 	}
 	return $turns;
 }
