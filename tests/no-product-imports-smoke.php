@@ -98,6 +98,7 @@ $allowed_table_owners = array(
 	'src/Transcripts/class-wp-agent-table-conversation-store.php',
 	'src/Transcripts/class-wp-agent-channel-store.php',
 	'src/Transcripts/class-wp-agent-conversation-member-store.php',
+	'src/Transcripts/class-wp-agent-channel-invite-store.php',
 );
 
 $matches = array();

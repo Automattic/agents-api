@@ -144,6 +144,7 @@ return array(
 	'agentsapi\\ai\\wp_agent_tool_result_truncator' => 'src/Runtime/class-wp-agent-tool-result-truncator.php',
 	'agentsapi\\ai\\wp_agent_transcript_persister' => 'src/Runtime/class-wp-agent-transcript-persister.php',
 	'agentsapi\\ai\\wp_agent_workspace_run_control_store' => 'src/Runtime/interface-wp-agent-workspace-run-control-store.php',
+	'agentsapi\\core\\database\\chat\\wp_agent_channel_invite_store' => 'src/Transcripts/class-wp-agent-channel-invite-store.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_channel_owner_access' => 'src/Transcripts/class-wp-agent-channel-owner-access.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_channel_store' => 'src/Transcripts/class-wp-agent-channel-store.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_channels_cli_command' => 'src/Transcripts/class-wp-agent-channels-cli-command.php',

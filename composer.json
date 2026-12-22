@@ -56,6 +56,7 @@
       "php tests/agents-access-write-ability-smoke.php",
       "php tests/agents-conversation-session-abilities-smoke.php",
       "php tests/agents-channel-abilities-smoke.php",
+      "php tests/agents-invite-abilities-smoke.php",
       "php tests/response-router-smoke.php",
       "php tests/conversation-session-authz-smoke.php",
       "php tests/conversation-session-store-contract-smoke.php",

@@ -1,0 +1,145 @@
+<?php
+/**
+ * Invite people to a channel and its agents through the registered abilities.
+ *
+ * @package AgentsAPI\Tests
+ */
+
+// phpcs:disable -- Standalone smoke harness.
+require_once __DIR__ . '/agents-api-smoke-helpers.php';
+
+if ( ! extension_loaded( 'pdo_sqlite' ) ) {
+	echo "SKIP agents-invite-abilities-smoke: pdo_sqlite is not available.\n";
+	return;
+}
+
+require_once __DIR__ . '/fixtures/conversation-sqlite.php';
+
+defined( 'DAY_IN_SECONDS' ) || define( 'DAY_IN_SECONDS', 86400 );
+const ALICE = 1; // Administrator.
+const BOB   = 2; // Author.
+const CAROL = 3; // Subscriber.
+const DAVE  = 4; // Has an account, but no role on this site.
+const ERIN  = 5; // Administrator until demoted.
+$GLOBALS['smoke_user']  = 0;
+$GLOBALS['smoke_roles'] = array( ALICE => 'administrator', BOB => 'author', CAROL => 'subscriber', DAVE => '', ERIN => 'administrator' );
+$GLOBALS['smoke_caps']  = array(
+	'administrator' => array( 'read', 'edit_posts', 'manage_options', 'promote_users' ),
+	'author'        => array( 'read', 'edit_posts' ),
+	'subscriber'    => array( 'read' ),
+);
+
+class WP_Role {
+	public function __construct( private string $name ) {}
+	public function has_cap( string $cap ): bool { return in_array( $cap, $GLOBALS['smoke_caps'][ $this->name ], true ); }
+}
+class WP_User {
+	public string $user_email;
+	public function __construct( public int $ID ) { $this->user_email = "user$ID@example.com"; }
+	public function set_role( string $role ): void { $GLOBALS['smoke_roles'][ $this->ID ] = $role; }
+}
+function get_role( string $role ): ?WP_Role { return isset( $GLOBALS['smoke_caps'][ $role ] ) ? new WP_Role( $role ) : null; }
+function get_userdata( int $id ) { return isset( $GLOBALS['smoke_roles'][ $id ] ) ? new WP_User( $id ) : false; }
+function user_can( $user, string $cap ): bool {
+	$role = $GLOBALS['smoke_roles'][ $user instanceof WP_User ? $user->ID : $user ] ?? '';
+	return in_array( $cap, $GLOBALS['smoke_caps'][ $role ] ?? array(), true );
+}
+function current_user_can( string $cap ): bool { return user_can( get_current_user_id(), $cap ); }
+function get_current_user_id(): int { return $GLOBALS['smoke_user']; }
+function is_user_member_of_blog( int $id ): bool { return true; }
+function is_multisite(): bool { return false; }
+function is_email( string $email ) { return str_contains( $email, '@' ) ? $email : false; }
+function wp_has_ability( string $name ): bool { return isset( $GLOBALS['smoke_abilities'][ $name ] ); }
+function wp_register_ability( string $name, array $args ): void { $GLOBALS['smoke_abilities'][ $name ] = $args; }
+function wp_generate_uuid4(): string { return bin2hex( random_bytes( 16 ) ); }
+function sanitize_key( string $key ): string { return preg_replace( '/[^a-z0-9_-]/', '', strtolower( $key ) ); }
+
+agents_api_smoke_require_module();
+
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
+
+$grants = new class() implements WP_Agent_Access_Store {
+	public array $grants = array();
+	public function grant_access( WP_Agent_Access_Grant $grant ): WP_Agent_Access_Grant { return $this->grants[ $grant->agent_id . $grant->user_id ] = $grant; }
+	public function revoke_access( string $agent_id, int $user_id, ?string $workspace_id = null ): bool { unset( $this->grants[ $agent_id . $user_id ] ); return true; }
+	public function get_access( string $agent_id, int $user_id, ?string $workspace_id = null ): ?WP_Agent_Access_Grant { return $this->grants[ $agent_id . $user_id ] ?? null; }
+	public function get_agent_ids_for_user( int $user_id, ?string $minimum_role = null, ?string $workspace_id = null ): array { return array(); }
+	public function get_users_for_agent( string $agent_id, ?string $workspace_id = null ): array { return array(); }
+};
+add_filter( 'wp_agent_access_store', static fn () => $grants );
+$GLOBALS['wpdb'] = new wpdb();
+add_action( 'wp_agents_api_init', static function (): void {
+	wp_register_agent( 'helper', array( 'label' => 'Helper' ) );
+	wp_register_agent( 'other', array( 'label' => 'Other' ) );
+} );
+add_filter( 'agents_api_enable_default_conversation_store', static fn () => 'table' );
+update_option( AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store::MIGRATION_OPTION, 'done' );
+do_action( 'init' );
+do_action( 'wp_abilities_api_init' );
+
+$as = static function ( int $user, string $name, array $input = array() ) {
+	$GLOBALS['smoke_user'] = $user;
+	$ability               = $GLOBALS['smoke_abilities'][ "agents/$name" ];
+	$result                = $ability['permission_callback']( $input ) ? $ability['execute_callback']( $input ) : new WP_Error( 'permission_denied', '' );
+	return $result instanceof WP_Error ? $result->get_error_code() : $result;
+};
+$failures = array();
+$passes   = 0;
+$assert   = static function ( $expected, $actual, string $label ) use ( &$failures, &$passes ): void {
+	agents_api_smoke_assert_equals( $expected, $actual, $label, $failures, $passes );
+};
+$channels = static fn ( int $user ): array => array_column( $as( $user, 'list-channels' )['channels'], 'id' );
+$create   = static fn ( int $user, string $name ): int => $as( $user, 'create-channel', array( 'name' => $name, 'agent' => 'helper' ) )['channel']['id'];
+$team     = $create( ALICE, 'team' );
+$private  = $create( ALICE, 'private' );
+$offer    = array( 'channel_id' => $team, 'agents' => array( 'helper' ) );
+
+foreach ( array(
+	'someone who does not manage the channel' => array( BOB, array( 'agents' => array() ), 'agents_invite_forbidden' ),
+	'an agent'                                => array( ALICE, array( 'principal' => WP_Agent_Execution_Principal::agent_token( ALICE, 'helper', 7 ) ), 'permission_denied' ),
+	'a visitor'                               => array( 0, array(), 'permission_denied' ),
+	'an unknown agent'                        => array( ALICE, array( 'agents' => array( 'nope' ) ), 'agents_invite_unknown_agent' ),
+	'a role that manages the site'            => array( ALICE, array( 'role' => 'administrator' ), 'agents_invite_invalid_role' ),
+) as $label => list( $user, $input, $error ) ) {
+	$assert( $error, $as( $user, 'create-invite', $input + $offer ), "refused: $label" );
+}
+
+$token = $as( ALICE, 'create-invite', $offer )['token'];
+$assert( false, str_contains( implode( $GLOBALS['wpdb']->writes ), $token ), 'the token is never stored' );
+$assert( 1, count( $as( ALICE, 'list-invites', $offer )['invites'] ), 'a pending invite is listed' );
+$assert( array(), $channels( CAROL ), 'Carol sees no channel before accepting' );
+$assert( $offer, $as( CAROL, 'accept-invite', array( 'token' => $token ) ), 'Carol accepts' );
+$assert( array( $team ), $channels( CAROL ), 'she sees the invited channel only' );
+$assert( array( 'helper' . CAROL ), array_keys( $grants->grants ), 'she has access to the invited agent only' );
+$assert( 'operator', $grants->grants[ 'helper' . CAROL ]->role, 'her access is enough to chat' );
+$assert( array(), $as( ALICE, 'list-invites', $offer )['invites'], 'an accepted invite is no longer pending' );
+$assert( $offer, $as( CAROL, 'accept-invite', array( 'token' => $token ) ), 'accepting twice succeeds for the same person' );
+$assert( 'agents_invite_invalid', $as( BOB, 'accept-invite', array( 'token' => $token ) ), 'the link works once' );
+$as( ALICE, 'update-member', array( 'scope' => array( 'type' => 'channel', 'id' => (string) $team ), 'operation' => 'remove', 'member' => 'user:' . CAROL ) );
+$assert( 'agents_invite_invalid', $as( CAROL, 'accept-invite', array( 'token' => $token ) ), 'a used link does not restore removed access' );
+
+$accept = static fn ( int $user, array $created ) => $as( $user, 'accept-invite', array( 'token' => $created['token'] ) );
+$assert( 'agents_invite_wrong_account', $accept( BOB, $as( ALICE, 'create-invite', $offer + array( 'email' => 'user3@example.com' ) ) ), 'an invite for one address refuses another' );
+$cancelled = $as( ALICE, 'create-invite', $offer );
+$assert( 'agents_invite_forbidden', $as( BOB, 'cancel-invite', $cancelled['invite'] ), 'only a channel manager cancels' );
+$as( ALICE, 'cancel-invite', $cancelled['invite'] );
+$assert( 'agents_invite_invalid', $accept( BOB, $cancelled ), 'a cancelled invite fails' );
+$expired = $as( ALICE, 'create-invite', $offer );
+$GLOBALS['wpdb']->query( "UPDATE wp_agents_api_channel_invites SET expires_gmt = '2020-01-01 00:00:00' WHERE id = {$expired['invite']['id']}" );
+$assert( 'agents_invite_invalid', $accept( BOB, $expired ), 'an expired invite fails' );
+
+$erins = array( 'channel_id' => $create( ERIN, 'erin' ) ) + $offer;
+$sent  = $as( ERIN, 'create-invite', $erins );
+$GLOBALS['smoke_roles'][ ERIN ] = 'author';
+$assert( 'agents_invite_invalid', $accept( BOB, $sent ), 'an invite fails once its sender lost the right to send it' );
+$assert( 'agents_invite_forbidden', $as( ERIN, 'create-invite', $erins ), 'a channel creator cannot offer an agent they do not manage' );
+$channel_only = $as( ERIN, 'create-invite', array( 'agents' => array() ) + $erins );
+$assert( 'agents_invite_needs_site_account', $accept( DAVE, $channel_only ), 'only someone who can add people brings in a new person' );
+
+$grants->grant_access( WP_Agent_Access_Grant::from_array( array( 'agent_id' => 'helper', 'user_id' => BOB, 'role' => 'admin' ) ) );
+$accept( BOB, $as( ALICE, 'create-invite', $offer ) );
+$assert( array( 'author', 'admin' ), array( $GLOBALS['smoke_roles'][ BOB ], $grants->grants[ 'helper' . BOB ]->role ), 'existing access is never lowered' );
+$accept( DAVE, $as( ALICE, 'create-invite', $offer ) );
+$assert( array( 'subscriber', array( $team ) ), array( $GLOBALS['smoke_roles'][ DAVE ], $channels( DAVE ) ), 'someone new to the site joins as a subscriber' );
+
+agents_api_smoke_finish( 'agents-invite-abilities', $failures, $passes );

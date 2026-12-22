@@ -150,6 +150,19 @@ it with its `session_id`. The
 credential cannot authenticate other REST routes (including the abilities listing
 and other ability namespaces) or XML-RPC.
 
+To bring in a teammate, call `agents/create-invite` with the `channel_id` and the
+`agents` they may chat with. It returns a `token` once; put it in a link and have
+the signed-in person pass it to `agents/accept-invite`. Accepting joins the
+channel and grants operator access to those agents, and nothing else. Inviting
+takes managing the channel and being able to give access to every named agent,
+checked on creation and again on acceptance; filter `agents_api_can_invite` to
+change who can. Pass `email` to limit an invite to one address. For a person who is
+new to the site, the invite also carries a WordPress `role`, `subscriber` by
+default, which takes `promote_users` to set and can't be one that manages the
+site or its users. Invites work once and expire after `expires_in_days` (7 by
+default, 30 at most). See what is pending with `agents/list-invites`, and cancel
+with `agents/cancel-invite`.
+
 Register an agent with `icon_url` (an HTTP or HTTPS image URL) to give it an
 avatar. The card publishes it as `iconUrl`, and clients can show it next to the
 agent's name.
