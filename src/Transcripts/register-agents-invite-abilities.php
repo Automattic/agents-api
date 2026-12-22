@@ -3,8 +3,6 @@
  * Abilities for inviting people to a channel and the agents named with it.
  *
  * @package AgentsAPI
- *
- * @phpstan-import-type Invite from WP_Agent_Channel_Invite_Store
  */
 
 namespace AgentsAPI\Core\Database\Chat;
@@ -352,7 +350,7 @@ function agents_invite_invalid(): \WP_Error {
  * Whether an invite's sender may still give away what it offers.
  *
  * @param array<string,mixed> $invite Stored invite.
- * @phpstan-param Invite $invite
+ * @phpstan-param AgentsChannelInvite $invite
  */
 function agents_invite_stands( array $invite ): bool {
 	return agents_user_can_invite( $invite['invited_by'], $invite['channel_id'], $invite['agents'], $invite['role'] )

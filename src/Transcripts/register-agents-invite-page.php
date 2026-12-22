@@ -3,8 +3,6 @@
  * The page an invite link opens, built on the WordPress login screen.
  *
  * @package AgentsAPI
- *
- * @phpstan-import-type Invite from WP_Agent_Channel_Invite_Store
  */
 
 namespace AgentsAPI\Core\Database\Chat;
@@ -32,7 +30,7 @@ function agents_invite_url( string $token ): string {
  * Say who invited the person, and to what.
  *
  * @param array<string,mixed> $invite Stored invite.
- * @phpstan-param Invite $invite
+ * @phpstan-param AgentsChannelInvite $invite
  */
 function agents_invite_summary( array $invite ): string {
 	$inviter = get_userdata( $invite['invited_by'] );
@@ -56,7 +54,7 @@ function agents_invite_summary( array $invite ): string {
  *
  * @param array<string,mixed> $invite Stored invite.
  * @param string              $token  Invite token.
- * @phpstan-param Invite $invite
+ * @phpstan-param AgentsChannelInvite $invite
  */
 function agents_send_invite_email( array $invite, string $token ): bool {
 	$email = array(
@@ -85,7 +83,7 @@ function agents_send_invite_email( array $invite, string $token ): bool {
  * has none, and its sender can create users.
  *
  * @param array<string,mixed> $invite Stored invite.
- * @phpstan-param Invite $invite
+ * @phpstan-param AgentsChannelInvite $invite
  */
 function agents_invite_can_create_account( array $invite ): bool {
 	return '' !== $invite['email'] && '' !== $invite['role'] && false === email_exists( $invite['email'] ) && user_can( $invite['invited_by'], 'create_users' );
@@ -97,7 +95,7 @@ function agents_invite_can_create_account( array $invite ): bool {
  * @param array<string,mixed> $invite   Stored invite.
  * @param string              $name     Display name.
  * @param string              $password Chosen password.
- * @phpstan-param Invite $invite
+ * @phpstan-param AgentsChannelInvite $invite
  */
 function agents_create_invited_user( array $invite, string $name, string $password ): \WP_User|\WP_Error {
 	if ( '' === $name || '' === $password ) {
@@ -174,7 +172,7 @@ function agents_invite_page(): void {
 		echo '<input type="hidden" name="token" value="' . esc_attr( $token ) . '">';
 		if ( $create ) {
 			echo '<p><label for="user_email">' . esc_html__( 'Email', 'agents-api' ) . '</label><input class="input" type="email" id="user_email" autocomplete="username" value="' . esc_attr( $invite['email'] ) . '" readonly></p>';
-			echo '<p><label for="display_name">' . esc_html__( 'Your name', 'agents-api' ) . '</label><input class="input" type="text" id="display_name" name="display_name" autocomplete="name" required></p>';
+			echo '<p><label for="invite_name">' . esc_html__( 'Your name', 'agents-api' ) . '</label><input class="input" type="text" id="invite_name" name="display_name" autocomplete="name" required></p>';
 			echo '<p><label for="pass1">' . esc_html__( 'Choose a password', 'agents-api' ) . '</label><input class="input" type="password" id="pass1" name="pass1" autocomplete="new-password" required></p>';
 		} else {
 			/* translators: %s: person's name. */

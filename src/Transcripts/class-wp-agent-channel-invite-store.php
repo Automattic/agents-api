@@ -11,8 +11,6 @@ namespace AgentsAPI\Core\Database\Chat;
 
 /**
  * Stores invites and hands each one to a single person.
- *
- * @phpstan-type Invite array{id:int,channel_id:int,agents:list<string>,role:string,email:string,invited_by:int,accepted_by:int,created_gmt:string,expires_gmt:string}
  */
 final class WP_Agent_Channel_Invite_Store {
 	public const TABLE_SUFFIX          = 'agents_api_channel_invites';
@@ -95,7 +93,7 @@ final class WP_Agent_Channel_Invite_Store {
 	 * @param string   $email      Only this address may accept, or ''.
 	 * @param int      $invited_by Inviting user ID.
 	 * @param int      $lifetime   Seconds until the invite expires.
-	 * @return array{invite:Invite,token:string}|null
+	 * @return array{invite:AgentsChannelInvite,token:string}|null
 	 */
 	public function create( int $channel_id, array $agents, string $role, string $email, int $invited_by, int $lifetime ): ?array {
 		$expired = $this->db->prepare( 'DELETE FROM %i WHERE expires_gmt <= %s', $this->table_name(), gmdate( 'Y-m-d H:i:s' ) );
@@ -129,7 +127,7 @@ final class WP_Agent_Channel_Invite_Store {
 	 * Find an unexpired invite, accepted or not.
 	 *
 	 * @param string $token Invite token.
-	 * @return Invite|null
+	 * @return AgentsChannelInvite|null
 	 */
 	public function find_by_token( string $token ): ?array {
 		return $this->rows( $this->db->prepare( 'SELECT * FROM %i WHERE token_hash = %s AND expires_gmt > %s', $this->table_name(), hash( 'sha256', $token ), gmdate( 'Y-m-d H:i:s' ) ) )[0] ?? null;
@@ -139,7 +137,7 @@ final class WP_Agent_Channel_Invite_Store {
 	 * Get an invite by ID, in any state.
 	 *
 	 * @param int $id Invite ID.
-	 * @return Invite|null
+	 * @return AgentsChannelInvite|null
 	 */
 	public function get( int $id ): ?array {
 		return $this->rows( $this->db->prepare( 'SELECT * FROM %i WHERE id = %d', $this->table_name(), $id ) )[0] ?? null;
@@ -149,7 +147,7 @@ final class WP_Agent_Channel_Invite_Store {
 	 * List invites that can still be accepted, newest first.
 	 *
 	 * @param int $channel_id Native channel ID.
-	 * @return list<Invite>
+	 * @return list<AgentsChannelInvite>
 	 */
 	public function pending( int $channel_id ): array {
 		return $this->rows( $this->db->prepare( 'SELECT * FROM %i WHERE channel_id = %d AND accepted_by = 0 AND expires_gmt > %s ORDER BY id DESC', $this->table_name(), $channel_id, gmdate( 'Y-m-d H:i:s' ) ) );
@@ -198,7 +196,7 @@ final class WP_Agent_Channel_Invite_Store {
 	 * Read invites.
 	 *
 	 * @param string|null $query Prepared query.
-	 * @return list<Invite>
+	 * @return list<AgentsChannelInvite>
 	 */
 	private function rows( ?string $query ): array {
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Callers prepare the query.

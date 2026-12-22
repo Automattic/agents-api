@@ -2,6 +2,8 @@ includes:
 	- vendor/szepeviktor/phpstan-wordpress/extension.neon
 
 parameters:
+	typeAliases:
+		AgentsChannelInvite: 'array{id:int,channel_id:int,agents:list<string>,role:string,email:string,invited_by:int,accepted_by:int,created_gmt:string,expires_gmt:string}'
 	level: max
 	paths:
 		- src
