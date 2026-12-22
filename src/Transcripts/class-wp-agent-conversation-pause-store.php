@@ -27,7 +27,11 @@ final class WP_Agent_Conversation_Pause_Store {
 	 * @param \wpdb|null $database Database connection.
 	 */
 	public function __construct( ?\wpdb $database = null ) {
-		/** @var \wpdb $wpdb */
+		/**
+		 * WordPress database.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$this->db = $database ?? $wpdb;
 	}
