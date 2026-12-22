@@ -462,6 +462,27 @@ $queue = true;
 $run( 'chat', $legacy_chat + array( 'message' => 'legacy first' ) );
 $assert( 'agents_chat_run_session_busy', $run( 'chat', $legacy_chat + array( 'message' => 'legacy second' ) ), 'legacy sessions without members still reject concurrent chat' );
 $queue = false;
+
+// A chat nobody set up members for: a mention still reaches the mentioned agent, even while the first one is busy.
+$busy_chat = array( 'agent' => 'bot-a', 'session_id' => $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'] );
+$queue = true;
+$run( 'chat', $busy_chat + array( 'message' => 'slow' ) );
+$queue = false;
+$called = array();
+$run( 'chat', $busy_chat + array( 'message' => 'busy, ask B', 'mentions' => array( $mention( 'bot-b' ) ) ) );
+$assert( array(), $called, 'a mention waits for the running turn' );
+$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
+$assert( array( 'bot-b' ), $called, 'the mentioned agent answers after it' );
+foreach ( array( 'idle' => array( 'bot-b' ), 'both' => array( 'bot-a', 'bot-b' ), 'unknown' => array( 'bot-missing' ) ) as $label => $targets ) {
+	$called = array();
+	$solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
+	$solo_chat = array( 'agent' => 'bot-a', 'session_id' => $solo );
+	$run( 'chat', $solo_chat + array( 'message' => $label, 'mentions' => array_map( $mention, $targets ) ) );
+	$run( 'chat', $solo_chat + array( 'message' => 'no mention' ) );
+	$answered = 'unknown' === $label ? array( 'bot-a' ) : $targets;
+	$assert( array_merge( $answered, array( 'bot-a' ) ), $called, $label . ': the right agents answer, then the chat returns to its own agent' );
+}
+
 $run( 'update-member', $routed_scope + $set_a + array( 'policy' => array( 'respond' => 'always', 'continue' => 'judge' ) ) );
 $run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'user:2' ) );
 add_filter( 'agents_chat_permission', static fn ( $allowed ) => $allowed || 2 === get_current_user_id() );
