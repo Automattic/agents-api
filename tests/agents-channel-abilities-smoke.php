@@ -348,11 +348,13 @@ $called = array();
 $seen = array();
 $queue = false;
 $claim = null;
+$judged_by = null;
 $reply_mentions = array();
-AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) use ( &$called, &$seen, &$queue, &$claim, &$reply_mentions ): array {
+AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) use ( &$called, &$seen, &$queue, &$claim, &$reply_mentions, &$judged_by ): array {
 	$called[] = $input['agent'];
 	$seen[] = WP_Agent_Conversation_Sessions::get_store()->get_session( $input['session_id'] )['messages'];
 	if ( ! empty( $input['judge'] ) ) {
+		$judged_by = $input['judge_criteria'];
 		return array( 'session_id' => $input['session_id'], 'reply' => '', 'declined' => true );
 	}
 	if ( $queue && 'bot-a' === $input['agent'] ) {
@@ -483,12 +485,13 @@ foreach ( array( 'idle' => array( 'bot-b' ), 'both' => array( 'bot-a', 'bot-b' )
 	$assert( array_merge( $answered, array( 'bot-a' ) ), $called, $label . ': the right agents answer, then the chat returns to its own agent' );
 }
 
-$run( 'update-member', $routed_scope + $set_a + array( 'policy' => array( 'respond' => 'always', 'continue' => 'judge' ) ) );
+$run( 'update-member', $routed_scope + $set_a + array( 'policy' => array( 'respond' => 'always', 'criteria' => 'Questions about events' ) ) );
 $run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'user:2' ) );
 add_filter( 'agents_chat_permission', static fn ( $allowed ) => $allowed || 2 === get_current_user_id() );
 $GLOBALS['channel_smoke_user'] = 2;
 $result = $run( 'chat', $chat + array( 'message' => 'Side conversation' ) );
 $stored = WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'];
+$assert( 'Questions about events', $judged_by, 'the runtime gets the criteria to judge by' );
 $assert( true, is_array( $result ) ? ( $result['responders'][0]['declined'] ?? false ) : $result, 'judge flag allows a runtime to decline' );
 $assert( 'Side conversation', end( $stored )['content'], 'declining adds no reply to the transcript' );
 

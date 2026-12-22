@@ -19,6 +19,9 @@ final class WP_Agent_Response_Policy {
 		'agents'   => array( 'mention', 'message', 'never' ),
 	);
 
+	/** Longest text telling an agent which messages to answer. */
+	public const CRITERIA_MAX_LENGTH = 1000;
+
 	public static function is_member( string $member ): bool {
 		return 1 === preg_match( '/' . self::MEMBER_PATTERN . '/D', $member );
 	}
@@ -44,6 +47,10 @@ final class WP_Agent_Response_Policy {
 						return false;
 					}
 				}
+			} elseif ( 'criteria' === $field ) {
+				if ( ! is_string( $value ) || mb_strlen( $value ) > self::CRITERIA_MAX_LENGTH ) {
+					return false;
+				}
 			} elseif ( ! isset( self::VALUES[ $field ] ) || ! in_array( $value, self::VALUES[ $field ], true ) ) {
 				return false;
 			}
@@ -60,7 +67,7 @@ final class WP_Agent_Response_Policy {
 				'enum' => $values,
 			);
 		}
-		$properties['who'] = array(
+		$properties['who']      = array(
 			'oneOf' => array(
 				array(
 					'type' => 'string',
@@ -76,6 +83,11 @@ final class WP_Agent_Response_Policy {
 				),
 			),
 		);
+		$properties['criteria'] = array(
+			'type'        => 'string',
+			'maxLength'   => self::CRITERIA_MAX_LENGTH,
+			'description' => 'Which messages the agent should answer, in plain words. Applies when it judges whether to answer.',
+		);
 		return array(
 			'type'                 => 'object',
 			'properties'           => $properties,
@@ -84,7 +96,8 @@ final class WP_Agent_Response_Policy {
 	}
 
 	/**
-	 * Fill unset fields after resolving all overrides. The default start depends on respond.
+	 * Fill unset fields after resolving all overrides. The default start depends on respond,
+	 * and an agent with criteria judges by them unless told otherwise.
 	 *
 	 * @param array<string,mixed> $policy Resolved policy fields.
 	 * @return array<string,mixed>
@@ -94,7 +107,7 @@ final class WP_Agent_Response_Policy {
 			'respond'  => 'mention',
 			'who'      => 'everyone',
 			'start'    => 'always' === ( $policy['respond'] ?? 'mention' ) ? 'message' : 'mention',
-			'continue' => 'eligible',
+			'continue' => '' === ( $policy['criteria'] ?? '' ) ? 'eligible' : 'judge',
 			'join'     => 'mention',
 			'other'    => 'ignore',
 			'agents'   => 'mention',
