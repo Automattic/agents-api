@@ -73,6 +73,10 @@ Registered abilities:
 | `agents/get-task-run` | Read the canonical status/result for an addressable task run. |
 | `agents/cancel-task-run` | Request best-effort cancellation for an addressable task run. |
 
+`agents/run-task` requires `manage_options` by default. Hosts can permit other
+callers with the `agents_run_task_permission` filter; `session_owner` in the input
+does not grant permission.
+
 ## Stable host import and invocation boundary
 
 Hosts that load generated runtime bundles depend on the plugin or Composer

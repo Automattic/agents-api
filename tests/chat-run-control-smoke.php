@@ -152,6 +152,15 @@ agents_api_smoke_assert_equals( true, call_user_func( $chat_read_permission, arr
 agents_api_smoke_assert_equals( false, call_user_func( $chat_cancel_permission, array( 'session_id' => 'session-1', 'run_id' => 'run-1' ) ), 'read-only user cannot cancel chat run by id alone', $failures, $passes );
 agents_api_smoke_assert_equals( false, call_user_func( $chat_queue_permission, array( 'agent' => 'demo-agent', 'session_id' => 'session-1', 'message' => 'Next' ) ), 'read-only user cannot queue chat message by session id alone', $failures, $passes );
 agents_api_smoke_assert_equals( true, call_user_func( $chat_cancel_permission, array( 'session_id' => 'session-1', 'run_id' => 'run-1', 'session_owner' => array( 'type' => 'user', 'key' => '123' ) ) ), 'session owner can cancel chat run', $failures, $passes );
+AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run( 'run-other-owner', 'session-other', array(), null, array( 'type' => 'user', 'key' => '456' ) );
+foreach ( array(
+	'a run stored for another owner' => array( 'session_id' => 'session-other', 'run_id' => 'run-other-owner' ),
+	'a run stored for another session' => array( 'session_id' => 'session-other', 'run_id' => 'run-1' ),
+	'an unknown run' => array( 'session_id' => 'session-1', 'run_id' => 'run-unknown' ),
+) as $label => $address ) {
+	agents_api_smoke_assert_equals( false, call_user_func( $chat_cancel_permission, $address + array( 'session_owner' => array( 'type' => 'user', 'key' => '123' ) ) ), 'session_owner input alone does not permit cancelling ' . $label, $failures, $passes );
+}
+agents_api_smoke_assert_equals( false, AgentsAPI\AI\Connectors\agents_chat_permission( array( 'agent' => 'demo-agent', 'message' => 'Hi', 'session_owner' => array( 'type' => 'user', 'key' => '123' ) ) ), 'session_owner input alone does not permit chat', $failures, $passes );
 agents_api_smoke_assert_equals( true, call_user_func( $chat_queue_permission, array( 'agent' => 'demo-agent', 'session_id' => 'session-1', 'run_id' => 'run-1', 'message' => 'Next', 'session_owner' => array( 'type' => 'user', 'key' => '123' ) ) ), 'session owner can queue chat message', $failures, $passes );
 $GLOBALS['__agents_api_smoke_caps']['manage_options'] = true;
 agents_api_smoke_assert_equals( true, call_user_func( $chat_cancel_permission, array( 'session_id' => 'session-1', 'run_id' => 'run-1' ) ), 'manager can cancel chat run without owner claim', $failures, $passes );

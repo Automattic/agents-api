@@ -43,6 +43,10 @@ A row whose transcript cannot be decoded is returned with `messages` set to `nul
 and `messages_error` set to `agents_conversation_transcript_undecodable`, so callers
 never treat it as an empty history and overwrite it.
 
+Session posts are not reachable through post capabilities: every primitive capability
+of the post type maps to `do_not_allow`, and the type is excluded from exports. Read
+and change sessions through the session abilities, which authorize the session owner.
+
 Retention/cleanup is intentionally not shipped: it stays a consumer responsibility so
 the substrate does not become a product runtime.
 
