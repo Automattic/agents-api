@@ -139,7 +139,11 @@ reply from the writer agent.
 On an explicit roster, `agents/chat` uses the message author, prior transcript
 authors, and structured `mentions: [{type, id}]` to choose responders. The A2A
 send path takes mentions from `message.metadata.mentions`. Without an explicit
-roster, the required `agent` still handles the turn as before.
+roster, the required `agent` handles the turn, unless the message mentions
+another agent the sender may chat with. Then the mentioned agents answer, and
+the first one to join starts the roster: the session's own agent as
+`respond: always` and the mentioned agent as `respond: mention`. Clients send
+mentions and never call a mentioned agent's address themselves.
 
 Routed chat appends the incoming message once and returns ordered `responders`
 with `agent_slug`, `run_id`, and the reply or queued status. An empty list with

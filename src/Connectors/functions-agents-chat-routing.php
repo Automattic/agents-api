@@ -64,11 +64,31 @@ function agents_chat_mentions( mixed $value ): array {
 }
 
 /**
- * Resolve the explicit roster only after verifying session access.
+ * Whether a message mentions a registered agent, other than the addressed one, that its sender may chat with.
+ *
+ * @param array<mixed> $input Chat input.
+ * @param string       $agent Addressed agent slug.
+ */
+function agents_chat_mentions_another_agent( array $input, string $agent ): bool {
+	$agents = wp_get_agents();
+	foreach ( agents_chat_mentions( $input['mentions'] ?? null ) as $mention ) {
+		if ( 'agent' === $mention['type'] && $agent !== $mention['id'] && isset( $agents[ $mention['id'] ] ) && agents_chat_permission( array( 'agent' => $mention['id'] ) + $input ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Resolve who may answer, only after verifying session access.
+ *
+ * Without a roster the addressed agent handles the turn, unless the message mentions another
+ * agent the sender may chat with. Then the session's own agent is the roster, and `solo` keeps it
+ * answering once others join.
  *
  * @param array<mixed> $input Chat input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @return array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>}|\WP_Error|null Null preserves the legacy single-agent path.
+ * @return array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,solo?:string}|\WP_Error|null Null runs the addressed agent alone.
  */
 function agents_chat_routing_context( array $input, array $context ) {
 	$id    = agents_chat_optional_string( $input['session_id'] ?? null );
@@ -85,23 +105,29 @@ function agents_chat_routing_context( array $input, array $context ) {
 	if ( ! $members->maybe_install_schema() ) {
 		return agents_member_store_unavailable();
 	}
+	$agent  = agents_chat_optional_string( $input['agent'] ?? null ) ?? '';
+	$solo   = agents_chat_optional_string( $session['agent_slug'] ?? null ) ?? $agent;
 	$scope  = null;
-	$roster = $members->resolve( WP_Agent_Conversation_Member_Store::scopes( $owner, $id ), '', $scope );
+	$roster = $members->resolve( WP_Agent_Conversation_Member_Store::scopes( $owner, $id ), $solo, $scope );
 	if ( null === $roster ) {
 		return agents_member_store_unavailable();
 	}
-	if ( null === $scope ) {
+	if ( null === $scope && ! agents_chat_mentions_another_agent( $input, $agent ) ) {
 		return null;
 	}
 	if ( ! is_array( $session['messages'] ?? null ) ) {
 		return new \WP_Error( 'agents_chat_run_session_unreadable', 'The conversation transcript could not be read.' );
 	}
-	return array(
+	$routing = array(
 		'roster'   => $roster,
-		'scope'    => $scope,
+		'scope'    => $scope ?? array(
+			'type' => 'session',
+			'id'   => $id,
+		),
 		'members'  => $members,
 		'messages' => $session['messages'],
 	);
+	return null === $scope ? $routing + array( 'solo' => 'agent:' . $solo ) : $routing;
 }
 
 /**
@@ -327,11 +353,21 @@ function agents_chat_route_message( array $input, array $context, array $routing
 
 /**
  * Persist automatic joins in the scope that owns the effective roster.
+ * The first join also records the session's own agent, so it keeps answering unaddressed messages.
  *
- * @param array{scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store} $routing Routing context.
- * @param list<array{member:string,policy:array{respond:string}}> $add New members.
+ * @param array{scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,solo?:string} $routing Routing context.
+ * @param list<array{member:string,policy:array{respond:string}}>                                           $add New members.
  */
 function agents_chat_add_members( array $routing, array $add ): bool {
+	if ( array() !== $add && isset( $routing['solo'] ) ) {
+		array_unshift(
+			$add,
+			array(
+				'member' => $routing['solo'],
+				'policy' => array( 'respond' => 'always' ),
+			)
+		);
+	}
 	foreach ( $add as $entry ) {
 		if ( ! $routing['members']->update( $routing['scope']['type'], $routing['scope']['id'], $entry['member'], $entry['policy'], true ) ) {
 			return false;
@@ -604,7 +640,7 @@ function agents_chat_drain_pending( string $run_id, ?WP_Agent_Workspace_Scope $w
 			foreach ( $items as $source ) {
 				$input   = $source['input'];
 				$context = agents_chat_restore_routing_source( $source );
-				$routing = null === $context ? null : agents_chat_routing_context( $input, $context );
+				$routing = null === $context ? null : agents_chat_routing_context( array( 'mentions' => $source['facts']['mentions'] ) + $input, $context );
 				if ( ! $source['route'] || ! is_array( $routing ) ) {
 					continue;
 				}
