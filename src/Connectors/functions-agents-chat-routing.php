@@ -14,6 +14,7 @@ use AgentsAPI\AI\WP_Agent_Run_Outcome;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Pause_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
@@ -21,6 +22,7 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Response_Policy;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Response_Router;
 
 use function AgentsAPI\Core\Database\Chat\agents_member_store_unavailable;
+use function AgentsAPI\Core\Database\Chat\agents_pause_store_unavailable;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -84,11 +86,11 @@ function agents_chat_mentions_another_agent( array $input, string $agent ): bool
  *
  * Without a roster the addressed agent handles the turn, unless the message mentions another
  * agent the sender may chat with. Then the session's own agent is the roster, and `solo` keeps it
- * answering once others join.
+ * answering once others join. A paused conversation is always routed, so its messages are kept.
  *
  * @param array<mixed> $input Chat input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @return array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,solo?:string}|\WP_Error|null Null runs the addressed agent alone.
+ * @return array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,paused:bool,solo?:string}|\WP_Error|null Null runs the addressed agent alone.
  */
 function agents_chat_routing_context( array $input, array $context ) {
 	$id    = agents_chat_optional_string( $input['session_id'] ?? null );
@@ -108,11 +110,16 @@ function agents_chat_routing_context( array $input, array $context ) {
 	$agent  = agents_chat_optional_string( $input['agent'] ?? null ) ?? '';
 	$solo   = agents_chat_optional_string( $session['agent_slug'] ?? null ) ?? $agent;
 	$scope  = null;
-	$roster = $members->resolve( WP_Agent_Conversation_Member_Store::scopes( $owner, $id ), $solo, $scope );
+	$scopes = WP_Agent_Conversation_Member_Store::scopes( $owner, $id );
+	$roster = $members->resolve( $scopes, $solo, $scope );
 	if ( null === $roster ) {
 		return agents_member_store_unavailable();
 	}
-	if ( null === $scope && ! agents_chat_mentions_another_agent( $input, $agent ) ) {
+	$pause = ( new WP_Agent_Conversation_Pause_Store() )->resolve( $scopes );
+	if ( false === $pause ) {
+		return agents_pause_store_unavailable();
+	}
+	if ( null === $scope && null === $pause && ! agents_chat_mentions_another_agent( $input, $agent ) ) {
 		return null;
 	}
 	if ( ! is_array( $session['messages'] ?? null ) ) {
@@ -126,6 +133,7 @@ function agents_chat_routing_context( array $input, array $context ) {
 		),
 		'members'  => $members,
 		'messages' => $session['messages'],
+		'paused'   => null !== $pause,
 	);
 	return null === $scope ? $routing + array( 'solo' => 'agent:' . $solo ) : $routing;
 }
@@ -154,12 +162,18 @@ function agents_chat_transcript_authors( array $messages ): array {
  * Decide which registered and authorized agents may answer a message.
  *
  * @param array<mixed> $input Original chat input.
- * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,messages:array<mixed>} $routing Resolved roster and transcript.
+ * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,messages:array<mixed>,paused:bool} $routing Resolved roster and transcript.
  * @param array{author:string,mentions:list<array{type:string,id:string}>,roles?:list<string>,is_owner?:bool,hops?:int,hop_limit?:int} $facts Trusted message facts.
  * @param int $depth Agent-triggered hops since the user message.
  * @return array{turns:list<array{agent_slug:string,run_id:string,judge:bool,depth:int}>,add:list<array{member:string,policy:array{respond:string}}>}
  */
 function agents_chat_response_plan( array $input, array $routing, array $facts, int $depth ): array {
+	if ( $routing['paused'] ) {
+		return array(
+			'turns' => array(),
+			'add'   => array(),
+		);
+	}
 	$authors  = agents_chat_transcript_authors( $routing['messages'] );
 	$decision = WP_Agent_Response_Router::decide( $routing['roster'], $facts + array( 'is_new_conversation' => array() === $routing['messages'] ), $authors, WP_Agent_Conversation_Member_Store::site_policy() );
 	$turns    = array();
@@ -188,7 +202,7 @@ function agents_chat_response_plan( array $input, array $routing, array $facts, 
  *
  * @param array<mixed> $input Chat input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>} $routing Resolved routing context.
+ * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,paused:bool} $routing Resolved routing context.
  * @return array<string,mixed>|\WP_Error
  */
 function agents_chat_route_message( array $input, array $context, array $routing ) {
@@ -252,7 +266,7 @@ function agents_chat_route_message( array $input, array $context, array $routing
 				'reply'            => '',
 				'responders'       => array(),
 				'message_appended' => true,
-			),
+			) + ( $routing['paused'] ? array( 'paused' => true ) : array() ),
 			$context,
 			$pending
 		);
@@ -331,6 +345,13 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 	);
 	$responders = array();
 	while ( array() !== $turns ) {
+		// Someone may have paused the conversation while an earlier turn ran.
+		if ( null !== $previous ) {
+			$routing = agents_chat_routing_context( $input, $context );
+			if ( is_array( $routing ) && $routing['paused'] ) {
+				break;
+			}
+		}
 		$turn         = array_shift( $turns );
 		$turn_input   = $input;
 		$turn_context = $context;

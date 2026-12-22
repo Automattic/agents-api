@@ -14,20 +14,7 @@ defined( 'ABSPATH' ) || exit;
 add_action(
 	'wp_abilities_api_init',
 	static function (): void {
-		$scope     = agents_channel_object_schema(
-			array(
-				'type' => array(
-					'type' => 'string',
-					'enum' => array( 'session', 'channel' ),
-				),
-				'id'   => array(
-					'type'      => array( 'string', 'integer' ),
-					'minLength' => 1,
-					'maxLength' => 191,
-				),
-			),
-			array( 'type', 'id' )
-		);
+		$scope     = agents_member_scope_schema();
 		$member    = array(
 			'type'    => 'string',
 			'pattern' => WP_Agent_Response_Policy::MEMBER_PATTERN,
@@ -47,9 +34,15 @@ add_action(
 		$abilities = array(
 			'agents/list-members'  => array(
 				'label'            => 'List Conversation Members',
-				'description'      => 'List the ordered members and effective agent response policies for a session or channel.',
+				'description'      => 'List the ordered members and effective agent response policies for a session or channel, and the pause that applies to it.',
 				'input_schema'     => agents_channel_object_schema( $base, array( 'scope' ) ),
-				'output_schema'    => agents_channel_object_schema( array( 'members' => $list ), array( 'members' ) ),
+				'output_schema'    => agents_channel_object_schema(
+					array(
+						'members' => $list,
+						'pause'   => agents_pause_schema(),
+					),
+					array( 'members', 'pause' )
+				),
 				'execute_callback' => __NAMESPACE__ . '\\agents_list_members',
 			),
 			'agents/update-member' => array(
@@ -90,6 +83,28 @@ add_action(
 		}
 	}
 );
+
+/**
+ * Schema naming a session or channel.
+ *
+ * @return array<string,mixed>
+ */
+function agents_member_scope_schema(): array {
+	return agents_channel_object_schema(
+		array(
+			'type' => array(
+				'type' => 'string',
+				'enum' => array( 'session', 'channel' ),
+			),
+			'id'   => array(
+				'type'      => array( 'string', 'integer' ),
+				'minLength' => 1,
+				'maxLength' => 191,
+			),
+		),
+		array( 'type', 'id' )
+	);
+}
 
 /** @param array<string,mixed> $input Ability input. */
 function agents_member_read_permission( array $input ): bool {
@@ -193,14 +208,30 @@ function agents_list_members( array $input ): array|\WP_Error {
 		return agents_member_store_unavailable();
 	}
 
-	$session_id = 'session' === $context['scope']['type'] ? $context['scope']['id'] : '';
-	$scopes     = WP_Agent_Conversation_Member_Store::scopes( $context['owner'], $session_id );
-	$channel    = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'];
-	$solo       = ! $channel || 'direct' === ( WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $context['owner']['key'] )['kind'] ?? null )
+	$scopes  = agents_member_context_scopes( $context );
+	$channel = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'];
+	$solo    = ! $channel || 'direct' === ( WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $context['owner']['key'] )['kind'] ?? null )
 		? agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' )
 		: '';
-	$members    = $store->resolve( $scopes, $solo );
-	return null === $members ? agents_member_store_unavailable() : array( 'members' => $members );
+	$members = $store->resolve( $scopes, $solo );
+	if ( null === $members ) {
+		return agents_member_store_unavailable();
+	}
+	$pause = ( new WP_Agent_Conversation_Pause_Store() )->resolve( $scopes );
+	return false === $pause ? agents_pause_store_unavailable() : array(
+		'members' => $members,
+		'pause'   => $pause,
+	);
+}
+
+/**
+ * Every scope that applies to an authorized session or channel, most specific first.
+ *
+ * @param array{scope:array{type:string,id:string},owner:array{type:string,key:string}} $context Resolved by agents_member_scope().
+ * @return list<array{type:string,id:string}>
+ */
+function agents_member_context_scopes( array $context ): array {
+	return WP_Agent_Conversation_Member_Store::scopes( $context['owner'], 'session' === $context['scope']['type'] ? $context['scope']['id'] : '' );
 }
 
 /**

@@ -36,6 +36,7 @@ require_once $agents_api_root . 'src/Approvals/register-pending-action-abilities
 require_once $agents_api_root . 'src/Transcripts/register-agents-conversation-session-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-channel-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-member-abilities.php';
+require_once $agents_api_root . 'src/Transcripts/register-agents-pause-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-invite-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-invite-page.php';
 require_once $agents_api_root . 'src/Abilities/functions-ability-dispatch.php';
