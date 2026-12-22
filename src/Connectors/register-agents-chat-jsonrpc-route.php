@@ -481,6 +481,8 @@ function agents_chat_jsonrpc_run_sync( array $input ) {
  */
 function agents_chat_jsonrpc_stream_writer(): callable {
 	\AgentsAPI\AI\agents_api_open_sse_response();
+	// A turn outlives its connection: a client that drops off resumes it with SubscribeToTask or GetTask.
+	ignore_user_abort( true );
 	if ( function_exists( 'set_time_limit' ) ) {
 		set_time_limit( 660 );
 	}
