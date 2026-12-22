@@ -56,11 +56,12 @@ final class WP_Agent_Conversation_Sessions {
 
 	/**
 	 * Check explicit user membership without giving agent tokens their user's access.
+	 * Membership counts only while the person can read this site.
 	 *
 	 * @param array{type:string,key:string} $owner Canonical owner.
 	 */
 	public static function has_user_member( WP_Agent_Execution_Principal $principal, array $owner, string $session_id = '' ): bool {
-		if ( $principal->acting_user_id <= 0 || ! in_array( $principal->auth_source, array( WP_Agent_Execution_Principal::AUTH_SOURCE_USER, WP_Agent_Execution_Principal::AUTH_SOURCE_APPLICATION_PASSWORD ), true ) || ! WP_Agent_Conversation_Member_Store::enabled() ) {
+		if ( ! WP_Agent_Channel_Owner_Access::is_site_user( $principal ) || ! WP_Agent_Conversation_Member_Store::enabled() ) {
 			return false;
 		}
 		$store = new WP_Agent_Conversation_Member_Store();

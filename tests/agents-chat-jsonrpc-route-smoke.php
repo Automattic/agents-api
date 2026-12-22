@@ -94,6 +94,12 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 	}
 }
 
+if ( ! function_exists( 'user_can' ) ) {
+	function user_can( int $user_id, string $capability ): bool {
+		return $user_id > 0 && 'read' === $capability;
+	}
+}
+
 if ( ! function_exists( 'current_user_can' ) ) {
 	function current_user_can( string $capability ): bool {
 		unset( $capability );
