@@ -242,6 +242,36 @@ $GLOBALS['__hooks']['wp_agent_conversation_store'] = array( 5 => $GLOBALS['__hoo
 add_filter( 'wp_agent_conversation_store', static fn( $store ) => $host, 1 );
 smoke_assert( $host, smoke_resolve( 'table' )['store'], 'an earlier host store is not replaced by the fallback', $failures, $passes );
 
+echo "\n[5] Session posts are not reachable through post capabilities:\n";
+smoke_resolve( 'posts' );
+$type = $GLOBALS['__post_types'][ WP_Agent_Cpt_Conversation_Store::POST_TYPE ];
+foreach ( array( 'read', 'create_posts', 'edit_posts', 'edit_others_posts', 'edit_private_posts', 'edit_published_posts', 'publish_posts', 'read_private_posts', 'delete_posts', 'delete_others_posts', 'delete_private_posts', 'delete_published_posts' ) as $primitive ) {
+	smoke_assert( 'do_not_allow', $type['capabilities'][ $primitive ] ?? null, "session post type refuses {$primitive}", $failures, $passes );
+}
+smoke_assert( WP_Agent_Cpt_Conversation_Store::POST_TYPE, $type['capability_type'], 'session post type has its own capability type', $failures, $passes );
+smoke_assert( array( false, false, false ), array( $type['can_export'] ?? null, $type['show_in_rest'], $type['public'] ), 'session post type stays out of exports, REST and public queries', $failures, $passes );
+
+class WP_Post {
+	public function __construct( public int $ID, public string $post_type ) {}
+}
+function get_post( $post = null ) {
+	return $post instanceof WP_Post ? $post : ( $GLOBALS['__smoke_posts'][ (int) $post ] ?? null );
+}
+$GLOBALS['__smoke_posts'] = array(
+	1 => new WP_Post( 1, WP_Agent_Cpt_Conversation_Store::POST_TYPE ),
+	2 => new WP_Post( 2, 'post' ),
+);
+// The mapping also applies while the post type is not registered.
+foreach ( array( 'posts', 'table', '' ) as $backend ) {
+	smoke_resolve( $backend );
+	foreach ( array( 'read_post', 'edit_post', 'delete_post', 'publish_post' ) as $meta_cap ) {
+		smoke_assert( array( 'do_not_allow' ), apply_filters( 'map_meta_cap', array( 'edit_others_posts' ), $meta_cap, 7, array( 1 ) ), "{$meta_cap} is refused for a session post with backend '{$backend}'", $failures, $passes );
+	}
+}
+smoke_assert( array( 'do_not_allow' ), apply_filters( 'map_meta_cap', array( 'edit_others_posts' ), 'edit_post', 7, array( $GLOBALS['__smoke_posts'][1] ) ), 'a post object is mapped like its ID', $failures, $passes );
+smoke_assert( array( 'edit_others_posts' ), apply_filters( 'map_meta_cap', array( 'edit_others_posts' ), 'edit_post', 7, array( 2 ) ), 'other post types keep their capabilities', $failures, $passes );
+smoke_assert( array( 'edit_posts' ), apply_filters( 'map_meta_cap', array( 'edit_posts' ), 'edit_posts', 7, array() ), 'primitive capabilities are unchanged', $failures, $passes );
+
 if ( $failures ) {
 	echo "\nFAILED: " . count( $failures ) . " default conversation store registration assertions failed.\n";
 	exit( 1 );

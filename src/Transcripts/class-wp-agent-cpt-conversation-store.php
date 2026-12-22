@@ -71,6 +71,10 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 	 * Sessions are not surfaced in wp-admin (`show_ui = false`) and have no
 	 * front-end permalinks (`public = false`) because they are per-owner data,
 	 * not site content — mirroring how `wp_block` is registered.
+	 *
+	 * Every primitive capability maps to `do_not_allow`: access goes through the
+	 * session abilities, which authorize the session owner. The store itself
+	 * calls the post functions directly and needs no capability.
 	 */
 	public static function register_post_type(): void {
 		register_post_type(
@@ -87,10 +91,56 @@ final class WP_Agent_Cpt_Conversation_Store implements WP_Agent_Named_Conversati
 				'rewrite'             => false,
 				'has_archive'         => false,
 				'supports'            => array( 'title', 'editor', 'author', 'custom-fields' ),
-				'capability_type'     => 'post',
+				'can_export'          => false,
+				'capability_type'     => self::POST_TYPE,
 				'map_meta_cap'        => true,
+				'capabilities'        => array_fill_keys(
+					array(
+						'read',
+						'create_posts',
+						'edit_posts',
+						'edit_others_posts',
+						'edit_private_posts',
+						'edit_published_posts',
+						'publish_posts',
+						'read_private_posts',
+						'delete_posts',
+						'delete_others_posts',
+						'delete_private_posts',
+						'delete_published_posts',
+					),
+					'do_not_allow'
+				),
 			)
 		);
+	}
+
+	/**
+	 * Keep post-level capabilities off session posts.
+	 *
+	 * Covers session posts that remain while the post type is not registered
+	 * (another backend is active, or none), where core falls back to the ordinary
+	 * post capabilities.
+	 *
+	 * @param string[] $caps    Primitive capabilities required so far.
+	 * @param string   $cap     Requested capability.
+	 * @param int      $user_id User ID being checked.
+	 * @param mixed[]  $args    Additional arguments, post first.
+	 * @return string[] Required primitive capabilities.
+	 */
+	public static function map_meta_cap( array $caps, string $cap, int $user_id, array $args ): array {
+		unset( $user_id );
+		if ( ! in_array( $cap, array( 'read_post', 'read_page', 'edit_post', 'edit_page', 'delete_post', 'delete_page', 'publish_post' ), true ) ) {
+			return $caps;
+		}
+
+		$post = $args[0] ?? null;
+		if ( ! $post instanceof \WP_Post ) {
+			$post_id = self::int_value( $post );
+			$post    = $post_id > 0 ? get_post( $post_id ) : null;
+		}
+
+		return $post instanceof \WP_Post && self::POST_TYPE === $post->post_type ? array( 'do_not_allow' ) : $caps;
 	}
 
 	/**
