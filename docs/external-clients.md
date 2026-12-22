@@ -126,6 +126,13 @@ user with the site's `read` capability can read and post in. Native channels
 default to `members`. Bridged channels keep their platform's access and can't be
 opened to the site. Each ability's permission callback still decides access.
 
+Channel membership and agent access are separate. Membership decides who can
+read a channel; WordPress decides who can chat with each agent (an access grant,
+`manage_options`, or the `agents_chat_permission` filter). Adding someone to a
+channel doesn't give them access to its agent. The check runs for every agent
+that would answer a message, including mentioned ones, against the person who
+sent it. `agents/create-channel` also requires chat access to the channel's agent.
+
 To create a native channel, call `agents/create-channel` with a `name` and the
 `agent` that answers in it, and optionally a native `parent_id` you can read, a
 `visibility`, and other `members` (`user:<id>`). The creator and the agent become
