@@ -163,10 +163,10 @@ function agents_invite_user_id( array $input ): int {
  * Whether a person may give away what an invite offers: they manage its channel,
  * can give access to each agent, and can add people when it carries a role.
  *
- * @param int          $user_id    Inviting user ID.
- * @param int          $channel_id Native channel ID.
- * @param string[]     $agents     Invited agents.
- * @param string       $role       WordPress role for people new to the site, or ''.
+ * @param int      $user_id    Inviting user ID.
+ * @param int      $channel_id Native channel ID.
+ * @param string[] $agents     Invited agents.
+ * @param string   $role       WordPress role for people new to the site, or ''.
  */
 function agents_user_can_invite( int $user_id, int $channel_id, array $agents, string $role ): bool {
 	$channel = WP_Agent_Channel_Owner_Access::store()?->get_channel( $channel_id );
@@ -385,12 +385,12 @@ function agents_accept_invite( array $input ): array|\WP_Error {
  * Add the person to the site, give access to each agent, then join the channel.
  * Joining comes last, so a member always has the access the invite promised.
  *
- * @param \WP_User     $user       Person accepting.
- * @param int          $invite_id  Invite ID.
- * @param int          $channel_id Native channel ID.
- * @param string[]     $agents     Invited agents.
- * @param string       $role       Role to add the person with, or '' when they are already on the site.
- * @param int          $invited_by Inviting user ID.
+ * @param \WP_User $user       Person accepting.
+ * @param int      $invite_id  Invite ID.
+ * @param int      $channel_id Native channel ID.
+ * @param string[] $agents     Invited agents.
+ * @param string   $role       Role to add the person with, or '' when they are already on the site.
+ * @param int      $invited_by Inviting user ID.
  */
 function agents_apply_invite( \WP_User $user, int $invite_id, int $channel_id, array $agents, string $role, int $invited_by ): true|\WP_Error {
 	if ( '' !== $role ) {

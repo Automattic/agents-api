@@ -89,12 +89,12 @@ final class WP_Agent_Channel_Invite_Store {
 	/**
 	 * Store an invite and return it with its token. Only the token's hash is kept.
 	 *
-	 * @param int          $channel_id Native channel ID.
-	 * @param string[]     $agents     Agent slugs the invite gives access to.
-	 * @param string       $role       WordPress role for people new to the site, or ''.
-	 * @param string       $email      Only this address may accept, or ''.
-	 * @param int          $invited_by Inviting user ID.
-	 * @param int          $lifetime   Seconds until the invite expires.
+	 * @param int      $channel_id Native channel ID.
+	 * @param string[] $agents     Agent slugs the invite gives access to.
+	 * @param string   $role       WordPress role for people new to the site, or ''.
+	 * @param string   $email      Only this address may accept, or ''.
+	 * @param int      $invited_by Inviting user ID.
+	 * @param int      $lifetime   Seconds until the invite expires.
 	 * @return array{invite:Invite,token:string}|null
 	 */
 	public function create( int $channel_id, array $agents, string $role, string $email, int $invited_by, int $lifetime ): ?array {
