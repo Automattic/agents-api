@@ -310,13 +310,17 @@ function agents_chat_run_enqueue_permission( array $input ): bool {
 
 /** @param array<string, mixed> $input Ability input. */
 function agents_chat_run_cancel_permission( array $input ): bool {
-	$allowed = agents_chat_run_write_permission( $input );
+	$allowed = agents_chat_run_manage_permission( $input ) || ( agents_chat_run_current_user_owns_session( $input ) && agents_chat_run_matches_stored_owner( $input ) );
 	$allowed = (bool) apply_filters( 'agents_chat_run_cancel_permission', $allowed, $input );
 	return (bool) apply_filters( 'agents_chat_run_control_permission', $allowed, $input );
 }
 
-/** @param array<string, mixed> $input Ability input. */
-function agents_chat_run_write_permission( array $input ): bool {
+/**
+ * Capability or operator-grant decision for run-control writes.
+ *
+ * @param array<string, mixed> $input Ability input.
+ */
+function agents_chat_run_manage_permission( array $input ): bool {
 	$allowed = function_exists( 'current_user_can' ) ? current_user_can( 'manage_options' ) : false;
 	$agent   = sanitize_title( agents_chat_run_control_string( $input['agent'] ?? '' ) );
 	if ( '' !== $agent && class_exists( '\WP_Agent_Access' ) && class_exists( '\WP_Agent_Access_Grant' ) ) {
@@ -327,7 +331,37 @@ function agents_chat_run_write_permission( array $input ): bool {
 		);
 	}
 
-	return $allowed || agents_chat_run_current_user_owns_session( $input );
+	return $allowed;
+}
+
+/**
+ * First gate for enqueueing. The owner named in input is not proof of ownership;
+ * callers must also validate the stored run owner.
+ *
+ * @param array<string, mixed> $input Ability input.
+ */
+function agents_chat_run_write_permission( array $input ): bool {
+	return agents_chat_run_manage_permission( $input ) || agents_chat_run_current_user_owns_session( $input );
+}
+
+/**
+ * Whether the addressed run is stored for the authenticated conversation owner.
+ *
+ * @param array<string, mixed> $input Ability input.
+ */
+function agents_chat_run_matches_stored_owner( array $input ): bool {
+	$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+	if ( is_wp_error( $context ) || null === $context['owner'] ) {
+		return false;
+	}
+	try {
+		$run = WP_Agent_Chat_Run_Control::get_run( agents_chat_run_control_string( $input['run_id'] ?? '' ), $context['workspace'], $context['owner'] );
+	} catch ( \RuntimeException $error ) {
+		unset( $error );
+		return false;
+	}
+
+	return null !== $run && agents_chat_run_control_string( $run['session_id'] ?? '' ) === agents_chat_run_control_string( $input['session_id'] ?? '' );
 }
 
 /** @param array<string,mixed> $input Ability input. */
