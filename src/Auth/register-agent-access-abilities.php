@@ -78,7 +78,7 @@ add_action(
 				AGENTS_GRANT_AGENT_ACCESS_ABILITY,
 				array(
 					'label'               => 'Grant Agent Access',
-					'description'         => 'Grant a WordPress user access to a registered agent at a role (viewer, operator, or admin). Requires the current principal to hold an admin role grant on the target agent.',
+					'description'         => 'Grant a WordPress user access to a registered agent at a role (viewer, operator, or admin). Requires a site administrator, or an admin role grant on the target agent.',
 					'category'            => 'agents-api',
 					'input_schema'        => agents_grant_agent_access_input_schema(),
 					'output_schema'       => agents_grant_agent_access_output_schema(),
@@ -97,7 +97,7 @@ add_action(
 				AGENTS_REVOKE_AGENT_ACCESS_ABILITY,
 				array(
 					'label'               => 'Revoke Agent Access',
-					'description'         => "Revoke a WordPress user's access grant for a registered agent. Requires the current principal to hold an admin role grant on the target agent. Refuses to revoke the last remaining admin grant on the agent so it never loses all of its administrators.",
+					'description'         => "Revoke a WordPress user's access grant for a registered agent. Requires a site administrator, or an admin role grant on the target agent. Refuses to revoke the last remaining admin grant on the agent so it never loses all of its administrators.",
 					'category'            => 'agents-api',
 					'input_schema'        => agents_revoke_agent_access_input_schema(),
 					'output_schema'       => agents_revoke_agent_access_output_schema(),
@@ -116,7 +116,7 @@ add_action(
 				AGENTS_LIST_AGENT_USERS_ABILITY,
 				array(
 					'label'               => 'List Agent Users',
-					'description'         => 'List access grants (users, roles, and workspace scopes) for a registered agent. Requires the current principal to hold at least an operator role grant on the target agent.',
+					'description'         => 'List access grants (users, roles, and workspace scopes) for a registered agent. Requires a site administrator, or at least an operator role grant on the target agent.',
 					'category'            => 'agents-api',
 					'input_schema'        => agents_list_agent_users_input_schema(),
 					'output_schema'       => agents_list_agent_users_output_schema(),
@@ -175,8 +175,8 @@ function agents_list_accessible_agents( array $input ): array {
 /**
  * Grant a user access to a registered agent.
  *
- * Requires the current principal to hold an admin role grant on the target
- * agent (enforced by the permission callback). The store contract upserts, so
+ * Requires a site administrator, or an admin role grant on the target agent
+ * (enforced by the permission callback). The store contract upserts, so
  * granting an existing grant updates its role.
  *
  * @param array<string,mixed> $input Ability input.
@@ -335,11 +335,9 @@ function agents_access_permission( array $input ): bool {
 /**
  * Shared permission gate for access admin abilities (grant/revoke).
  *
- * Requires the current principal to hold an admin role grant on the target
- * agent. Agent-role — not WordPress capabilities — is the substrate's
- * authorization model for access management. The decision runs through the
- * same {@see 'agents_access_permission'} filter as the read abilities so
- * hosts can tighten or widen it.
+ * Requires a site administrator, or an admin role grant on the target agent.
+ * The decision runs through the same {@see 'agents_access_permission'} filter
+ * as the read abilities so hosts can tighten or widen it.
  *
  * @param array<string,mixed> $input Ability input.
  */
@@ -350,8 +348,8 @@ function agents_access_admin_permission( array $input ): bool {
 /**
  * Shared permission gate for the agent user listing ability.
  *
- * Requires the current principal to hold at least an operator role grant on
- * the target agent, filtered through {@see 'agents_access_permission'}.
+ * Requires a site administrator, or at least an operator role grant on the
+ * target agent, filtered through {@see 'agents_access_permission'}.
  *
  * @param array<string,mixed> $input Ability input.
  */
@@ -360,18 +358,32 @@ function agents_access_operator_permission( array $input ): bool {
 }
 
 /**
- * Gate an access ability behind a minimum agent role.
+ * Gate an access ability behind a minimum agent role or managing the site.
  *
  * @param array<string,mixed> $input        Ability input.
  * @param string              $minimum_role Minimum agent role.
  */
 function agents_access_role_permission( array $input, string $minimum_role ): bool {
 	$agent_id = sanitize_title( agents_access_string_input( $input, 'agent' ) );
+	// Running as an agent is not a role on it, so a bot can't manage who has access to itself.
+	$scope = array( 'include_effective_agent' => false ) + agents_access_request_scope( $input );
 
 	$allowed = '' !== $agent_id
-		&& \WP_Agent_Access::can_current_principal_access_agent( $agent_id, $minimum_role, agents_access_request_scope( $input ) );
+		&& ( agents_access_manages_site()
+			|| \WP_Agent_Access::can_current_principal_access_agent( $agent_id, $minimum_role, $scope ) );
 
 	return (bool) apply_filters( 'agents_access_permission', $allowed, $input );
+}
+
+/**
+ * Whether a signed-in person who can manage the site is making this call themselves.
+ *
+ * False for agent tokens, autonomous runs and a model's own tool call, so an
+ * agent can't give out access because an administrator is talking to it.
+ */
+function agents_access_manages_site(): bool {
+	return null === \AgentsAPI\AI\Approvals\agents_pending_action_model_caller()
+		&& \AgentsAPI\AI\Approvals\agents_pending_action_viewer()['manages'];
 }
 
 /**
