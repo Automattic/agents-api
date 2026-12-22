@@ -171,7 +171,7 @@ function agents_chat_is_agent_token( ?WP_Agent_Execution_Principal $principal ):
  */
 function agents_chat_message_facts( array $input, array $context ): array {
 	$principal = $context['principal'];
-	$is_agent  = agents_chat_is_agent_token( $principal );
+	$is_agent  = null !== $principal && agents_chat_is_agent_token( $principal );
 	$user_id   = null === $principal || $is_agent ? 0 : $principal->acting_user_id;
 	$user      = $user_id > 0 && function_exists( 'get_userdata' ) ? get_userdata( $user_id ) : null;
 	return array(
