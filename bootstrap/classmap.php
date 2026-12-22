@@ -232,6 +232,7 @@ return array(
 	'wp_agent_principal_access_store' => 'src/Auth/class-wp-agent-principal-access-store.php',
 	'wp_agent_registered_agent_materialization_adapter' => 'src/Registry/class-wp-agent-registered-agent-materialization-adapter.php',
 	'wp_agent_runtime_overrides' => 'src/Registry/class-wp-agent-runtime-overrides.php',
+	'wp_agent_table_access_store' => 'src/Auth/class-wp-agent-table-access-store.php',
 	'wp_agent_token' => 'src/Auth/class-wp-agent-token.php',
 	'wp_agent_token_authenticator' => 'src/Auth/class-wp-agent-token-authenticator.php',
 	'wp_agent_token_store' => 'src/Auth/class-wp-agent-token-store.php',

@@ -10,6 +10,9 @@ defined( 'ABSPATH' ) || exit;
 if ( ! interface_exists( 'WP_Agent_Access_Store' ) ) {
 	/**
 	 * Store contract for agent access grants.
+	 *
+	 * A store that cannot save a change must throw a RuntimeException, never
+	 * return as if it had. The access abilities report it as an error.
 	 */
 	interface WP_Agent_Access_Store {
 

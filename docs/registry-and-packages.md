@@ -119,7 +119,7 @@ Adapter identity and duplicate rules:
 
 The installed-agent contract composes with package adoption but does not replace it. `WP_Agent_Package_Adoption_Orchestrator` handles artifact planning/application through artifact callbacks; the installed-agent state store handles the durable agent instance row or equivalent host record. Consumer products can implement both surfaces against their own storage and then project persisted agents into the request-local registry.
 
-This is the durable boundary decision for installed agents: Agents API owns neutral shapes and projection; products own persistence, feature flags, materializers, memory scaffolding, access grants, tokens, logs, and user-facing approval UX.
+This is the durable boundary decision for installed agents: Agents API owns neutral shapes and projection; products own persistence, feature flags, materializers, memory scaffolding, who is granted access, tokens, logs, and user-facing approval UX.
 
 Normalized package fields:
 

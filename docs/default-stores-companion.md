@@ -203,6 +203,13 @@ reasons listed. The memory-store sections below remain a valid future companion
 candidate **if** their dependency surface ever justifies a separate package; the
 conversation store does not.
 
+### Access grants (#704)
+
+Agent access grants also have a built-in store. Unlike the conversation store it is on
+by default, because grants, revokes and invites need one to work. It creates its table
+with the first grant. See
+[Access storage](auth-consent-context-memory.md#access-storage).
+
 ## Boundary
 
 | Stays in `Automattic/agents-api` | Belongs in the companion package |
