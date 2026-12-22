@@ -54,6 +54,7 @@
       "php tests/autonomous-capability-ceiling-smoke.php",
       "php tests/agents-access-ability-smoke.php",
       "php tests/agents-access-write-ability-smoke.php",
+      "php tests/default-access-store-smoke.php",
       "php tests/agents-conversation-session-abilities-smoke.php",
       "php tests/agents-channel-abilities-smoke.php",
       "php tests/agents-invite-abilities-smoke.php",

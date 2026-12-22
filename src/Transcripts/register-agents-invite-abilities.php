@@ -465,17 +465,21 @@ function agents_apply_invite( \WP_User $user, int $invite_id, int $channel_id, a
 		if ( true === $access->get_access( $agent, $user->ID )?->role_meets( \WP_Agent_Access_Grant::ROLE_OPERATOR ) ) {
 			continue;
 		}
-		$access->grant_access(
-			\WP_Agent_Access_Grant::from_array(
-				array(
-					'agent_id'           => $agent,
-					'user_id'            => $user->ID,
-					'role'               => \WP_Agent_Access_Grant::ROLE_OPERATOR,
-					'granted_by_user_id' => $invited_by,
-					'metadata'           => array( 'invite_id' => $invite_id ),
+		try {
+			$access->grant_access(
+				\WP_Agent_Access_Grant::from_array(
+					array(
+						'agent_id'           => $agent,
+						'user_id'            => $user->ID,
+						'role'               => \WP_Agent_Access_Grant::ROLE_OPERATOR,
+						'granted_by_user_id' => $invited_by,
+						'metadata'           => array( 'invite_id' => $invite_id ),
+					)
 				)
-			)
-		);
+			);
+		} catch ( \RuntimeException $error ) {
+			return \AgentsAPI\AI\Auth\agents_access_store_failed();
+		}
 	}
 	$members = new WP_Agent_Conversation_Member_Store();
 	if ( ! $members->maybe_install_schema() || ! $members->update( 'channel', (string) $channel_id, 'user:' . $user->ID, array() ) ) {

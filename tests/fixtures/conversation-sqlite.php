@@ -92,6 +92,7 @@ class wpdb {
 				str_contains( $sql, '`wp_agents_api_conversation_members`' ) => 'scope_type, scope_id, member',
 				str_contains( $sql, '`wp_agents_api_conversation_pauses`' ) => 'scope_type, scope_id',
 				str_contains( $sql, '`wp_agents_api_channel_invite_uses`' ) => 'invite_id, user_id',
+				str_contains( $sql, '`wp_agents_api_access_grants`' ) => 'agent_id, user_id, audience_id, workspace_id',
 				default => 'option_name',
 			};
 			$sql = str_replace( 'ON DUPLICATE KEY UPDATE', "ON CONFLICT($key) DO UPDATE SET", $sql );

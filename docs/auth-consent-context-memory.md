@@ -38,7 +38,7 @@ raw bearer token
 | `client_id`, `workspace_id` | Optional client and workspace scope. |
 | `metadata` | JSON-serializable host metadata. |
 
-`WP_Agent_Access_Grant` models a role-based grant between a WordPress user and an agent. Roles are ordered from lowest to highest privilege: `viewer`, `operator`, `admin`. `role_meets()` compares a grant with a required role. Concrete stores implement `WP_Agent_Access_Store`.
+`WP_Agent_Access_Grant` models a role-based grant between a WordPress user and an agent. Roles are ordered from lowest to highest privilege: `viewer`, `operator`, `admin`. `role_meets()` compares a grant with a required role. Stores implement `WP_Agent_Access_Store`, and `WP_Agent_Principal_Access_Store` for audiences.
 
 ### Agent access abilities
 
@@ -58,7 +58,39 @@ To give someone access to agents together with a channel, use an invite: see `ag
 
 `chat_tools` names the only tools the agent may run when it answers the principal: empty for none, null for no limit. It is for a runtime that runs tools with its own access to the site, such as a coding agent with a shell, which would otherwise lend that access to anyone who can chat. Administrators aren't limited. Everyone else gets none unless the `agents_chat_tools` filter allows some. The runtime enforces the list outside the model.
 
-Write abilities return `WP_Error` for an unknown agent, an invalid role or user id, a missing access store, and — for revocation — `agents_access_last_admin` when the revoke would remove the agent's last remaining `admin` grant. A grant export shape is `{ grant_id, agent_id, user_id, role, workspace_id, granted_by_user_id, granted_at, metadata, audience_id }`.
+Write abilities return `WP_Error` for an unknown agent, an invalid role or user id, a missing access store, a change that wasn't saved (`agents_access_store_failed`), and — for revocation — `agents_access_last_admin` when the revoke would remove the agent's last remaining `admin` grant. A grant export shape is `{ grant_id, agent_id, user_id, role, workspace_id, granted_by_user_id, granted_at, metadata, audience_id }`.
+
+### Access storage
+
+When no host supplies a store, grants are kept in `WP_Agent_Table_Access_Store`, a per-site
+`{$wpdb->prefix}agents_api_access_grants` table keyed by agent slug. The first grant creates
+the table, so a site that never grants access doesn't get one.
+
+- There is one grant per agent, workspace, and user or audience. Granting again replaces the role, who granted it and when.
+- A lookup matches `workspace_id` exactly. A grant without a workspace doesn't apply to a request that names one, and the reverse.
+- Reads that fail give no access. Changes that fail throw a `RuntimeException`, which the abilities return as `agents_access_store_failed`.
+- Deleting a user, or removing them from a site, deletes their grants there.
+
+A store returned on the `wp_agent_access_store` filter always replaces the built-in one, whether
+or not its callback checks for an existing store first. To have no built-in store at all:
+
+```php
+add_filter( 'agents_api_enable_default_store', static fn( bool $enabled, string $name ) => 'access' === $name ? false : $enabled, 10, 2 );
+```
+
+**The first agent admin.** An empty store gives nobody access, and the abilities take an `admin`
+grant on the agent, so being a WordPress administrator isn't enough to call
+`agents/grant-agent-access`. Give the first grant in code:
+
+```php
+WP_Agent_Access::get_store()?->grant_access(
+	new WP_Agent_Access_Grant( 'example-agent', $user_id, WP_Agent_Access_Grant::ROLE_ADMIN )
+);
+```
+
+Or decide who manages access with the `agents_access_permission` filter. Invites don't need this:
+a site administrator can already invite people to an agent. Audience grants are also given in code,
+by passing an `audience_id` with user `0`, and removed with `revoke_audience_access()`.
 
 `WP_Agent_Capability_Ceiling` intersects token/client restrictions with a user's WordPress capabilities. `WP_Agent_WordPress_Authorization_Policy` denies unless the ceiling allows the requested capability and `user_can()` allows it for the acting/owner user. Ability tools also run with a principal's declared ceiling applied to `current_user_can()`; see [Runtime and tools](runtime-and-tools.md#capability-ceiling-during-ability-execution).
 

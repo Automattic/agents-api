@@ -29,6 +29,7 @@ Agents API sits between tool/action discovery and product-specific automation. I
 - Runtime message, request, result, and completion value objects.
 - Agent execution principal/context value objects.
 - Agent access grant, token, token authenticator, authorization policy, and capability ceiling contracts.
+- A default store for agent access grants, used when no host supplies one.
 - Multi-turn orchestration contracts.
 - Opt-in mediated tool result truncation for oversized transcript payloads.
 - Opt-in between-turn interrupt sources for cancel, redirect, or additional instruction messages.
@@ -166,6 +167,8 @@ wp_register_agent(
 - `WP_Agent_Package*` value objects and artifact registry helpers
 - `WP_Agent_Access_Grant`
 - `WP_Agent_Access_Store`
+- `WP_Agent_Principal_Access_Store`
+- `WP_Agent_Table_Access_Store`
 - `WP_Agent_Token`
 - `WP_Agent_Token_Store`
 - `WP_Agent_Token_Authenticator`
@@ -700,7 +703,7 @@ request bearer token
   -> WP_Agent_WordPress_Authorization_Policy calls user_can() for the owner/user ceiling
 ```
 
-`WP_Agent_Access_Grant` models a role-based grant between a WordPress user and an agent, optionally scoped by a host workspace. Roles are generic and ordered: `viewer`, `operator`, `admin`. Concrete storage belongs to hosts via `WP_Agent_Access_Store`.
+`WP_Agent_Access_Grant` models a role-based grant between a WordPress user and an agent, optionally scoped by a host workspace. Roles are generic and ordered: `viewer`, `operator`, `admin`. Grants are kept in a built-in table unless a host supplies its own `WP_Agent_Access_Store`. See [Access storage](docs/auth-consent-context-memory.md#access-storage).
 
 `WP_Agent_Token` models token metadata for bearer-token authentication. It stores token hash, prefix, label, expiry, last-used timestamp, optional client/workspace identifiers, and optional capability restrictions. It never exposes raw token material in metadata exports.
 

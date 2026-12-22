@@ -17,7 +17,7 @@ if ( ! class_exists( 'WP_Agent_Access' ) ) {
 		private const PUBLIC_AUDIENCE_ID              = 'audience:public';
 
 		/**
-		 * Resolve the host-provided access store.
+		 * Resolve the access store: the host's, or the built-in one when no host supplies one.
 		 *
 		 * @param array<string,mixed> $context Host-owned request context.
 		 */

@@ -218,7 +218,11 @@ function agents_grant_agent_access( array $input ) {
 		)
 	);
 
-	$saved = $store->grant_access( $grant );
+	try {
+		$saved = $store->grant_access( $grant );
+	} catch ( \RuntimeException | \InvalidArgumentException $error ) {
+		return agents_access_store_failed();
+	}
 
 	return array(
 		'granted' => true,
@@ -256,7 +260,12 @@ function agents_revoke_agent_access( array $input ) {
 	$admin_count  = 0;
 	$target_admin = false;
 
-	foreach ( $store->get_users_for_agent( $agent, $workspace_id ) as $grant ) {
+	try {
+		$grants = $store->get_users_for_agent( $agent, $workspace_id );
+	} catch ( \RuntimeException $error ) {
+		return agents_access_store_failed();
+	}
+	foreach ( $grants as $grant ) {
 		if ( \WP_Agent_Access_Grant::ROLE_ADMIN !== $grant->role ) {
 			continue;
 		}
@@ -272,9 +281,13 @@ function agents_revoke_agent_access( array $input ) {
 		return new \WP_Error( 'agents_access_last_admin', 'Cannot revoke the last admin grant on an agent.' );
 	}
 
-	return array(
-		'revoked' => (bool) $store->revoke_access( $agent, $user_id, $workspace_id ),
-	);
+	try {
+		return array(
+			'revoked' => (bool) $store->revoke_access( $agent, $user_id, $workspace_id ),
+		);
+	} catch ( \RuntimeException $error ) {
+		return agents_access_store_failed();
+	}
 }
 
 /**
@@ -294,9 +307,14 @@ function agents_list_agent_users( array $input ) {
 		return $store;
 	}
 
-	$users = array();
+	try {
+		$grants = $store->get_users_for_agent( $agent, agents_access_nullable_string_input( $input, 'workspace_id' ) );
+	} catch ( \RuntimeException $error ) {
+		return agents_access_store_failed();
+	}
 
-	foreach ( $store->get_users_for_agent( $agent, agents_access_nullable_string_input( $input, 'workspace_id' ) ) as $grant ) {
+	$users = array();
+	foreach ( $grants as $grant ) {
 		$users[] = $grant->to_array();
 	}
 
@@ -408,6 +426,11 @@ function agents_access_store_for_scope( array $scope ) {
 	}
 
 	return $store;
+}
+
+/** Error for a store that could not read or save grants. */
+function agents_access_store_failed(): \WP_Error {
+	return new \WP_Error( 'agents_access_store_failed', 'Agent access could not be read or saved.', array( 'status' => 500 ) );
 }
 
 /**
