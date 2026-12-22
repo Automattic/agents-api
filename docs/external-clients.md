@@ -132,6 +132,8 @@ read a channel; WordPress decides who can chat with each agent (an access grant,
 channel doesn't give them access to its agent. The check runs for every agent
 that would answer a message, including mentioned ones, against the person who
 sent it. `agents/create-channel` also requires chat access to the channel's agent.
+To find out whether the current user can chat with an agent before offering a
+composer, read `can_chat` from `agents/can-access-agent`.
 
 To create a native channel, call `agents/create-channel` with a `name` and the
 `agent` that answers in it, and optionally a native `parent_id` you can read, a

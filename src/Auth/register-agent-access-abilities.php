@@ -40,7 +40,7 @@ add_action(
 				AGENTS_CAN_ACCESS_AGENT_ABILITY,
 				array(
 					'label'               => 'Can Access Agent',
-					'description'         => 'Check whether the current request principal can access a registered agent at the requested role.',
+					'description'         => 'Check whether the current request principal can access a registered agent at the requested role, and whether it can chat with the agent.',
 					'category'            => 'agents-api',
 					'input_schema'        => agents_can_access_agent_input_schema(),
 					'output_schema'       => agents_can_access_agent_output_schema(),
@@ -150,6 +150,7 @@ function agents_can_access_agent( array $input ): array {
 
 	return array(
 		'allowed'      => $allowed,
+		'can_chat'     => '' !== $agent_id && \AgentsAPI\AI\Connectors\agents_chat_permission( array( 'agent' => $agent_id ) + array_intersect_key( $input, array_flip( array( 'workspace_id', 'client_id' ) ) ) ),
 		'agent'        => $agent_id,
 		'minimum_role' => $minimum_role,
 	);
@@ -525,9 +526,16 @@ function agents_can_access_agent_input_schema(): array {
 function agents_can_access_agent_output_schema(): array {
 	return array(
 		'type'       => 'object',
-		'required'   => array( 'allowed', 'agent', 'minimum_role' ),
+		'required'   => array( 'allowed', 'can_chat', 'agent', 'minimum_role' ),
 		'properties' => array(
-			'allowed'      => array( 'type' => 'boolean' ),
+			'allowed'      => array(
+				'type'        => 'boolean',
+				'description' => 'Whether the principal holds the requested role on the agent.',
+			),
+			'can_chat'     => array(
+				'type'        => 'boolean',
+				'description' => 'Whether `agents/chat` accepts messages to the agent from the principal. Includes administrators and host permission filters, and does not depend on `minimum_role`.',
+			),
 			'agent'        => array( 'type' => 'string' ),
 			'minimum_role' => agents_access_role_schema(),
 		),

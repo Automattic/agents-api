@@ -122,6 +122,7 @@ $jsonrpc_request = new WP_REST_Request(
 $is_allowed = static fn( $result ): bool => true === $result;
 $assert_matrix = static function ( string $label, bool $expected ) use ( &$failures, &$passes, $direct_input, $rest_request, $jsonrpc_request, $is_allowed ): void {
 	agents_api_smoke_assert_equals( $expected, AgentsAPI\AI\Connectors\agents_chat_permission( $direct_input ), $label . ' direct ability permission', $failures, $passes );
+	agents_api_smoke_assert_equals( $expected, AgentsAPI\AI\Auth\agents_can_access_agent( $direct_input )['can_chat'] ?? null, $label . ' can_chat', $failures, $passes );
 	agents_api_smoke_assert_equals( $expected, $is_allowed( AgentsAPI\AI\Connectors\agents_frontend_chat_rest_permission( $rest_request ) ), $label . ' REST permission', $failures, $passes );
 	agents_api_smoke_assert_equals( $expected, $is_allowed( AgentsAPI\AI\Connectors\agents_chat_jsonrpc_permission( $jsonrpc_request ) ), $label . ' JSON-RPC permission', $failures, $passes );
 };
