@@ -29,7 +29,7 @@ final class WP_Agent_Turn_Surface {
 			if ( '' !== $site_url ) {
 				$surface['channel']['site_url'] = $site_url;
 			}
-			$title              = self::one_line( $session['title'] ?? null );
+			$title = self::one_line( $session['title'] ?? null );
 			if ( '' !== $title ) {
 				$surface['thread_title'] = $title;
 			}

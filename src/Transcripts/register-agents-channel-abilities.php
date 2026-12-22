@@ -100,14 +100,14 @@ add_action(
 			),
 			'agents/create-channel'            => array(
 				'label'         => 'Create Channel',
-				'description'   => 'Create a native channel as the current user. The creator becomes a member who can manage it, and the given agent answers every message.',
+				'description'   => 'Create a native channel as the current user. The creator becomes a member who can manage it. The given agent answers every message; without one, only mentioned agents answer.',
 				'input_schema'  => agents_channel_object_schema(
 					array(
 						'name'       => $string + array(
 							'minLength' => 1,
 							'maxLength' => 255,
 						),
-						'agent'      => $string + array( 'description' => 'Registered agent that answers in the channel.' ),
+						'agent'      => $string + array( 'description' => 'Registered agent that answers every message. Leave out for a channel without an agent.' ),
 						'parent_id'  => $id + array( 'description' => 'Native parent channel the caller can read.' ),
 						'kind'       => $string + array(
 							'enum'    => array( 'channel', 'direct' ),
@@ -126,7 +126,7 @@ add_action(
 							'description' => 'Other people to add, as user:<id>.',
 						),
 					),
-					array( 'name', 'agent' )
+					array( 'name' )
 				),
 				'output_schema' => $output,
 				'callback'      => 'agents_create_channel',
@@ -261,7 +261,7 @@ function agents_create_channel_permission( array $input ): bool {
 }
 
 /**
- * Create a native channel with the caller and the answering agent as members.
+ * Create a native channel with the caller and the answering agent, if any, as members.
  *
  * @param array<string,mixed> $input Ability input.
  * @return array<string,mixed>|\WP_Error
@@ -276,10 +276,10 @@ function agents_create_channel( array $input ) {
 		return agents_channel_store_unavailable();
 	}
 	$agent = agents_conversation_sessions_string_value( $input['agent'] ?? '' );
-	if ( ! isset( wp_get_agents()[ $agent ] ) ) {
+	if ( '' !== $agent && ! isset( wp_get_agents()[ $agent ] ) ) {
 		return new \WP_Error( 'agents_channel_unknown_agent', 'The channel agent must be a registered agent.', array( 'status' => 400 ) );
 	}
-	if ( ! \AgentsAPI\AI\Connectors\agents_chat_permission( array( 'agent' => $agent ) ) ) {
+	if ( '' !== $agent && ! \AgentsAPI\AI\Connectors\agents_chat_permission( array( 'agent' => $agent ) ) ) {
 		return new \WP_Error( 'agents_channel_agent_forbidden', 'You can only add an agent you can chat with.', array( 'status' => 403 ) );
 	}
 	$members = array( 'user:' . $principal->acting_user_id );
@@ -322,7 +322,9 @@ function agents_create_channel( array $input ) {
 	foreach ( array_unique( $members ) as $member ) {
 		$roster->update( 'channel', $id, $member, array() );
 	}
-	$roster->update( 'channel', $id, 'agent:' . $agent, array( 'respond' => 'always' ) );
+	if ( '' !== $agent ) {
+		$roster->update( 'channel', $id, 'agent:' . $agent, array( 'respond' => 'always' ) );
+	}
 	return array( 'channel' => $channel );
 }
 
@@ -373,7 +375,7 @@ function agents_update_channel( array $input ): array|\WP_Error {
 	if ( is_wp_error( $site_url ) ) {
 		return $site_url;
 	}
-	$saved = ( null === $name || $store->set_name( $id, $name ) )
+	$saved   = ( null === $name || $store->set_name( $id, $name ) )
 		&& ( ! isset( $input['visibility'] ) || $store->set_visibility( $id, agents_conversation_sessions_string_value( $input['visibility'] ) ) )
 		&& ( ! array_key_exists( 'site_url', $input ) || $store->set_site_url( $id, $site_url ) );
 	$channel = $saved ? $store->get_channel( $id ) : null;

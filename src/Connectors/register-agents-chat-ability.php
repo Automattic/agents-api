@@ -159,6 +159,10 @@ function agents_chat_dispatch( array $input ) {
 		return $routing;
 	}
 	if ( null === $routing ) {
+		if ( null === agents_chat_optional_string( $input['agent'] ?? null ) ) {
+			do_action( 'agents_chat_dispatch_failed', 'agents_chat_agent_required', $input );
+			return new \WP_Error( 'agents_chat_agent_required', 'Name the agent to chat with. Only channel threads can leave it out.', array( 'status' => 400 ) );
+		}
 		return agents_chat_dispatch_turn( $input, $run_context );
 	}
 	if ( ! $trusted ) {
@@ -510,6 +514,10 @@ function agents_chat_permission( array $input ): bool {
 	}
 
 	$agent = sanitize_title( agents_chat_optional_string( $input['agent'] ?? null ) ?? '' );
+	// No agent is asked for, so channel access decides. Each agent that would answer is still checked.
+	if ( '' === $agent && null === $principal && agents_chat_can_post_in_channel( $input ) ) {
+		return true;
+	}
 	if ( ! $allowed && null === $principal && '' !== $agent && class_exists( '\WP_Agent_Access' ) && class_exists( '\WP_Agent_Access_Grant' ) ) {
 		$allowed = \WP_Agent_Access::can_current_principal_access_agent(
 			$agent,
@@ -625,7 +633,6 @@ function agents_chat_principal_from_input( array $input ) {
 function agents_chat_input_schema(): array {
 	return array(
 		'type'       => 'object',
-		'required'   => array( 'agent' ),
 		'properties' => array(
 			'workspace'             => agents_chat_workspace_schema(),
 			'workspace_id'          => array(
@@ -638,7 +645,7 @@ function agents_chat_input_schema(): array {
 			),
 			'agent'                 => array(
 				'type'        => 'string',
-				'description' => 'Slug or ID of the registered agent that should handle this turn.',
+				'description' => 'Slug or ID of the registered agent that should handle this turn. Optional in a channel thread, where the members and the mentions decide who answers.',
 			),
 			'message'               => array(
 				'type'        => 'string',

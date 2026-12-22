@@ -650,8 +650,9 @@ function agents_create_conversation_session( array $input ) {
 	}
 
 	$metadata   = agents_conversation_sessions_array_value( $input['metadata'] ?? array() );
-	$slug       = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
-	$agent_slug = isset( $input['agent'] ) ? agents_conversation_sessions_string_value( $input['agent'] ) : ( $slug ?? $context['principal']->effective_agent_id );
+	$in_channel = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'];
+	$slug       = $in_channel ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
+	$agent_slug = isset( $input['agent'] ) ? agents_conversation_sessions_string_value( $input['agent'] ) : ( $slug ?? ( $in_channel ? '' : $context['principal']->effective_agent_id ) );
 	if ( null !== $slug && $slug !== $agent_slug ) {
 		return agents_conversation_session_owner_forbidden( $context['owner']['type'] );
 	}

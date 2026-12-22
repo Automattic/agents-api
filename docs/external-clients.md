@@ -131,17 +131,18 @@ read a channel; WordPress decides who can chat with each agent (an access grant,
 `manage_options`, or the `agents_chat_permission` filter). Adding someone to a
 channel doesn't give them access to its agent. The check runs for every agent
 that would answer a message, including mentioned ones, against the person who
-sent it. `agents/create-channel` also requires chat access to the channel's agent.
+sent it. When `agents/create-channel` names an agent, it also requires chat access to it.
 To find out whether the current user can chat with an agent before offering a
 composer, read `can_chat` from `agents/can-access-agent`.
 
 A host that runs an agent's tools with its own access to the site, not the user's, must
 also apply `chat_tools` from the same answer.
 
-To create a native channel, call `agents/create-channel` with a `name` and the
-`agent` that answers in it, and optionally a native `parent_id` you can read, a
+To create a native channel, call `agents/create-channel` with a `name`, and
+optionally the `agent` that answers in it, a native `parent_id` you can read, a
 `visibility`, and other `members` (`user:<id>`). The creator and the agent become
-members, and the agent answers every message. The creator can manage the
+members, and the agent answers every message. Without an `agent`, people talk to
+each other, and an agent answers only once someone who can chat with it mentions it. The creator can manage the
 channel's members with `agents/update-member`. By default people with
 `edit_posts` can create channels; filter `agents_api_can_create_channel` to
 change that. Set `site_url` when the channel is about one
@@ -150,7 +151,12 @@ is meant, and nobody gains access to it. `agents/update-channel` changes the
 `name`, `visibility` or `site_url` later (`null` clears the site), for people who
 can manage the channel. Start a thread in a channel with `agents/create-conversation-session`
 and `session_owner` `{ "type": "channel", "key": "<channel id>" }`, then chat in
-it with its `session_id`. The
+it with its `session_id`. In a channel thread, `agents/chat` doesn't need an
+`agent`: the message is saved, and the members and `mentions` decide who answers.
+With nobody to answer, `responders` is empty. List a channel's
+threads with `agents/list-conversation-sessions` and the same `session_owner`;
+`agents/list-tasks` lists one agent's conversations, so it leaves these out. A2A addresses one agent per URL, so
+send these messages with `agents/chat`. The
 credential cannot authenticate other REST routes (including the abilities listing
 and other ability namespaces) or XML-RPC.
 
