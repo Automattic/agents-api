@@ -113,4 +113,21 @@ agents_api_smoke_assert_equals( 4, $override_agent->runtime_overrides()->max_ite
 agents_api_smoke_assert_equals( array( 'agents/search' ), $override_agent->runtime_overrides()->tier_1_tools(), 'runtime overrides normalize tier_1_tools', $failures, $passes );
 agents_api_smoke_assert_equals( null, ( new WP_Agent( 'empty-overrides' ) )->runtime_overrides()->model_id(), 'empty runtime overrides default to null fields', $failures, $passes );
 
+$offered_models = static function ( mixed $offer ): array {
+	$filter = static fn() => $offer;
+	add_filter( 'wp_agent_models', $filter );
+	$models = ( new WP_Agent( 'model-agent' ) )->get_models();
+	remove_filter( 'wp_agent_models', $filter );
+	return $models;
+};
+$no_models      = array( 'models' => array(), 'default' => '' );
+$fast_model     = array( 'id' => 'fast-1', 'name' => 'Fast' );
+$smart_model    = array( 'id' => 'smart-1', 'name' => 'Smart' );
+agents_api_smoke_assert_equals( $no_models, ( new WP_Agent( 'model-agent' ) )->get_models(), 'an agent offers no models by default', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'models' => array( $fast_model, $smart_model ), 'default' => 'smart-1' ), $offered_models( array( 'models' => array( $fast_model, $smart_model ), 'default' => 'smart-1' ) ), 'wp_agent_models offers models with a default', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'models' => array( $fast_model ), 'default' => 'fast-1' ), $offered_models( array( 'models' => array( 'fast-1', array( 'id' => 'nameless' ), array( 'id' => '', 'name' => 'Empty' ), array( 'id' => 5, 'name' => 'Number' ), $fast_model + array( 'secret' => 'x' ) ), 'default' => 'nameless' ) ), 'malformed models are dropped and an unlisted default falls back to the first model', $failures, $passes );
+foreach ( array( null, 'fast-1', array( 'models' => 'fast-1' ), array( 'models' => array( null ), 'default' => 'fast-1' ) ) as $invalid_offer ) {
+	agents_api_smoke_assert_equals( $no_models, $offered_models( $invalid_offer ), 'an invalid offer means no models: ' . wp_json_encode( $invalid_offer ), $failures, $passes );
+}
+
 agents_api_smoke_finish( 'Agents API registry', $failures, $passes );

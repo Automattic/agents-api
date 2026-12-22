@@ -256,6 +256,58 @@ URI in `message.metadata`:
 The server sets `source` to `jsonrpc`. Channel and thread details come from the
 stored session, never from this object.
 
+#### A2A models v1
+
+An agent can offer models with the `wp_agent_models` filter:
+
+```php
+add_filter( 'wp_agent_models', function ( array $offer, WP_Agent $agent ): array {
+	return 'help' !== $agent->get_slug() ? $offer : array(
+		'models'  => array(
+			array( 'id' => 'fast-1', 'name' => 'Fast' ),
+			array( 'id' => 'smart-1', 'name' => 'Smart' ),
+		),
+		'default' => 'fast-1',
+	);
+}, 10, 2 );
+```
+
+Entries without a string `id` and `name` are dropped, and a `default` that isn't
+in the list becomes the first model. `default` tells clients what to preselect;
+it doesn't configure the agent, so name the model the agent already runs.
+
+The card of an agent with models declares the optional A2A extension
+`https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-models-v1`
+with the list in `params`:
+
+```json
+{
+  "uri": "https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-models-v1",
+  "description": "The models a message can pick with metadata.model.",
+  "required": false,
+  "params": {
+    "models": [{ "id": "fast-1", "name": "Fast" }, { "id": "smart-1", "name": "Smart" }],
+    "default": "fast-1"
+  }
+}
+```
+
+Pick one with `metadata.model` on the `SendMessage` or `SendStreamingMessage`
+params, next to `message`:
+
+```json
+{
+  "message": { "role": "ROLE_USER", "messageId": "msg-1", "parts": [{ "text": "Hello" }] },
+  "metadata": { "model": "smart-1" }
+}
+```
+
+It reaches the runtime as the `agents/chat` `model` input for that message only,
+and nothing is saved as a default. It applies to the addressed agent, not to other
+agents that answer the message. A model the agent doesn't offer returns an
+invalid params error (`-32602`) that names it. An agent without models ignores
+the value.
+
 #### Composing chat context for another runtime
 
 A runtime that runs turns itself, outside `agents/chat`, can ask the site for
@@ -310,8 +362,7 @@ unreadable task returns `TaskNotFoundError` (`-32001`). A queued runtime should
 return a canonical pending outcome, then append or update reply messages and
 set run status using the claim-bound chat-run write abilities. Task recovery is
 scoped to the same principal and agent and follows the run store's retention
-policy. Pass `historyLength` to limit the returned history; `0` omits it. Model
-discovery and selection are not part of this A2A contract yet.
+policy. Pass `historyLength` to limit the returned history; `0` omits it.
 
 `CancelTask` with `params: {"id":"<task-id>"}` asks the runtime to cancel a
 running task through the canonical `agents/cancel-chat-run` path and returns the

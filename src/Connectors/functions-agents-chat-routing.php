@@ -371,7 +371,10 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 			'_agents_hops'           => $turn['depth'],
 			'_agents_original_agent' => $turn_input['agent'],
 		) );
-		$result        = agents_chat_dispatch_turn( $runtime_input, $turn_context, $prepare, $pending_ingress, $previous );
+		if ( $turn['agent_slug'] !== $turn_input['agent'] ) {
+			unset( $runtime_input['provider'], $runtime_input['model'] ); // Chosen for the addressed agent only.
+		}
+		$result = agents_chat_dispatch_turn( $runtime_input, $turn_context, $prepare, $pending_ingress, $previous );
 		if ( is_wp_error( $result ) || true === ( $result['queued'] ?? false ) ) {
 			if ( null !== $previous ) {
 				agents_chat_drain_pending( $previous, $context['workspace'] );

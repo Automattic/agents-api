@@ -12,6 +12,7 @@ require_once __DIR__ . '/agents-api-smoke-helpers.php';
 
 use const AgentsAPI\AI\Connectors\AGENTS_A2A_CLIENT_CONTEXT_EXTENSION;
 use const AgentsAPI\AI\Connectors\AGENTS_A2A_DIRECTORY_EXTENSION;
+use const AgentsAPI\AI\Connectors\AGENTS_A2A_MODELS_EXTENSION;
 
 class WP {
 	public string $request = '';
@@ -90,5 +91,19 @@ foreach ( array( false, true ) as $plain ) {
 add_filter( 'agents_a2a_primary_agent', static fn(): string => 'guide' );
 do_action( 'parse_request', $wp );
 agents_api_smoke_assert_equals( 'Guide', $GLOBALS['a2a_sent'][1]['name'], 'host can select another human-facing primary', $failures, $passes );
+
+$GLOBALS['a2a_plain'] = false;
+$card_for = static fn( string $slug ): array => $route['callback']( new WP_REST_Request( $slug ) )->data;
+$before   = array( $card_for( 'help' ), $card_for( 'guide' ) );
+$offer    = array( 'models' => array( array( 'id' => 'fast-1', 'name' => 'Fast' ), array( 'id' => 'smart-1', 'name' => 'Smart' ) ), 'default' => 'smart-1' );
+add_filter( 'wp_agent_models', static fn( array $models, WP_Agent $agent ): array => 'guide' === $agent->get_slug() ? $offer : $models, 10, 2 );
+$guide      = $card_for( 'guide' );
+$extensions = $guide['capabilities']['extensions'];
+$models     = array_pop( $extensions );
+agents_api_smoke_assert_equals( array( AGENTS_A2A_MODELS_EXTENSION, false, $offer ), array( $models['uri'] ?? null, $models['required'] ?? null, $models['params'] ?? null ), 'card lists the offered models as one optional extension', $failures, $passes );
+$guide['capabilities']['extensions'] = $extensions;
+agents_api_smoke_assert_equals( wp_json_encode( $before ), wp_json_encode( array( $card_for( 'help' ), $guide ) ), 'models change nothing else on the card, and nothing on the card of an agent without them', $failures, $passes );
+do_action( 'parse_request', $wp );
+agents_api_smoke_assert_equals( array( AGENTS_A2A_CLIENT_CONTEXT_EXTENSION, AGENTS_A2A_MODELS_EXTENSION, AGENTS_A2A_DIRECTORY_EXTENSION ), array_column( $GLOBALS['a2a_sent'][1]['capabilities']['extensions'], 'uri' ), 'well-known card lists models next to the agent directory', $failures, $passes );
 
 agents_api_smoke_finish( 'A2A Agent Card', $failures, $passes );

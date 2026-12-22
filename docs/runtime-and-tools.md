@@ -705,7 +705,7 @@ On WordPress < 7.1 the underlying filters are never applied, so registered handl
 
 The native `agents/chat` handler treats request input as follows:
 
-- `provider` and `model` override the agent's binding only for callers with `manage_options` (within the principal's capability ceiling, if any). Otherwise they are ignored, so an agent without a configured binding returns `agents_chat_provider_required` or `agents_chat_model_required`.
+- `provider` and `model` override the agent's binding only for callers with `manage_options` (within the principal's capability ceiling, if any). Any caller who can chat may also pick a `model` the agent offers through `wp_agent_models`. Otherwise they are ignored, so an agent without a configured binding returns `agents_chat_provider_required` or `agents_chat_model_required`. In a routed conversation both apply only to the addressed agent, not to other agents that answer.
 - `max_turns` can lower the agent's configured limit (default `12`) but not exceed it.
 - `input_messages` may continue only client-executed tools declared for the run. Other tool names return `agents_chat_input_tool_not_client_executed`. For routed conversations, whose ingress is stored first, such pairs are left out of the responder's history instead.
 - `tool_call_rules` count calls recorded by the loop, including stored calls of a resumed session. Caller-supplied tool messages reach the model but do not satisfy a rule.

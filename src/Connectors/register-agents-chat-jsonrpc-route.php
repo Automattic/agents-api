@@ -724,6 +724,15 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 		$input['mentions'] = agents_chat_mentions( $metadata['mentions'] );
 	}
 
+	$model   = is_array( $params['metadata'] ?? null ) ? $params['metadata']['model'] ?? null : null;
+	$offered = array_column( ( wp_get_agents()[ $agent ] ?? null )?->get_models()['models'] ?? array(), 'id' );
+	if ( null !== $model && array() !== $offered ) {
+		if ( ! is_string( $model ) || ! in_array( $model, $offered, true ) ) {
+			return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', sprintf( 'params.metadata.model "%s" is not offered by this agent.', \AgentsAPI\AI\agents_api_scalar_to_string( $model ) ) );
+		}
+		$input['model'] = $model;
+	}
+
 	if ( array_key_exists( 'tokenStreaming', $body ) ) {
 		$input['token_streaming'] = (bool) $body['tokenStreaming'];
 	}

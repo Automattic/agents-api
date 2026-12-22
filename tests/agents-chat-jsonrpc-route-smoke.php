@@ -833,4 +833,61 @@ foreach ( $v1_cases as $v1_case ) {
 	agents_api_smoke_assert_equals( $v1_expected, $v1_actual, 'A2A 1.0: ' . $v1_case['label'], $failures, $passes );
 }
 
+// --- Model selection ------------------------------------------------------------
+add_action( 'wp_agents_api_init', static function (): void {
+	wp_register_agent( 'model-agent', array( 'label' => 'Model agent' ) );
+	wp_register_agent( 'plain-agent', array( 'label' => 'Plain agent' ) );
+} );
+if ( ! did_action( 'init' ) ) {
+	do_action( 'init' );
+}
+WP_Agents_Registry::init();
+add_filter(
+	'wp_agent_models',
+	static fn( array $offer, WP_Agent $agent ): array => 'model-agent' === $agent->get_slug()
+		? array( 'models' => array( array( 'id' => 'fast-1', 'name' => 'Fast' ), array( 'id' => 'vendor/smart-1', 'name' => 'Smart' ) ), 'default' => 'fast-1' )
+		: $offer,
+	10,
+	2
+);
+$model_turns = array();
+$capture     = static function ( $handler, array $input ) use ( &$model_turns ) {
+	$model_turns[] = $input['model'] ?? null;
+	return $handler;
+};
+add_filter( 'wp_agent_chat_handler', $capture, 5, 2 );
+add_filter( 'wp_agent_chat_stream_handler', $capture, 5, 2 );
+$model_call = static function ( string $agent, array $metadata, string $method = 'SendMessage' ) use ( $v1_message, &$model_turns ): array {
+	$model_turns   = array();
+	$model_request = new WP_REST_Request( array( 'agent_id' => $agent ), array( 'jsonrpc' => '2.0', 'id' => 'model', 'method' => $method, 'params' => $v1_message( 'Hello' ) + array( 'metadata' => $metadata ) ) );
+	$model_request->set_header( 'A2A-Version', '1.0' );
+	$frames   = array();
+	$response = agents_chat_jsonrpc_handle(
+		$model_request,
+		static function ( array $frame ) use ( &$frames ): void {
+			$frames[] = $frame;
+		}
+	);
+	$frame = null === $response ? $frames[0] : $response->data;
+	return array( $model_turns, $frame['error']['code'] ?? null, $frame['error']['message'] ?? null );
+};
+foreach (
+	array(
+		'SendMessage runs a listed model'                 => array( 'model-agent', array( 'model' => 'vendor/smart-1' ), 'SendMessage', array( array( 'vendor/smart-1' ), null, null ) ),
+		'SendStreamingMessage runs a listed model'        => array( 'model-agent', array( 'model' => 'fast-1' ), 'SendStreamingMessage', array( array( 'fast-1' ), null, null ) ),
+		'the pick does not carry over to the next turn'   => array( 'model-agent', array(), 'SendMessage', array( array( null ), null, null ) ),
+		'an unlisted model is refused by name'            => array( 'model-agent', array( 'model' => 'vendor/other' ), 'SendMessage', array( array(), -32602, 'params.metadata.model "vendor/other" is not offered by this agent.' ) ),
+		'a streamed unlisted model is refused by name'    => array( 'model-agent', array( 'model' => 'vendor/other' ), 'SendStreamingMessage', array( array(), -32602, 'params.metadata.model "vendor/other" is not offered by this agent.' ) ),
+		'a malformed model is refused'                    => array( 'model-agent', array( 'model' => array( 'fast-1' ) ), 'SendMessage', array( array(), -32602, 'params.metadata.model "" is not offered by this agent.' ) ),
+		'an agent without models ignores the value'       => array( 'plain-agent', array( 'model' => 'vendor/other' ), 'SendMessage', array( array( null ), null, null ) ),
+	) as $label => list( $model_agent, $model_metadata, $model_method, $model_expected )
+) {
+	agents_api_smoke_assert_equals( $model_expected, $model_call( $model_agent, $model_metadata, $model_method ), 'Model selection: ' . $label, $failures, $passes );
+}
+$pin_model = static fn( array $input ): array => array( 'model' => 'host-pinned' ) + $input;
+add_filter( 'agents_chat_jsonrpc_input', $pin_model );
+agents_api_smoke_assert_equals( array( array( 'host-pinned' ), null, null ), $model_call( 'model-agent', array( 'model' => 'fast-1' ) ), 'Model selection: agents_chat_jsonrpc_input has the last word', $failures, $passes );
+remove_filter( 'agents_chat_jsonrpc_input', $pin_model );
+agents_api_smoke_assert_equals( array( 'string', 'null' ), $input_schema['properties']['model']['type'] ?? null, 'canonical agents/chat schema declares model', $failures, $passes );
+
 agents_api_smoke_finish( 'JSON-RPC chat adapter', $failures, $passes );

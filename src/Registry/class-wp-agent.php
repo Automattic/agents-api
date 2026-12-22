@@ -335,6 +335,51 @@ if ( ! class_exists( 'WP_Agent' ) ) {
 		}
 
 		/**
+		 * Retrieves the models a chat client may pick for this agent.
+		 *
+		 * @return array{models:list<array{id:string,name:string}>,default:string} Empty list and default when the agent offers none.
+		 */
+		public function get_models(): array {
+			$empty = array(
+				'models'  => array(),
+				'default' => '',
+			);
+
+			/**
+			 * Filters the models an agent offers to chat clients.
+			 *
+			 * Malformed entries are dropped, and a default that isn't in the list
+			 * falls back to the first model.
+			 *
+			 * @param array{models:list<array{id:string,name:string}>,default:string} $offer Models and the default model's ID.
+			 * @param WP_Agent                                                        $agent Agent.
+			 */
+			/** @var mixed $offer Hosts may return invalid values from this filter. */
+			$offer  = apply_filters( 'wp_agent_models', $empty, $this );
+			$offer  = is_array( $offer ) ? $offer : array();
+			$models = array();
+			foreach ( is_array( $offer['models'] ?? null ) ? $offer['models'] : array() as $model ) {
+				$id   = is_array( $model ) ? $model['id'] ?? null : null;
+				$name = is_array( $model ) ? $model['name'] ?? null : null;
+				if ( is_string( $id ) && '' !== trim( $id ) && is_string( $name ) && '' !== trim( $name ) ) {
+					$models[] = array(
+						'id'   => $id,
+						'name' => $name,
+					);
+				}
+			}
+			if ( array() === $models ) {
+				return $empty;
+			}
+
+			$default = $offer['default'] ?? null;
+			return array(
+				'models'  => $models,
+				'default' => is_string( $default ) && in_array( $default, array_column( $models, 'id' ), true ) ? $default : $models[0]['id'],
+			);
+		}
+
+		/**
 		 * Retrieves memory seed file map.
 		 *
 		 * @return array<string, string>

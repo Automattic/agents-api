@@ -11,6 +11,7 @@ defined( 'ABSPATH' ) || exit;
 
 const AGENTS_A2A_DIRECTORY_EXTENSION      = 'https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-agent-directory';
 const AGENTS_A2A_CLIENT_CONTEXT_EXTENSION = 'https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-client-context-v1';
+const AGENTS_A2A_MODELS_EXTENSION         = 'https://github.com/Automattic/agents-api/blob/main/docs/external-clients.md#a2a-models-v1';
 
 add_action(
 	'rest_api_init',
@@ -67,22 +68,23 @@ function agents_a2a_primary_card(): ?array {
 
 	$primary = apply_filters( 'agents_a2a_primary_agent', $first, $agents );
 	$primary = is_string( $primary ) && isset( $agents[ $primary ] ) ? $primary : $first;
-	$card    = agents_a2a_card( $agents[ $primary ] );
+	$agent   = $agents[ $primary ];
 	unset( $agents[ $primary ] );
-	if ( array() !== $agents ) {
-		$card['capabilities'] = agents_a2a_capabilities(
-			array(
-				'uri'         => AGENTS_A2A_DIRECTORY_EXTENSION,
-				'description' => 'Other human-facing agents on this site.',
-				'required'    => false,
-				'params'      => array(
-					'agentCardUrls' => array_values( array_map( static fn( \WP_Agent $agent ): string => rest_url( agents_a2a_agent_path( $agent ) . '/agent-card.json' ), $agents ) ),
-				),
-			)
-		);
+	if ( array() === $agents ) {
+		return agents_a2a_card( $agent );
 	}
 
-	return $card;
+	return agents_a2a_card(
+		$agent,
+		array(
+			'uri'         => AGENTS_A2A_DIRECTORY_EXTENSION,
+			'description' => 'Other human-facing agents on this site.',
+			'required'    => false,
+			'params'      => array(
+				'agentCardUrls' => array_values( array_map( static fn( \WP_Agent $agent ): string => rest_url( agents_a2a_agent_path( $agent ) . '/agent-card.json' ), $agents ) ),
+			),
+		)
+	);
 }
 
 /**
@@ -112,8 +114,27 @@ function agents_a2a_agent_path( \WP_Agent $agent ): string {
 	return AGENTS_CHAT_JSONRPC_NAMESPACE . '/agent/' . $agent->get_slug();
 }
 
-/** @return array<string,mixed> */
-function agents_a2a_card( \WP_Agent $agent ): array {
+/**
+ * Build an agent's public card.
+ *
+ * @param \WP_Agent           $agent         Agent.
+ * @param array<string,mixed> ...$extensions Additional AgentExtension objects.
+ * @return array<string,mixed>
+ */
+function agents_a2a_card( \WP_Agent $agent, array ...$extensions ): array {
+	$models = $agent->get_models();
+	if ( array() !== $models['models'] ) {
+		array_unshift(
+			$extensions,
+			array(
+				'uri'         => AGENTS_A2A_MODELS_EXTENSION,
+				'description' => 'The models a message can pick with metadata.model.',
+				'required'    => false,
+				'params'      => $models,
+			)
+		);
+	}
+
 	$description  = $agent->get_description();
 	$description  = '' !== $description ? $description : sprintf( 'Chat with %s.', $agent->get_label() );
 	$input_modes  = apply_filters( 'agents_a2a_image_input_modes', array(), $agent );
@@ -142,7 +163,7 @@ function agents_a2a_card( \WP_Agent $agent ): array {
 		'url'                  => $url,
 		'preferredTransport'   => 'JSONRPC',
 		'version'              => defined( 'AGENTS_API_VERSION' ) ? AGENTS_API_VERSION : '0.0.0',
-		'capabilities'         => agents_a2a_capabilities(),
+		'capabilities'         => agents_a2a_capabilities( ...$extensions ),
 		'defaultInputModes'    => agents_a2a_card_modes( $input_modes ),
 		'defaultOutputModes'   => agents_a2a_card_modes( $output_modes ),
 		'skills'               => array(

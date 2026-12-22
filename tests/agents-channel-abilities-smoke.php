@@ -346,11 +346,13 @@ foreach ( array( 'bot-a' => 'always', 'bot-b' => 'mention' ) as $slug => $mode )
 }
 $called = array();
 $seen = array();
+$models = array();
 $queue = false;
 $claim = null;
 $reply_mentions = array();
-AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) use ( &$called, &$seen, &$queue, &$claim, &$reply_mentions ): array {
+AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) use ( &$called, &$seen, &$models, &$queue, &$claim, &$reply_mentions ): array {
 	$called[] = $input['agent'];
+	$models[] = $input['model'] ?? null;
 	$seen[] = WP_Agent_Conversation_Sessions::get_store()->get_session( $input['session_id'] )['messages'];
 	if ( ! empty( $input['judge'] ) ) {
 		return array( 'session_id' => $input['session_id'], 'reply' => '', 'declined' => true );
@@ -384,6 +386,9 @@ foreach ( array(
 $assert( array( 'agent:bot-a', 'agent:bot-b', 'agent:bot-c' ), array_column( $run( 'list-members', $routed_scope )['members'], 'member' ), 'mention persists registered C only' );
 $stored = WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'];
 $assert( 'no responders', end( $stored )['content'], 'a message with no responders remains in context' );
+$models = array();
+$run( 'chat', $chat + array( 'message' => 'pick a model', 'model' => 'model-a', 'mentions' => array( $mention( 'bot-b' ), $mention( 'bot-a' ) ) ) );
+$assert( array( 'model-a', null ), $models, 'a picked model reaches only the addressed agent' );
 
 $reply_mentions = array( 'bot-a' => array( $mention( 'bot-b' ) ), 'bot-b' => array( $mention( 'bot-a' ) ) );
 $called = array();
