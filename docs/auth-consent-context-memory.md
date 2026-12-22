@@ -54,6 +54,8 @@ The access model is exposed as Abilities API abilities (category `agents-api`, `
 
 `allowed` reports the role check alone. `can_chat` reports the `agents/chat` permission decision, which also covers administrators and the `agents_chat_permission` filter. Clients use `can_chat` to decide whether to offer a composer.
 
+To give someone access to agents together with a channel, use an invite: see `agents/create-invite` in [External clients](external-clients.md).
+
 Write abilities return `WP_Error` for an unknown agent, an invalid role or user id, a missing access store, and — for revocation — `agents_access_last_admin` when the revoke would remove the agent's last remaining `admin` grant. A grant export shape is `{ grant_id, agent_id, user_id, role, workspace_id, granted_by_user_id, granted_at, metadata, audience_id }`.
 
 `WP_Agent_Capability_Ceiling` intersects token/client restrictions with a user's WordPress capabilities. `WP_Agent_WordPress_Authorization_Policy` denies unless the ceiling allows the requested capability and `user_can()` allows it for the acting/owner user.

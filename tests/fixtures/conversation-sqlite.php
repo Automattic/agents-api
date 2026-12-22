@@ -103,6 +103,11 @@ class wpdb {
 		}
 	}
 
+	public function insert( string $table, array $data ): int|false {
+		$values = implode( ', ', array_map( fn ( $value ): string => $this->pdo->quote( (string) $value ), $data ) );
+		return $this->query( "INSERT INTO `$table` (" . implode( ', ', array_keys( $data ) ) . ") VALUES ($values)" );
+	}
+
 	public function get_results( string $sql, string $format ): array {
 		$this->reads[] = $sql;
 		$this->last_error = '';
