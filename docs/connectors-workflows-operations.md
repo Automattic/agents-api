@@ -603,7 +603,7 @@ Consumers own admin/chat UI, REST routes, queues, product-specific apply/reject 
 
 ### Built-in approval store
 
-With no host store registered, actions are kept in `{$wpdb->prefix}agents_api_pending_actions`. The table is created by the first write; until then reads are empty. The store and its resolver are fallbacks at priority 5 on `wp_agent_pending_action_store` and `wp_agent_pending_action_resolver`, so a host's own win. A host that registers its own store must also register a resolver for it. To turn the built-in ones off:
+With no host store registered, actions are kept in `{$wpdb->prefix}agents_api_pending_actions`. The table is created by the first write; until then reads are empty. The store and its resolver run last on `wp_agent_pending_action_store` and `wp_agent_pending_action_resolver`, so a host's own always win. A host that registers its own store must also register a resolver for it. To turn the built-in ones off:
 
 ```php
 add_filter(

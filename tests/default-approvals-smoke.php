@@ -158,6 +158,19 @@ $GLOBALS['wpdb'] = new class() extends wpdb { public function insert( string $ta
 $assert( array( 'agents_approval_not_saved', $before ), array( $raise( 'unsaved' ), $published ), 'when saving fails the call gets an error and does not run' );
 $GLOBALS['wpdb'] = $connected;
 
+$host = new class() implements AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Store {
+	public function store( WP_Agent_Pending_Action $action ): bool { return true; }
+	public function get( string $action_id, bool $include_resolved = false ): ?WP_Agent_Pending_Action { return null; }
+	public function list( array $filters = array() ): array { return array(); }
+	public function summary( array $filters = array() ): array { return array(); }
+	public function record_resolution( string $action_id, WP_Agent_Approval_Decision $decision, string $resolver, $result = null, ?string $error = null, array $metadata = array() ): bool { return true; }
+	public function expire( ?string $before = null ): int { return 0; }
+	public function delete( string $action_id ): bool { return true; }
+};
+add_filter( 'wp_agent_pending_action_store', $defer = static fn( $found ) => $found ?? $host );
+$assert( array( $host, null ), array( apply_filters( 'wp_agent_pending_action_store', null ), apply_filters( 'wp_agent_pending_action_resolver', null ) ), 'a host store wins even when it defers to an existing one' );
+remove_filter( 'wp_agent_pending_action_store', $defer );
+
 add_filter( 'agents_api_enable_default_store', static fn( $enabled, $name ) => 'approvals' === $name ? false : $enabled, 10, 2 );
 $assert( array( 'agents_pending_action_no_store', 'agents_pending_action_no_resolver', 'ability_invalid_permissions' ), array( $as( ADMIN, 'agents/list-pending-actions' ), $answer( ADMIN, 'publish-bobs' ), $as( ALICE, 'agents/list-pending-actions' ) ), 'a site can opt out' );
 $assert( array( 'agents_approval_no_store', $before ), array( $raise( 'nowhere' ), $published ), 'without a store the call gets an error and does not run' );

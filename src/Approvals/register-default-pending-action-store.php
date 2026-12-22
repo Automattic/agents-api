@@ -2,8 +2,8 @@
 /**
  * Registers the built-in pending action store and resolver.
  *
- * Both are fallbacks at priority 5, so a host's own at the default priority
- * wins. Turn them off with:
+ * Both run last, so a host's own always wins, even when its callback only adds
+ * one if none exists. Turn them off with:
  *
  *     add_filter(
  *         'agents_api_enable_default_store',
@@ -33,7 +33,7 @@ add_filter(
 		 */
 		return apply_filters( 'agents_api_enable_default_store', true, 'approvals' ) ? new WP_Agent_Table_Pending_Action_Store() : $store;
 	},
-	5
+	PHP_INT_MAX
 );
 
 add_filter(
@@ -46,5 +46,5 @@ add_filter(
 		$store = agents_get_pending_action_store();
 		return $store instanceof WP_Agent_Table_Pending_Action_Store ? new WP_Agent_Default_Pending_Action_Resolver( $store ) : $resolver;
 	},
-	5
+	PHP_INT_MAX
 );
