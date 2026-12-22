@@ -67,12 +67,26 @@ class WP_Agent_Ability_Tool_Executor implements WP_Agent_Tool_Executor {
 		}
 
 		$principal = $context['principal'] ?? null;
-		$result    = WP_Agent_Ability_Dispatcher::dispatch_for_model(
+		try {
+			$ceiling = $this->capability_ceiling( $principal );
+		} catch ( \InvalidArgumentException $error ) {
+			unset( $error );
+			return WP_Agent_Tool_Result::error(
+				$tool_name,
+				'The execution principal declares an invalid capability ceiling.',
+				array(
+					'error_type'   => 'capability_denied',
+					'ability_name' => $ability_name,
+				)
+			);
+		}
+		$result = WP_Agent_Ability_Dispatcher::dispatch_for_model(
 			$ability_name,
 			$parameters,
 			WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR,
 			$this->calling_agent( $context ),
-			$principal instanceof WP_Agent_Execution_Principal ? $principal : null
+			$principal instanceof WP_Agent_Execution_Principal ? $principal : null,
+			$ceiling
 		);
 		if ( function_exists( 'is_wp_error' ) && is_wp_error( $result ) ) {
 			return WP_Agent_Tool_Result::error(
@@ -198,6 +212,27 @@ class WP_Agent_Ability_Tool_Executor implements WP_Agent_Tool_Executor {
 				),
 			)
 		);
+	}
+
+	/**
+	 * Read the declared capability ceiling from a principal or its array form.
+	 *
+	 * agents/chat hands runtimes a serialized principal. A ceiling only narrows,
+	 * so it applies even when the serialized identity is not otherwise trusted.
+	 *
+	 * @param mixed $principal Principal from the host runtime context.
+	 * @throws \InvalidArgumentException When a serialized ceiling is malformed.
+	 */
+	private function capability_ceiling( $principal ): ?\WP_Agent_Capability_Ceiling {
+		if ( $principal instanceof WP_Agent_Execution_Principal ) {
+			return $principal->capability_ceiling;
+		}
+
+		$ceiling = is_array( $principal ) ? ( $principal['capability_ceiling'] ?? null ) : null;
+		if ( is_array( $ceiling ) ) {
+			return \WP_Agent_Capability_Ceiling::from_array( \AgentsAPI\AI\agents_api_string_keyed_array( $ceiling ) );
+		}
+		return $ceiling instanceof \WP_Agent_Capability_Ceiling ? $ceiling : null;
 	}
 
 	/**

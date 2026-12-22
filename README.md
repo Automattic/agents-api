@@ -413,6 +413,7 @@ Tool visibility is resolved by `WP_Agent_Tool_Policy` over an already-gathered t
 - Host-provided `WP_Agent_Tool_Access_Policy` policy fragments.
 - Runtime `categories`, `allow_only`, and explicit `deny` lists.
 - Caller-provided runtime tool opt-in via `runtime_tools`, `runtime_categories`, allow-mode `tools` / `categories`, `allow_only`, or mandatory policy.
+- Request input through `caller_policy`, applied last and only able to remove tools.
 
 Caller-provided runtime tools are declarations with neutral metadata such as `runtime_tool: true`, `executor: client`, or `scope: run`. They are excluded by default so transport-provided tools are not exposed to the model ambiently. A caller, agent config, or policy provider must opt them in explicitly by name or category. Mandatory tools are not hardcoded by Agents API; a consumer that needs mandatory runtime plumbing can return `mandatory_tools` or `mandatory_categories` from a policy provider, and explicit deny still wins.
 

@@ -193,6 +193,7 @@ return array(
 	'wp_agent_autonomous_capability_policy' => 'src/Auth/class-wp-agent-autonomous-capability-policy.php',
 	'wp_agent_caller_context' => 'src/Auth/class-wp-agent-caller-context.php',
 	'wp_agent_capability_ceiling' => 'src/Auth/class-wp-agent-capability-ceiling.php',
+	'wp_agent_capability_scope' => 'src/Auth/class-wp-agent-capability-scope.php',
 	'wp_agent_composable_context' => 'src/Context/class-wp-agent-composable-context.php',
 	'wp_agent_consent_policy' => 'src/Consent/class-wp-agent-consent-policy.php',
 	'wp_agent_context_injection_policy' => 'src/Context/class-wp-agent-context-injection-policy.php',

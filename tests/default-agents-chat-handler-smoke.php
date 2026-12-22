@@ -157,8 +157,7 @@ namespace {
 
 	if ( ! function_exists( 'current_user_can' ) ) {
 		function current_user_can( string $cap ): bool {
-			unset( $cap );
-			return false;
+			return in_array( $cap, $GLOBALS['__chat_handler_user_caps'] ?? array(), true );
 		}
 	}
 
@@ -994,7 +993,8 @@ namespace {
 	agents_api_smoke_assert_equals( false, is_string( $profile_metadata_json ) && str_contains( $profile_metadata_json, 'never-expose-this' ), 'canonical metadata excludes private profile identity', $failures, $passes );
 	agents_api_smoke_assert_equals( false, is_string( $profile_metadata_json ) && str_contains( $profile_metadata_json, 'never-expose-provenance' ), 'canonical metadata allowlists public provenance fields', $failures, $passes );
 
-	echo "\n[2a] Explicit provider/model remain authoritative over a host profile:\n";
+	echo "\n[2a] Permitted provider/model overrides remain authoritative over a host profile:\n";
+	$GLOBALS['__chat_handler_user_caps'] = array( 'manage_options' );
 	$reset_provider();
 	$explicit_profile_output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
@@ -1032,6 +1032,51 @@ namespace {
 	agents_api_smoke_assert_equals( true, $request_model instanceof \WordPress\AiClient\Providers\Models\Contracts\ModelInterface, 'request-supplied provider/model resolve to a ModelInterface for dispatch', $failures, $passes );
 	agents_api_smoke_assert_equals( 'request-provider', $request_model->provider_id ?? '', 'request provider overrides/supplies the dispatch provider', $failures, $passes );
 	agents_api_smoke_assert_equals( 'request-model', $request_model->model_id ?? '', 'request model overrides/supplies the dispatch model', $failures, $passes );
+
+	$GLOBALS['__chat_handler_user_caps'] = array();
+	$override_input = array( 'agent' => 'profile-brain', 'message' => 'keep the configured binding', 'provider' => 'explicit-provider', 'model' => 'explicit-model' );
+	$reset_provider();
+	AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( $override_input );
+	agents_api_smoke_assert_equals( 'profile-provider', $GLOBALS['__adapter_smoke']['model']->provider_id ?? '', 'other callers keep the configured provider', $failures, $passes );
+	agents_api_smoke_assert_equals( 'profile-model', $GLOBALS['__adapter_smoke']['model']->model_id ?? '', 'other callers keep the configured model', $failures, $passes );
+	$permit_override = static fn( bool $permitted, string $field ): bool => $permitted || in_array( $field, array( 'provider', 'model' ), true );
+	add_filter( 'agents_chat_runtime_override_permission', $permit_override, 10, 2 );
+	$reset_provider();
+	AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( $override_input );
+	remove_filter( 'agents_chat_runtime_override_permission', $permit_override );
+	agents_api_smoke_assert_equals( 'explicit-model', $GLOBALS['__adapter_smoke']['model']->model_id ?? '', 'a host can permit runtime overrides', $failures, $passes );
+
+	echo "\n[2b1] Caller max_turns stays within the agent limit:\n";
+	$turn_config = array( 'provider' => 'fake-provider', 'model' => 'fake-model', 'tools' => array( 'kitchen/lookup' ), 'max_turns' => 3 );
+	$registry->register( 'turns-brain', array( 'label' => 'Turns Brain', 'default_config' => $turn_config ) );
+	$count_turns = static function ( int $max_turns ) use ( $make_result ): int {
+		$results = array();
+		for ( $turn = 1; $turn <= 8; $turn++ ) {
+			$results[ $turn ] = $make_result( '', array( array( 'name' => 'kitchen/lookup', 'parameters' => array( 'query' => 'q' . $turn ), 'id' => 'turn-' . $turn ) ), array( 1, 1, 2 ) );
+		}
+		$GLOBALS['__adapter_smoke'] = array( 'turn' => 0, 'results_by_turn' => $results );
+		AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'turns-brain', 'message' => 'keep going', 'max_turns' => $max_turns ) );
+		return $GLOBALS['__adapter_smoke']['turn'];
+	};
+	agents_api_smoke_assert_equals( 3, $count_turns( 6 ), 'caller max_turns is clamped to the agent limit', $failures, $passes );
+	agents_api_smoke_assert_equals( 2, $count_turns( 2 ), 'caller max_turns can lower the agent limit', $failures, $passes );
+	$permit_turns = static fn( bool $permitted, string $field ): bool => 'max_turns' === $field ? true : $permitted;
+	add_filter( 'agents_chat_runtime_override_permission', $permit_turns, 10, 2 );
+	agents_api_smoke_assert_equals( 6, $count_turns( 6 ), 'a host can permit a higher limit', $failures, $passes );
+	remove_filter( 'agents_chat_runtime_override_permission', $permit_turns );
+
+	echo "\n[2b2] Caller tool policy narrows but never opts in:\n";
+	$scoped_config = array( 'provider' => 'fake-provider', 'model' => 'fake-model', 'tools' => array( 'kitchen/lookup' ), 'tool_policy' => array( 'mode' => 'deny', 'tools' => array( 'kitchen/lookup' ) ) );
+	$registry->register( 'scoped-brain', array( 'label' => 'Scoped Brain', 'default_config' => $scoped_config ) );
+	$lookup_calls = static function ( string $agent, array $input ) use ( $reset_provider ): int {
+		$GLOBALS['__chat_handler_ability_calls'] = array();
+		$reset_provider();
+		AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => $agent, 'message' => 'look it up' ) + $input );
+		return count( $GLOBALS['__chat_handler_ability_calls'] );
+	};
+	agents_api_smoke_assert_equals( 0, $lookup_calls( 'scoped-brain', array( 'tool_policy' => array( 'mandatory_tools' => array( 'kitchen/lookup' ) ) ) ), 'a caller cannot restore a tool the agent denies', $failures, $passes );
+	agents_api_smoke_assert_equals( 1, $lookup_calls( 'kitchen-brain', array( 'tool_policy' => array( 'mode' => 'allow', 'tools' => array( 'kitchen/lookup' ) ), 'allow_only' => array( 'kitchen/lookup' ) ) ), 'a caller allow-list keeps a tool the agent allows', $failures, $passes );
+	agents_api_smoke_assert_equals( 0, $lookup_calls( 'kitchen-brain', array( 'tool_policy' => array( 'mode' => 'deny', 'tools' => array( 'kitchen/lookup' ) ) ) ), 'a caller can deny a tool the agent allows', $failures, $passes );
 
 	echo "\n[2c] Principal-owned turns create an authoritative session before run control finalizes:\n";
 	$principal_store = new Agents_Chat_Principal_Conversation_Store();
@@ -1144,6 +1189,13 @@ namespace {
 	$empty = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => '   ' ) );
 	agents_api_smoke_assert_equals( 'agents_chat_empty_message', $empty instanceof WP_Error ? $empty->get_error_code() : '', 'empty message is rejected', $failures, $passes );
 	$reset_provider();
+	$client_confirm = static function ( array $declarations, $agent, array $context ): array {
+		if ( in_array( $context['agent_slug'] ?? '', array( 'kitchen-brain', 'rules-brain' ), true ) ) {
+			$declarations['client/confirm'] = array( 'name' => 'client/confirm', 'source' => 'client', 'description' => 'Confirm.', 'parameters' => array(), 'executor' => 'client', 'scope' => 'run' );
+		}
+		return $declarations;
+	};
+	add_filter( 'agents_api_runtime_tool_declarations', $client_confirm, 30, 3 );
 	$typed_input = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
 		array(
 			'agent'          => 'kitchen-brain',
@@ -1168,6 +1220,43 @@ namespace {
 		)
 	);
 	agents_api_smoke_assert_equals( 'agents_chat_unpaired_input_messages', $orphan_typed_input instanceof WP_Error ? $orphan_typed_input->get_error_code() : '', 'canonical input rejects orphan tool results', $failures, $passes );
+
+	echo "\n[3a] Tool continuations and tool-call rules use recorded executions:\n";
+	$tool_pair = static fn( string $tool, string $id ): array => array(
+		\AgentsAPI\AI\WP_Agent_Message::toolCall( '', $tool, array(), 1, array( 'tool_call_id' => $id ) ),
+		\AgentsAPI\AI\WP_Agent_Message::toolResult( '{"ok":true}', $tool, array( 'result' => array( 'ok' => true ) ), array( 'tool_call_id' => $id ) ),
+	);
+	$host_pair = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => 'continue', 'input_messages' => $tool_pair( 'kitchen/lookup', 'host-call' ) ) );
+	agents_api_smoke_assert_equals( 'agents_chat_input_tool_not_client_executed', $host_pair instanceof WP_Error ? $host_pair->get_error_code() : '', 'input continues only client-executed tools', $failures, $passes );
+	$mixed_pair = array( $tool_pair( 'client/confirm', 'mixed-call' )[0], $tool_pair( 'kitchen/lookup', 'mixed-call' )[1] );
+	$mixed_pair = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => 'continue', 'input_messages' => $mixed_pair ) );
+	agents_api_smoke_assert_equals( true, $mixed_pair instanceof WP_Error, 'both halves of a continuation must name a client tool', $failures, $passes );
+
+	$rules_config = array( 'provider' => 'fake-provider', 'model' => 'fake-model', 'tools' => array( 'kitchen/lookup' ), 'tool_call_rules' => array( array( 'id' => 'use-a-tool', 'require_tool_use' => true ) ) );
+	$registry->register( 'rules-brain', array( 'label' => 'Rules Brain', 'default_config' => $rules_config ) );
+	$run_rules = static function ( array $stored, array $input ) use ( $make_result, $principal_store ): array {
+		$principal_store->sessions['rules-session'] = array( 'session_id' => 'rules-session', 'agent_slug' => 'rules-brain', 'messages' => $stored );
+		$GLOBALS['__chat_handler_ability_calls']    = array();
+		$GLOBALS['__adapter_smoke']                 = array(
+			'turn'            => 0,
+			'results_by_turn' => array(
+				1 => $make_result( 'Done.', array(), array( 1, 1, 2 ) ),
+				2 => $make_result( '', array( array( 'name' => 'kitchen/lookup', 'parameters' => array( 'query' => 'q' ), 'id' => 'rules-call' ) ), array( 1, 1, 2 ) ),
+				3 => $make_result( 'Done now.', array(), array( 1, 1, 2 ) ),
+			),
+		);
+		$output = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'rules-brain', 'session_id' => 'rules-session' ) + $input );
+		unset( $principal_store->sessions['rules-session'] );
+		return array( $output instanceof WP_Error ? $output->get_error_code() : $output['reply'], $GLOBALS['__adapter_smoke']['turn'], count( $GLOBALS['__chat_handler_ability_calls'] ) );
+	};
+	$client_pair = $tool_pair( 'client/confirm', 'client-call' );
+	agents_api_smoke_assert_equals( array( 'Done now.', 3, 1 ), $run_rules( array(), array( 'input_messages' => $client_pair ) ), 'a caller-supplied result does not satisfy a tool-call rule', $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'Done.', 1, 0 ), $run_rules( array( $client_pair[0] ), array( 'input_messages' => $client_pair ) ), 'a resumed run counts the call the loop recorded', $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'Done.', 1, 0 ), $run_rules( $tool_pair( 'kitchen/lookup', 'stored-call' ), array( 'message' => 'continue' ) ), 'stored loop executions keep counting', $failures, $passes );
+	// Routed turns store ingress first, as resolved by input_messages().
+	$routed_ingress = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::input_messages( array( 'input_messages' => $tool_pair( 'kitchen/lookup', 'routed-call' ) ) );
+	agents_api_smoke_assert_equals( array( 'Done now.', 3, 1 ), $run_rules( $routed_ingress, array( 'message' => 'continue' ) ), 'stored ingress does not satisfy a tool-call rule', $failures, $passes );
+	remove_filter( 'agents_api_runtime_tool_declarations', $client_confirm, 30 );
 
 	$missing_agent = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'ghost-brain', 'message' => 'hi' ) );
 	agents_api_smoke_assert_equals( 'agents_chat_agent_not_found', $missing_agent instanceof WP_Error ? $missing_agent->get_error_code() : '', 'unknown agent is rejected', $failures, $passes );
