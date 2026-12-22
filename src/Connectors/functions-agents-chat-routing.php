@@ -398,7 +398,7 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 			if ( isset( $turn['source'] ) ) {
 				$reply_turns = array_map( static fn( array $reply ): array => $reply + array( 'source' => $turn['source'] ), $reply_turns );
 			}
-			$turns = array_merge( $turns, $reply_turns );
+			$turns = agents_chat_queue_reply_turns( $turns, $reply_turns );
 		}
 		// Later turns consume the persisted transcript, not a second copy of the input.
 		unset( $input['message'], $input['input_messages'], $input['history'], $input['attachments'], $input['mentions'] );
@@ -501,6 +501,26 @@ function agents_chat_reply_turns( array $input, array $context, array $turn ): a
 		'hop_limit' => max( 0, $hop_limit ),
 	), $turn['depth'] + 1 );
 	return agents_chat_add_members( $routing, $plan['add'] ) ? $plan['turns'] : array();
+}
+
+/**
+ * Queue the turns a reply leads to. An agent that is already waiting keeps its one turn: by then
+ * the reply is in the transcript it reads. Being called on means it can no longer decline.
+ *
+ * @param list<array{agent_slug:string,run_id:string,judge:bool,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Waiting turns.
+ * @param list<array{agent_slug:string,run_id:string,judge:bool,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $reply_turns Turns the reply leads to.
+ * @return list<array{agent_slug:string,run_id:string,judge:bool,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>
+ */
+function agents_chat_queue_reply_turns( array $turns, array $reply_turns ): array {
+	foreach ( $reply_turns as $reply_turn ) {
+		$waiting = array_search( $reply_turn['agent_slug'], array_column( $turns, 'agent_slug' ), true );
+		if ( false === $waiting ) {
+			$turns[] = $reply_turn;
+		} else {
+			$turns[ $waiting ]['judge'] = $turns[ $waiting ]['judge'] && $reply_turn['judge'];
+		}
+	}
+	return $turns;
 }
 
 /**
@@ -625,7 +645,7 @@ function agents_chat_resume_responders( array $run, ?WP_Agent_Workspace_Scope $w
 				$source      = $continuation['turn']['source'];
 				$reply_turns = array_map( static fn( array $reply ): array => $reply + array( 'source' => $source ), $reply_turns );
 			}
-			$turns = array_merge( $turns, $reply_turns );
+			$turns = agents_chat_queue_reply_turns( $turns, $reply_turns );
 		}
 		$result = agents_chat_run_responders( $input, $context, $turns, null, null, $run_id );
 		if ( is_wp_error( $result ) ) {
