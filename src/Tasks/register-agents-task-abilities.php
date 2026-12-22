@@ -467,16 +467,22 @@ function agents_task_run_observer_payload( array $payload, array $input ): array
 	return agents_task_unredacted_read_permission( $input ) ? $payload : \AgentsAPI\AI\WP_Agent_Run_Control::redacted_observer_payload( $payload );
 }
 
-/** @param array<string,mixed> $input Ability input. */
+/**
+ * Dispatching a task requires the manager capability or a host decision through
+ * the filters below. The `session_owner` input is descriptive only and never
+ * grants permission.
+ *
+ * @param array<string,mixed> $input Ability input.
+ */
 function agents_run_task_permission( array $input ): bool {
-	$allowed = agents_task_write_permission( $input );
+	$allowed = agents_task_manage_permission();
 	$allowed = (bool) apply_filters( 'agents_run_task_permission', $allowed, $input );
 	return (bool) apply_filters( 'agents_task_permission', $allowed, $input );
 }
 
 /**
  * Cancellation acts on an EXISTING run, so authorize against the run's stored
- * owner rather than the trivially self-satisfiable client session_owner claim.
+ * owner rather than the client-supplied session_owner.
  *
  * @param array<string,mixed> $input Ability input.
  */
@@ -517,28 +523,6 @@ function agents_task_resolve_run( array $input ) {
 /** True when the current request can manage the site (manager bypass). */
 function agents_task_manage_permission(): bool {
 	return function_exists( 'current_user_can' ) ? current_user_can( 'manage_options' ) : false;
-}
-
-/**
- * Ownership gate for CREATING a run: the client stamps itself as the owner of a
- * brand-new run/session it is dispatching. Safe as a creation stamp because the
- * run does not yet exist and cannot belong to another principal.
- *
- * @param array<string,mixed> $input Ability input.
- */
-function agents_task_write_permission( array $input ): bool {
-	return agents_task_manage_permission() || agents_task_current_user_owns_session( $input );
-}
-
-/** @param array<string,mixed> $input Ability input. */
-function agents_task_current_user_owns_session( array $input ): bool {
-	$owner = is_array( $input['session_owner'] ?? null ) ? agents_task_string_keyed_array( $input['session_owner'] ) : array();
-	if ( 'user' !== agents_task_string( $owner['type'] ?? '' ) ) {
-		return false;
-	}
-
-	$user_id = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
-	return 0 < $user_id && agents_task_string( $owner['key'] ?? '' ) === (string) $user_id;
 }
 
 /**
