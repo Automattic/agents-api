@@ -78,7 +78,8 @@ add_action(
 				'output_schema'    => agents_chat_run_write_message_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_update_chat_run_message',
 				'annotations'      => array(
-					'destructive' => true,
+					// Not destructive: REST would then take these as DELETE, with the claim token and text in the URL.
+					'destructive' => false,
 					'idempotent'  => true,
 				),
 			),
@@ -100,7 +101,8 @@ add_action(
 				'output_schema'    => agents_chat_run_write_run_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_set_chat_run_status',
 				'annotations'      => array(
-					'destructive' => true,
+					// Not destructive: REST would then take these as DELETE, with the claim token and text in the URL.
+					'destructive' => false,
 					'idempotent'  => true,
 				),
 			),
