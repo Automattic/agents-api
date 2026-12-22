@@ -532,6 +532,32 @@ function agents_chat_permission( array $input ): bool {
 }
 
 /**
+ * The tools an agent may run when it answers the current user, for a runtime that runs tools with
+ * its own access to the site instead of the user's.
+ *
+ * Such a runtime would otherwise lend its access to anyone who can chat with the agent. An
+ * administrator already has that access, so nothing is limited. Anyone else gets no tools, whatever
+ * grant lets them chat, unless the site allows some.
+ *
+ * This doesn't decide who can chat: see {@see agents_chat_permission()}.
+ *
+ * @param array<mixed> $input Canonical input.
+ * @return string[]|null Tool names, empty for none, or null for no limit.
+ */
+function agents_chat_tools( array $input ): ?array {
+	$tools = current_user_can( 'manage_options' ) ? null : array();
+
+	/**
+	 * Filter the tools an agent may run when it answers the current user.
+	 *
+	 * @param string[]|null $tools Tool names, empty for none, or null for no limit.
+	 * @param array<mixed>  $input Canonical input.
+	 */
+	$filtered = apply_filters( 'agents_chat_tools', $tools, $input );
+	return null === $filtered ? null : array_values( array_filter( (array) $filtered, 'is_string' ) );
+}
+
+/**
  * Whether an agent id is a reserved pseudo-agent id (`__name__`).
  *
  * @param string $agent Sanitized agent id.
