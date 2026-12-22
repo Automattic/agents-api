@@ -47,6 +47,8 @@ function user_can( $user, string $cap ): bool {
 function current_user_can( string $cap ): bool { return user_can( get_current_user_id(), $cap ); }
 function get_current_user_id(): int { return $GLOBALS['smoke_user']; }
 function is_user_member_of_blog( int $id ): bool { return true; }
+function site_url( string $path ): string { return "https://example.com/$path"; }
+function add_query_arg( array $args, string $url ): string { return $url . '?' . http_build_query( $args ); }
 function is_multisite(): bool { return false; }
 function is_email( string $email ) { return str_contains( $email, '@' ) ? $email : false; }
 function wp_has_ability( string $name ): bool { return isset( $GLOBALS['smoke_abilities'][ $name ] ); }

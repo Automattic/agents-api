@@ -151,9 +151,14 @@ credential cannot authenticate other REST routes (including the abilities listin
 and other ability namespaces) or XML-RPC.
 
 To bring in a teammate, call `agents/create-invite` with the `channel_id` and the
-`agents` they may chat with. It returns a `token` once; put it in a link and have
-the signed-in person pass it to `agents/accept-invite`. Accepting joins the
-channel and grants operator access to those agents, and nothing else. Inviting
+`agents` they may chat with. It returns a `url` once, which opens a page on the
+site where the person accepts. A client with a signed-in person can pass the
+`token` to `agents/accept-invite` instead. Accepting joins the channel and grants
+operator access to those agents, and nothing else. With an `email`, set
+`send_email` to have the site email the link. If that address has no account, the
+page creates one, provided the inviter has `create_users`. A link without an email
+address works only for people who can log in. Filter `agents_api_invite_email` to
+change the email and `agents_api_invite_redirect` to choose where people land. Inviting
 takes managing the channel and being able to give access to every named agent,
 checked on creation and again on acceptance; filter `agents_api_can_invite` to
 change who can. Pass `email` to limit an invite to one address. For a person who is
