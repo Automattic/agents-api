@@ -165,8 +165,8 @@ final class WP_Agent_Conversation_Member_Store {
 		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $ids ) );
 	}
 
-	/** @return array<string,array<string,mixed>>|null Ordered policies keyed by member, or null on read failure. */
-	private function local_members( string $type, string $id ): ?array {
+	/** @return array<string,array<string,mixed>>|null Ordered policies set at this scope, keyed by member, or null on read failure. */
+	public function local_members( string $type, string $id ): ?array {
 		if ( ! self::enabled() ) {
 			return array();
 		}
