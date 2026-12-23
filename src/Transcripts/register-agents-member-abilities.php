@@ -36,16 +36,17 @@ add_action(
 		$list      = array(
 			'type'  => 'array',
 			'items' => agents_channel_object_schema( array(
-				'member'    => $member,
-				'name'      => array( 'type' => 'string' ),
-				'policy'    => $policy,
-				'overrides' => $policy,
+				'member'     => $member,
+				'name'       => array( 'type' => 'string' ),
+				'avatar_url' => array( 'type' => 'string' ),
+				'policy'     => $policy,
+				'overrides'  => $policy,
 			), array( 'member' ) ),
 		);
 		$abilities = array(
 			'agents/list-members'  => array(
 				'label'            => 'List Conversation Members',
-				'description'      => 'List the ordered members of a session or channel with their names, each agent\'s effective response policy and the overrides set at this scope, the pause that applies, and whether the caller can update members.',
+				'description'      => 'List the ordered members of a session or channel with their names and avatars, each agent\'s effective response policy and the overrides set at this scope, the pause that applies, and whether the caller can update members.',
 				'input_schema'     => agents_channel_object_schema( $base, array( 'scope' ) ),
 				'output_schema'    => agents_channel_object_schema(
 					array(
@@ -234,6 +235,10 @@ function agents_list_members( array $input ): array|\WP_Error {
 		if ( '' !== $name ) {
 			$members[ $index ]['name'] = $name;
 		}
+		$avatar_url = agents_member_avatar_url( $entry['member'] );
+		if ( '' !== $avatar_url ) {
+			$members[ $index ]['avatar_url'] = $avatar_url;
+		}
 		if ( ! empty( $local[ $entry['member'] ] ) ) {
 			$members[ $index ]['overrides'] = $local[ $entry['member'] ];
 		}
@@ -255,6 +260,16 @@ function agents_member_name( string $member ): string {
 	}
 	$agent = wp_get_agent( $id );
 	return $agent ? $agent->get_label() : '';
+}
+
+/** A member's avatar, or an empty string when there is none or the site hides people's avatars. */
+function agents_member_avatar_url( string $member ): string {
+	list( $type, $id ) = explode( ':', $member, 2 );
+	if ( 'user' === $type ) {
+		return get_option( 'show_avatars' ) ? (string) get_avatar_url( (int) $id ) : '';
+	}
+	$agent = wp_get_agent( $id );
+	return $agent ? $agent->get_icon_url() : '';
 }
 
 /**

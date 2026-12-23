@@ -16,6 +16,7 @@ if ( ! extension_loaded( 'pdo_sqlite' ) ) {
 require_once __DIR__ . '/fixtures/conversation-sqlite.php';
 
 function get_userdata( int $id ): object { return (object) array( 'ID' => $id, 'display_name' => 'Person ' . $id ); }
+function get_avatar_url( int $id ): string { return 'https://avatars.test/' . $id; }
 function current_user_can( string $cap ): bool {
 	return ( 'read' === $cap && get_current_user_id() > 0 ) || ( 1 === get_current_user_id() && 'manage_options' === $cap );
 }
@@ -58,7 +59,7 @@ use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks;
 $GLOBALS['wpdb'] = new wpdb();
 $GLOBALS['channel_smoke_user'] = 0;
 add_action( 'wp_agents_api_init', static function (): void {
-	wp_register_agent( 'bot-a', array( 'label' => 'Bot A' ) );
+	wp_register_agent( 'bot-a', array( 'label' => 'Bot A', 'icon_url' => 'https://avatars.test/bot-a' ) );
 	wp_register_agent( 'bot-b', array( 'label' => 'Bot B' ) );
 	wp_register_agent( 'bot-c', array( 'label' => 'Bot C' ) );
 } );
@@ -311,7 +312,7 @@ $GLOBALS['channel_smoke_user'] = 2;
 $GLOBALS['channel_smoke_links'][2][] = array( 'connector' => 'discord', 'external_user_id' => $author );
 $assert( 'permission_denied', $run( 'update-member', $session_scope + $set_a ), 'linked reader cannot change membership' );
 $listed = $run( 'list-members', $session_scope );
-$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ), 'name' => 'Bot A', 'overrides' => array( 'respond' => 'mention' ) ) ), $listed['members'], 'linked reader sees the policy merged across all four levels, and what this session sets' );
+$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ), 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a', 'overrides' => array( 'respond' => 'mention' ) ) ), $listed['members'], 'linked reader sees the policy merged across all four levels, and what this session sets' );
 $assert( false, $listed['can_update'], 'linked reader is told they cannot change members' );
 $solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
 $solo_scope = $member_scope( 'session', $solo['session_id'] );
@@ -329,6 +330,10 @@ $assert( true, $run( 'list-members', $solo_scope )['can_update'], 'owner is told
 $solo_members = $run( 'list-members', $solo_scope )['members'];
 $assert( array( 'agent:bot-a', 'user:3' ), array_column( $solo_members, 'member' ), 'updating policy preserves member insertion order' );
 $assert( array( 'Bot A', 'Person 3' ), array_column( $solo_members, 'name' ), 'members have the names people see' );
+$assert( array( 'https://avatars.test/bot-a' ), array_column( $solo_members, 'avatar_url' ), 'people have no avatar while the site hides avatars' );
+update_option( 'show_avatars', '1' );
+$solo_members = $run( 'list-members', $solo_scope )['members'];
+$assert( array( 'https://avatars.test/bot-a', 'https://avatars.test/3' ), array_column( $solo_members, 'avatar_url' ), 'people have their WordPress avatar' );
 $assert( 'mention', $solo_members[0]['policy']['respond'], 'set replaces the stored policy' );
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( $solo_members, $run( 'list-members', $solo_scope )['members'], 'user membership grants private member-list access' );
