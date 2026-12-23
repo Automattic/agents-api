@@ -112,7 +112,9 @@ is active. There is no fallback reader.
 `agents/list-members` takes `scope: {type: "session" | "channel", id}` and
 returns `members` in order. A thread uses its own channel ID. For a session
 outside the default workspace, pass `workspace` as with the session abilities.
-Each member has a `name` when the site knows it. An agent's `policy` is what
+Each member has a `name` when the site knows it, and an `avatar_url` when it has
+one: the agent's `icon_url`, or the person's WordPress avatar (Gravatar unless
+the site changes it) while the site shows avatars. An agent's `policy` is what
 applies here, and `overrides` holds the fields set at this scope, when there are
 any. To change one field, send the `overrides` back with that field changed, so
 the others keep inheriting. `can_update` says whether the caller can use
