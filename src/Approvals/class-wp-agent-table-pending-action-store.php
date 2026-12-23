@@ -18,11 +18,15 @@ defined( 'ABSPATH' ) || exit;
  *
  * The table is created by the first write. Until then every read is empty.
  *
+ * Each saved change is announced once with a WordPress action. The update marks
+ * its rows with a new token in `claim`, so only the caller that made the change
+ * reads them back and announces them.
+ *
  * @phpstan-type PendingActionRecord array{action:WP_Agent_Pending_Action,user_id:int,ability_name:string}
  */
 final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Action_Store {
 	public const TABLE_SUFFIX          = 'agents_api_pending_actions';
-	public const SCHEMA_VERSION        = '1';
+	public const SCHEMA_VERSION        = '2';
 	public const SCHEMA_VERSION_OPTION = 'agents_api_pending_actions_schema_version';
 	public const MAX_LIST_LIMIT        = 200;
 
@@ -98,6 +102,7 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
  PRIMARY KEY  (id),
  UNIQUE KEY action_id (action_id),
  KEY status_expires (status,expires_at),
+ KEY claim (claim),
  KEY user_id (user_id)
 ) {$collate};"
 		);
@@ -110,7 +115,7 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 
 	/** {@inheritDoc} */
 	public function store( WP_Agent_Pending_Action $action ): bool {
-		return $this->insert( $action, '' );
+		return $this->propose( $action, '' );
 	}
 
 	/**
@@ -120,13 +125,42 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 	 * @param string                  $ability_name Ability the call was for.
 	 */
 	public function store_ability_call( WP_Agent_Pending_Action $action, string $ability_name ): bool {
-		return $this->insert( $action, $ability_name );
+		return $this->propose( $action, $ability_name );
 	}
 
 	/** {@inheritDoc} */
 	public function get( string $action_id, bool $include_resolved = false ): ?WP_Agent_Pending_Action {
 		$action = $this->find( $action_id )['action'] ?? null;
 		return null === $action || ( ! $include_resolved && WP_Agent_Pending_Action_Status::is_terminal( $action->get_status() ) ) ? null : $action;
+	}
+
+	/**
+	 * Bring in an existing action as it is, in any status. Nothing is announced.
+	 *
+	 * @param WP_Agent_Pending_Action $action Action from another store.
+	 * @return bool|\WP_Error True when imported, false when the ID is already present and was left untouched.
+	 */
+	public function import( WP_Agent_Pending_Action $action ): bool|\WP_Error {
+		if ( $this->has( $action->get_action_id() ) ) {
+			return false;
+		}
+		// An apply without a date or resolver still has to be able to time out.
+		$applying = WP_Agent_Pending_Action_Status::APPLYING === $action->get_status();
+		$resolved = null === $action->get_resolved_at() ? null : self::datetime( $action->get_resolved_at() );
+		$saved    = $this->insert(
+			$action,
+			self::user_id( $action->get_creator() ) ?? 0,
+			array(
+				'resolver'    => $action->get_resolver() ?? ( $applying ? 'system' : '' ),
+				'resolved_at' => $resolved ?? ( $applying ? self::now() : self::NEVER ),
+				'resolution'  => self::encode_resolution( $action->get_resolution_result(), $action->get_resolution_error(), $action->get_resolution_metadata() ),
+			)
+		);
+		if ( $saved ) {
+			return true;
+		}
+		// Another import may have saved it meanwhile.
+		return $this->has( $action->get_action_id() ) ? false : new \WP_Error( 'agents_pending_action_not_imported', 'The action could not be saved. Check that its expiry is a date and that the database is available.', array( 'status' => 500 ) );
 	}
 
 	/**
@@ -206,48 +240,38 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 	 * @return string|null Token for finish(), or null when the action could not be taken.
 	 */
 	public function claim( string $action_id, string $status, string $resolver, array $metadata = array() ): ?string {
-		if ( ! $this->has_table() ) {
-			return null;
-		}
-		$claim = bin2hex( random_bytes( 32 ) );
-		$now   = self::now();
-		$taken = $this->run(
-			$this->db->prepare(
-				'UPDATE %i SET status = %s, claim = %s, resolver = %s, resolved_at = %s, resolution = %s WHERE action_id = %s AND status = %s AND expires_at > %s',
-				$this->table_name(),
-				$status,
-				$claim,
-				$resolver,
-				$now,
-				self::encode_resolution( null, null, $metadata ),
-				$action_id,
-				WP_Agent_Pending_Action_Status::PENDING,
-				$now
-			)
-		);
-		return 1 === $taken ? $claim : null;
+		return $this->take( $action_id, $status, $resolver, self::encode_resolution( null, null, $metadata ) );
 	}
 
 	/**
-	 * Record how a claimed action ended. Works once per claim.
+	 * Record how a claimed action ended, and announce it. Works once per claim.
 	 *
-	 * @param string              $claim    Token from claim().
-	 * @param string              $status   Terminal status.
-	 * @param mixed               $result   Result to keep.
-	 * @param string|null         $error    Error to keep.
-	 * @param array<string,mixed> $metadata Private audit data about the decision.
+	 * @param string                          $claim    Token from claim().
+	 * @param string                          $status   Terminal status.
+	 * @param mixed                           $result   Result to keep.
+	 * @param string|null                     $error    Error to keep.
+	 * @param array<string,mixed>             $metadata Private audit data about the decision.
+	 * @param WP_Agent_Approval_Decision|null $decision Decision to announce. Read from the status by default.
 	 */
-	public function finish( string $claim, string $status, mixed $result = null, ?string $error = null, array $metadata = array() ): bool {
-		return '' !== $claim && 1 === $this->run(
+	public function finish( string $claim, string $status, mixed $result = null, ?string $error = null, array $metadata = array(), ?WP_Agent_Approval_Decision $decision = null ): bool {
+		if ( '' === $claim ) {
+			return false;
+		}
+		$mark  = self::token();
+		$saved = 1 === $this->run(
 			$this->db->prepare(
-				"UPDATE %i SET status = %s, claim = '', resolved_at = %s, resolution = %s WHERE claim = %s",
+				'UPDATE %i SET status = %s, claim = %s, resolved_at = %s, resolution = %s WHERE claim = %s',
 				$this->table_name(),
 				$status,
+				$mark,
 				self::now(),
 				self::encode_resolution( $result, $error, $metadata ),
 				$claim
 			)
 		);
+		// The claim already saved a rejection, so that is announced even when its handler's result can't be kept.
+		$this->announce( $saved ? $mark : $claim, $decision );
+		return $saved;
 	}
 
 	/** {@inheritDoc} */
@@ -256,8 +280,12 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 		if ( $decision->is_accepted() ) {
 			$status = null === $error ? WP_Agent_Pending_Action_Status::ACCEPTED : WP_Agent_Pending_Action_Status::FAILED;
 		}
-		$claim = $this->claim( $action_id, $status, $resolver, $metadata );
-		return null !== $claim && $this->finish( $claim, $status, $result, $error, $metadata );
+		$claim = $this->take( $action_id, $status, $resolver, self::encode_resolution( $result, $error, $metadata ) );
+		if ( null === $claim ) {
+			return false;
+		}
+		$this->announce( $claim, $decision );
+		return true;
 	}
 
 	/** {@inheritDoc} */
@@ -266,9 +294,14 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 		if ( null === $boundary || ! $this->has_table() ) {
 			return 0;
 		}
-		$expired = $this->run( $this->db->prepare( 'UPDATE %i SET status = %s, resolved_at = %s WHERE status = %s AND expires_at <= %s', $this->table_name(), WP_Agent_Pending_Action_Status::EXPIRED, self::now(), WP_Agent_Pending_Action_Status::PENDING, $boundary ) );
-		$this->run( $this->db->prepare( 'UPDATE %i SET status = %s WHERE status = %s AND resolved_at <= %s', $this->table_name(), WP_Agent_Pending_Action_Status::FAILED, WP_Agent_Pending_Action_Status::APPLYING, gmdate( 'Y-m-d H:i:s', time() - self::APPLY_TIMEOUT ) ) );
-		return (int) $expired;
+		$mark    = self::token();
+		$expired = (int) $this->run( $this->db->prepare( 'UPDATE %i SET status = %s, claim = %s, resolved_at = %s WHERE status = %s AND expires_at <= %s', $this->table_name(), WP_Agent_Pending_Action_Status::EXPIRED, $mark, self::now(), WP_Agent_Pending_Action_Status::PENDING, $boundary ) );
+		// Replacing the claim makes this final: an apply that reports back later can't change it.
+		$failed = (int) $this->run( $this->db->prepare( 'UPDATE %i SET status = %s, claim = %s WHERE status = %s AND resolved_at <= %s', $this->table_name(), WP_Agent_Pending_Action_Status::FAILED, $mark, WP_Agent_Pending_Action_Status::APPLYING, gmdate( 'Y-m-d H:i:s', time() - self::APPLY_TIMEOUT ) ) );
+		if ( $expired + $failed > 0 ) {
+			$this->announce( $mark );
+		}
+		return $expired;
 	}
 
 	/** Withdraw a pending action, keeping its row for audit. */
@@ -278,14 +311,13 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 	}
 
 	/**
-	 * Insert a new action. An ID can be used once, so a decided action is never reopened.
+	 * Save a new action and announce it.
 	 *
 	 * @param WP_Agent_Pending_Action $action       Proposed action.
 	 * @param string                  $ability_name Gated ability, or ''.
 	 */
-	private function insert( WP_Agent_Pending_Action $action, string $ability_name ): bool {
-		$expires_at = null === $action->get_expires_at() ? self::NEVER : self::datetime( $action->get_expires_at() );
-		if ( WP_Agent_Pending_Action_Status::PENDING !== $action->get_status() || null === $expires_at || ! $this->maybe_install_schema() ) {
+	private function propose( WP_Agent_Pending_Action $action, string $ability_name ): bool {
+		if ( WP_Agent_Pending_Action_Status::PENDING !== $action->get_status() ) {
 			return false;
 		}
 
@@ -293,31 +325,58 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 		$principal = WP_Agent_Ability_Dispatcher::current_model_principal();
 		$user_id   = null === $principal ? get_current_user_id() : $principal->acting_user_id;
 		$creator   = $action->get_creator() ?? ( $user_id > 0 ? 'user:' . $user_id : null );
-		if ( null !== $creator && preg_match( '/^user:([1-9]\d*)$/', $creator, $matches ) ) {
-			$user_id = (int) $matches[1];
-		}
-		$agent = $action->get_agent() ?? ( WP_Agent_Ability_Dispatcher::current_model_call()['agent'] ?? '' );
-		$agent = '' === $agent && null !== $principal ? $principal->effective_agent_id : $agent;
+		$agent     = $action->get_agent() ?? ( WP_Agent_Ability_Dispatcher::current_model_call()['agent'] ?? '' );
+		$agent     = '' === $agent && null !== $principal ? $principal->effective_agent_id : $agent;
 
-		$proposal            = $action->to_array();
-		$proposal['agent']   = '' === $agent ? null : $agent;
-		$proposal['creator'] = $creator;
+		$action = WP_Agent_Pending_Action::from_array(
+			array(
+				'agent'   => '' === $agent ? null : $agent,
+				'creator' => $creator,
+			) + $action->to_array()
+		);
+		if ( ! $this->insert( $action, self::user_id( $creator ) ?? $user_id, array( 'ability_name' => $ability_name ) ) ) {
+			return false;
+		}
+		try {
+			/**
+			 * Fires after the built-in store saved a new pending action.
+			 *
+			 * @param WP_Agent_Pending_Action $action Saved action.
+			 */
+			do_action( 'wp_agent_pending_action_stored', $action );
+		} catch ( \Throwable $thrown ) {
+			unset( $thrown ); // The action is saved, whatever a callback does.
+		}
+		return true;
+	}
+
+	/**
+	 * Insert a row. An ID can be used once, so a decided action is never reopened.
+	 *
+	 * @param WP_Agent_Pending_Action $action  Action.
+	 * @param int                     $user_id Who it was raised for, or 0.
+	 * @param array<string,string>    $columns Values for columns that don't follow from the action.
+	 */
+	private function insert( WP_Agent_Pending_Action $action, int $user_id, array $columns ): bool {
+		$expires_at = null === $action->get_expires_at() ? self::NEVER : self::datetime( $action->get_expires_at() );
+		if ( null === $expires_at || ! $this->maybe_install_schema() ) {
+			return false;
+		}
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- wp_json_encode() alters invalid text; what is approved must be exactly what was proposed.
-		$json      = json_encode( $proposal, JSON_PRESERVE_ZERO_FRACTION );
+		$json      = json_encode( $action->to_array(), JSON_PRESERVE_ZERO_FRACTION );
 		$workspace = $action->get_workspace()?->to_array();
 
 		return false !== $json && 1 === $this->db->insert(
 			$this->table_name(),
-			array(
+			$columns + array(
 				'action_id'      => $action->get_action_id(),
 				'kind'           => $action->get_kind(),
-				'status'         => WP_Agent_Pending_Action_Status::PENDING,
-				'agent'          => $agent,
-				'creator'        => (string) $creator,
+				'status'         => $action->get_status(),
+				'agent'          => (string) $action->get_agent(),
+				'creator'        => (string) $action->get_creator(),
 				'user_id'        => $user_id,
 				'workspace_type' => $workspace['workspace_type'] ?? '',
 				'workspace_id'   => $workspace['workspace_id'] ?? '',
-				'ability_name'   => $ability_name,
 				'created_at'     => self::datetime( $action->get_created_at() ) ?? self::now(),
 				'expires_at'     => $expires_at,
 				'resolved_at'    => self::NEVER,
@@ -325,6 +384,83 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 				'resolution'     => '',
 			)
 		);
+	}
+
+	/**
+	 * Move a pending, unexpired action to another status. Of several simultaneous calls, one succeeds.
+	 *
+	 * @param string $action_id  Action ID.
+	 * @param string $status     New status.
+	 * @param string $resolver   Who decided.
+	 * @param string $resolution Encoded outcome.
+	 * @return string|null Token marking the row, or null when the action could not be taken.
+	 */
+	private function take( string $action_id, string $status, string $resolver, string $resolution ): ?string {
+		if ( ! $this->has_table() ) {
+			return null;
+		}
+		$claim = self::token();
+		$now   = self::now();
+		$taken = $this->run(
+			$this->db->prepare(
+				'UPDATE %i SET status = %s, claim = %s, resolver = %s, resolved_at = %s, resolution = %s WHERE action_id = %s AND status = %s AND expires_at > %s',
+				$this->table_name(),
+				$status,
+				$claim,
+				$resolver,
+				$now,
+				$resolution,
+				$action_id,
+				WP_Agent_Pending_Action_Status::PENDING,
+				$now
+			)
+		);
+		return 1 === $taken ? $claim : null;
+	}
+
+	/**
+	 * Announce the final outcomes this caller just saved.
+	 *
+	 * @param string                          $mark     Token the update put on its rows.
+	 * @param WP_Agent_Approval_Decision|null $decision Decision, or null to read it from the status.
+	 */
+	private function announce( string $mark, ?WP_Agent_Approval_Decision $decision = null ): void {
+		foreach ( $this->rows( $this->db->prepare( 'SELECT * FROM %i WHERE claim = %s ORDER BY id', $this->table_name(), $mark ) ) as $record ) {
+			$action = $record['action'];
+			$status = $action->get_status();
+			try {
+				if ( WP_Agent_Pending_Action_Status::EXPIRED === $status ) {
+					/**
+					 * Fires after the built-in store marked an undecided action as expired.
+					 *
+					 * @param WP_Agent_Pending_Action $action Expired action.
+					 */
+					do_action( 'wp_agent_pending_action_expired', $action );
+				} elseif ( WP_Agent_Pending_Action_Status::is_terminal( $status ) ) {
+					$rejected = WP_Agent_Pending_Action_Status::REJECTED === $status;
+					/**
+					 * Fires after the built-in store saved the final outcome of a decision.
+					 *
+					 * @param WP_Agent_Pending_Action    $action   Action with its final status (accepted, rejected or failed), result and error.
+					 * @param WP_Agent_Approval_Decision $decision Decision.
+					 * @param string                     $resolver Who decided.
+					 */
+					do_action( 'wp_agent_pending_action_resolved', $action, $decision ?? ( $rejected ? WP_Agent_Approval_Decision::rejected() : WP_Agent_Approval_Decision::accepted() ), (string) $action->get_resolver() );
+				}
+			} catch ( \Throwable $thrown ) {
+				unset( $thrown ); // The change is saved, and the other actions still have to be announced.
+			}
+		}
+	}
+
+	/**
+	 * Whether an action ID is in use. Unlike find(), this expires nothing.
+	 *
+	 * @phpstan-impure
+	 * @param string $action_id Action ID.
+	 */
+	private function has( string $action_id ): bool {
+		return $this->has_table() && array() !== $this->results( $this->db->prepare( 'SELECT id FROM %i WHERE action_id = %s', $this->table_name(), $action_id ) );
 	}
 
 	/** Whether the first write has created the table. */
@@ -399,7 +535,17 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 	private function rows( ?string $query ): array {
 		$records = array();
 		foreach ( $this->results( $query ) as $row ) {
-			$status     = self::text( $row, 'status' );
+			$status   = self::text( $row, 'status' );
+			$proposal = self::decode( self::text( $row, 'proposal' ) );
+			$record   = array(
+				'user_id'      => (int) self::text( $row, 'user_id' ),
+				'ability_name' => self::text( $row, 'ability_name' ),
+			);
+			// Only an import saves an action that isn't pending. Until its status changes, it is returned as it came.
+			if ( WP_Agent_Pending_Action_Status::PENDING !== $status && ( $proposal['status'] ?? null ) === $status ) {
+				$records[] = array( 'action' => WP_Agent_Pending_Action::from_array( $proposal ) ) + $record;
+				continue;
+			}
 			$resolver   = self::text( $row, 'resolver' );
 			$resolution = self::decode( self::text( $row, 'resolution' ) );
 			$error      = $resolution['error'] ?? null;
@@ -407,7 +553,7 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 				$error = 'Applying the action did not finish, so its outcome is unknown.';
 			}
 			$records[] = array(
-				'action'       => WP_Agent_Pending_Action::from_array(
+				'action' => WP_Agent_Pending_Action::from_array(
 					array(
 						'status'              => $status,
 						'resolver'            => '' === $resolver ? null : $resolver,
@@ -415,11 +561,9 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 						'resolution_result'   => $resolution['result'] ?? null,
 						'resolution_error'    => $error,
 						'resolution_metadata' => $resolution['metadata'] ?? array(),
-					) + self::decode( self::text( $row, 'proposal' ) )
+					) + $proposal
 				),
-				'user_id'      => (int) self::text( $row, 'user_id' ),
-				'ability_name' => self::text( $row, 'ability_name' ),
-			);
+			) + $record;
 		}
 		return $records;
 	}
@@ -459,6 +603,20 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 		/** @var array<string,mixed> $value */
 		$value = is_array( $value ) ? $value : array();
 		return $value;
+	}
+
+	/**
+	 * Read the person out of a `user:<id>` creator.
+	 *
+	 * @param string|null $creator Creator.
+	 */
+	private static function user_id( ?string $creator ): ?int {
+		return preg_match( '/^user:([1-9]\d*)$/', (string) $creator, $matches ) ? (int) $matches[1] : null;
+	}
+
+	/** New token for the `claim` column. */
+	private static function token(): string {
+		return bin2hex( random_bytes( 32 ) );
 	}
 
 	/** Current UTC time. */
