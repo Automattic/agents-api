@@ -126,6 +126,10 @@ if ( ! class_exists( 'WP_Agent_WordPress_Authorization_Policy' ) ) {
 				return true;
 			}
 
+			if ( $this->has_access_to_all_agents( $principal, $agent_id, $minimum_role ) ) {
+				return true;
+			}
+
 			$access_store = $context['access_store'] ?? $this->access_store;
 			if ( ! $access_store instanceof WP_Agent_Access_Store ) {
 				return false;
@@ -148,6 +152,21 @@ if ( ! class_exists( 'WP_Agent_WordPress_Authorization_Policy' ) ) {
 			}
 
 			return false;
+		}
+
+		/**
+		 * Whether access to all agents covers this one. It gives the operator role on
+		 * agents people can chat with, and like a grant without a workspace, applies outside workspaces.
+		 *
+		 * @param AgentsAPI\AI\WP_Agent_Execution_Principal $principal    Execution principal.
+		 * @param string                                     $agent_id     Agent identifier.
+		 * @param string                                     $minimum_role Minimum access role.
+		 */
+		private function has_access_to_all_agents( AgentsAPI\AI\WP_Agent_Execution_Principal $principal, string $agent_id, string $minimum_role ): bool {
+			return WP_Agent_Access_Grant::ROLE_ADMIN !== $minimum_role
+				&& null === $principal->workspace_id
+				&& WP_Agent_Access::has_all_agents( $principal->acting_user_id )
+				&& true === wp_get_agent( $agent_id )?->is_human_facing();
 		}
 
 		/**

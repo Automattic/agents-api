@@ -13,6 +13,12 @@ if ( ! class_exists( 'WP_Agent_Access' ) ) {
 	 */
 	final class WP_Agent_Access {
 
+		/** Stands for every agent people can chat with on the site, including agents added later. */
+		public const ALL_AGENTS = '*';
+
+		/** Capability of a person who has operator access to all of those agents. Kept per site. */
+		public const ALL_AGENTS_CAPABILITY = 'agents_chat_with_all_agents';
+
 		private const CURRENT_USER_EFFECTIVE_AGENT_ID = '__wordpress_user__';
 		private const PUBLIC_AUDIENCE_ID              = 'audience:public';
 
@@ -100,6 +106,18 @@ if ( ! class_exists( 'WP_Agent_Access' ) ) {
 			$policy = new WP_Agent_WordPress_Authorization_Policy( $store );
 
 			return $policy->can_access_agent( $principal, $agent_id, $minimum_role, $context );
+		}
+
+		/**
+		 * Whether a person was given access to every agent people can chat with on this site.
+		 *
+		 * Reads their stored capabilities, because `user_can()` says yes to anything for a network administrator.
+		 *
+		 * @param int $user_id User ID.
+		 */
+		public static function has_all_agents( int $user_id ): bool {
+			$user = $user_id > 0 && function_exists( 'get_userdata' ) ? get_userdata( $user_id ) : false;
+			return $user instanceof WP_User && ! empty( $user->allcaps[ self::ALL_AGENTS_CAPABILITY ] );
 		}
 
 		/**

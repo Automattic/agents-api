@@ -165,7 +165,8 @@ credential cannot authenticate other REST routes (including the abilities listin
 and other ability namespaces) or XML-RPC.
 
 To bring in a teammate, call `agents/create-invite` with the `channel_id` and the
-`agents` they may chat with. It returns a `url` once, which opens a page on the
+`agents` they may chat with, or `*` for every agent people can chat with on the
+site, including agents added later (site administrators only). It returns a `url` once, which opens a page on the
 site where the person accepts. A client with a signed-in person can pass the
 `token` to `agents/accept-invite` instead. Accepting joins the channel and grants
 operator access to those agents. It also puts the person on the site's team

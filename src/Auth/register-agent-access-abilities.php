@@ -183,6 +183,9 @@ function agents_list_accessible_agents( array $input ): array {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_grant_agent_access( array $input ) {
+	if ( agents_access_names_all_agents( $input ) ) {
+		return agents_access_set_all_agents( $input, true );
+	}
 	$agent = agents_access_agent_input( $input );
 	if ( is_wp_error( $agent ) ) {
 		return $agent;
@@ -240,6 +243,9 @@ function agents_grant_agent_access( array $input ) {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_revoke_agent_access( array $input ) {
+	if ( agents_access_names_all_agents( $input ) ) {
+		return agents_access_set_all_agents( $input, false );
+	}
 	$agent = agents_access_agent_input( $input );
 	if ( is_wp_error( $agent ) ) {
 		return $agent;
@@ -297,6 +303,9 @@ function agents_revoke_agent_access( array $input ) {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_list_agent_users( array $input ) {
+	if ( agents_access_names_all_agents( $input ) ) {
+		return array( 'users' => array_map( __NAMESPACE__ . '\\agents_access_all_agents_grant', agents_access_all_agents_user_ids() ) );
+	}
 	$agent = agents_access_agent_input( $input );
 	if ( is_wp_error( $agent ) ) {
 		return $agent;
@@ -319,6 +328,79 @@ function agents_list_agent_users( array $input ) {
 	}
 
 	return array( 'users' => $users );
+}
+
+/**
+ * Whether the input means every agent people can chat with, not one agent.
+ *
+ * @param array<string,mixed> $input Ability input.
+ */
+function agents_access_names_all_agents( array $input ): bool {
+	return \WP_Agent_Access::ALL_AGENTS === agents_access_string_input( $input, 'agent' );
+}
+
+/**
+ * Give a person access to every agent people can chat with, or take it away.
+ * Grants on single agents are separate and stay as they are.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @param bool                $grant Whether to give access.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_access_set_all_agents( array $input, bool $grant ) {
+	$user_id = agents_access_positive_int_input( $input, 'user_id' );
+	if ( null === $user_id || ! is_user_member_of_blog( $user_id ) ) {
+		return new \WP_Error( 'agents_access_invalid_user', 'user_id must be a person on this site.', array( 'status' => 400 ) );
+	}
+	if ( null !== agents_access_nullable_string_input( $input, 'workspace_id' ) ) {
+		return new \WP_Error( 'agents_access_invalid_workspace', 'Access to all agents covers the site, not one workspace.', array( 'status' => 400 ) );
+	}
+	$user = new \WP_User( $user_id );
+	if ( ! $grant ) {
+		$had = \WP_Agent_Access::has_all_agents( $user_id );
+		$user->remove_cap( \WP_Agent_Access::ALL_AGENTS_CAPABILITY );
+		return array( 'revoked' => $had && ! \WP_Agent_Access::has_all_agents( $user_id ) );
+	}
+	if ( \WP_Agent_Access_Grant::ROLE_OPERATOR !== agents_access_string_input( $input, 'role' ) ) {
+		return new \WP_Error( 'agents_access_invalid_role', 'Access to all agents is always the operator role.', array( 'status' => 400 ) );
+	}
+	$user->add_cap( \WP_Agent_Access::ALL_AGENTS_CAPABILITY );
+	return array(
+		'granted' => true,
+		'grant'   => agents_access_all_agents_grant( $user_id ),
+	);
+}
+
+/**
+ * People with access to every agent people can chat with.
+ *
+ * @return int[]
+ */
+function agents_access_all_agents_user_ids(): array {
+	$users = get_users( array( 'capability' => \WP_Agent_Access::ALL_AGENTS_CAPABILITY ) );
+	$ids   = array();
+	foreach ( $users as $user ) {
+		if ( $user instanceof \WP_User ) {
+			$ids[] = $user->ID;
+		}
+	}
+	return $ids;
+}
+
+/**
+ * Describe access to all agents as a grant.
+ *
+ * @param int $user_id User ID.
+ * @return array<string,mixed>
+ */
+function agents_access_all_agents_grant( int $user_id ): array {
+	return \WP_Agent_Access_Grant::from_array(
+		array(
+			'agent_id' => \WP_Agent_Access::ALL_AGENTS,
+			'user_id'  => $user_id,
+			'role'     => \WP_Agent_Access_Grant::ROLE_OPERATOR,
+		)
+	)->to_array();
 }
 
 /**
@@ -367,6 +449,11 @@ function agents_access_role_permission( array $input, string $minimum_role ): bo
 	$agent_id = sanitize_title( agents_access_string_input( $input, 'agent' ) );
 	// Running as an agent is not a role on it, so a bot can't manage who has access to itself.
 	$scope = array( 'include_effective_agent' => false ) + agents_access_request_scope( $input );
+
+	// Access to every agent, including later ones, is only for people who manage the site.
+	if ( agents_access_names_all_agents( $input ) ) {
+		return (bool) apply_filters( 'agents_access_permission', agents_access_manages_site(), $input );
+	}
 
 	$allowed = '' !== $agent_id
 		&& ( agents_access_manages_site()
@@ -651,7 +738,7 @@ function agents_grant_agent_access_input_schema(): array {
 		'properties' => array(
 			'agent'        => array(
 				'type'        => 'string',
-				'description' => 'Registered agent slug/id to grant access to.',
+				'description' => 'Registered agent slug/id to grant access to, or `*` for every agent people can chat with, including agents added later. `*` requires a site administrator and the operator role.',
 			),
 			'user_id'      => array(
 				'type'        => 'integer',
@@ -694,7 +781,7 @@ function agents_revoke_agent_access_input_schema(): array {
 		'properties' => array(
 			'agent'        => array(
 				'type'        => 'string',
-				'description' => 'Registered agent slug/id to revoke access from.',
+				'description' => 'Registered agent slug/id to revoke access from, or `*` for access to every agent. Revoking one does not change the other.',
 			),
 			'user_id'      => array(
 				'type'        => 'integer',
@@ -731,7 +818,7 @@ function agents_list_agent_users_input_schema(): array {
 		'properties' => array(
 			'agent'        => array(
 				'type'        => 'string',
-				'description' => 'Registered agent slug/id to list access grants for.',
+				'description' => 'Registered agent slug/id to list access grants for, or `*` for the people who have access to every agent.',
 			),
 			'workspace_id' => array( 'type' => array( 'string', 'null' ) ),
 		),
