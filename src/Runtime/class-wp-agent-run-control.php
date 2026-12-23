@@ -29,6 +29,7 @@ class WP_Agent_Run_Control {
 	public const STATUS_BUDGET_EXCEEDED      = 'budget_exceeded';
 	public const STATUS_STALLED              = 'stalled';
 	public const STATUS_INTERRUPTED          = 'interrupted';
+	public const STATUS_WAITING_FOR_AGENT    = 'waiting_for_agent';
 
 	private static ?WP_Agent_Run_Control_Store $store = null;
 
@@ -48,6 +49,7 @@ class WP_Agent_Run_Control {
 			self::STATUS_BUDGET_EXCEEDED,
 			self::STATUS_STALLED,
 			self::STATUS_INTERRUPTED,
+			self::STATUS_WAITING_FOR_AGENT,
 		);
 	}
 
@@ -508,8 +510,17 @@ class WP_Agent_Run_Control {
 			return null;
 		}
 
-		$state  = self::state( $store_key, $workspace );
-		$events = array_values( $state['events'][ $run_id ] ?? array() );
+		return self::events_page( $run, array_values( self::state( $store_key, $workspace )['events'][ $run_id ] ?? array() ), $cursor, $limit );
+	}
+
+	/**
+	 * Build one page of a run's events.
+	 *
+	 * @param array<string,mixed>            $run    Normalized run.
+	 * @param array<int,array<string,mixed>> $events All stored events of the run.
+	 * @return array<string,mixed>
+	 */
+	public static function events_page( array $run, array $events, string $cursor, int $limit ): array {
 		$offset = max( 0, self::int_value( $cursor ) );
 		$limit  = max( 1, min( 500, $limit ) );
 		$page   = array_slice( $events, $offset, $limit );

@@ -30,6 +30,7 @@ class WP_Agent_Chat_Run_Control {
 	public const STATUS_BUDGET_EXCEEDED      = 'budget_exceeded';
 	public const STATUS_STALLED              = 'stalled';
 	public const STATUS_INTERRUPTED          = 'interrupted';
+	public const STATUS_WAITING_FOR_AGENT    = 'waiting_for_agent';
 	private const OPTION_KEY                 = 'agents_api_chat_run_control';
 
 	/** Maximum length of a client-addressable chat run ID. */
@@ -43,6 +44,12 @@ class WP_Agent_Chat_Run_Control {
 
 	/** Maximum number of terminal runs retained in run-control state. */
 	public const MAX_TERMINAL_RUNS = 100;
+
+	/** Seconds a run waits for an agent that can't be reached before it ends as failed. */
+	public const WAITING_FOR_AGENT_SECONDS = 86400;
+
+	/** `metadata.failure.code` of a run whose agent stayed away that long. */
+	public const FAILURE_NO_ANSWER = 'agent_did_not_answer';
 
 	/** Maximum encoded size in bytes of one queued message item. */
 	public const MAX_QUEUED_ITEM_BYTES = 65536;
@@ -70,6 +77,7 @@ class WP_Agent_Chat_Run_Control {
 			self::STATUS_BUDGET_EXCEEDED,
 			self::STATUS_STALLED,
 			self::STATUS_INTERRUPTED,
+			self::STATUS_WAITING_FOR_AGENT,
 		);
 	}
 
@@ -263,7 +271,7 @@ class WP_Agent_Chat_Run_Control {
 	 * @param array<string,mixed> $metadata   Run metadata.
 	 * @param array<string,mixed>|null $owner Canonical conversation owner.
 	 * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending Routed ingress to append if busy.
-	 * @param string|null $previous Terminal run handing off the session claim.
+	 * @param string|null $previous Terminal or waiting run handing off the session claim.
 	 * @return array<string,mixed>|\WP_Error Normalized run or queued ingress receipt.
 	 */
 	public static function start_run( string $run_id, string $session_id, array $metadata = array(), ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null, ?WP_Agent_Conversation_Store $conversation_store = null, ?array $pending = null, ?string $previous = null ) {
@@ -363,7 +371,7 @@ class WP_Agent_Chat_Run_Control {
 					}
 
 					$prior = null === $previous ? null : ( $state['runs'][ $previous ] ?? null );
-					if ( null !== $previous && ( empty( $prior['_routing_chain'] ) || ( $prior['session_id'] ?? null ) !== $session_id || ! self::fingerprint_matches( $prior['_owner'] ?? null, $canonical_owner ) || ! self::is_terminal_status( $prior['status'] ?? null ) ) ) {
+					if ( null !== $previous && ( empty( $prior['_routing_chain'] ) || ( $prior['session_id'] ?? null ) !== $session_id || ! self::fingerprint_matches( $prior['_owner'] ?? null, $canonical_owner ) || ! self::has_let_go( $prior['status'] ?? null ) ) ) {
 						return array(
 							'state'  => $state,
 							'result' => self::session_busy(),
@@ -582,7 +590,7 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * Register a private continuation, including when completion raced registration.
+	 * Register a private continuation, including when the run let go of the session first.
 	 *
 	 * @param array<string,mixed> $continuation Server-generated continuation data.
 	 * @return true|\WP_Error
@@ -599,7 +607,7 @@ class WP_Agent_Chat_Run_Control {
 						);
 					}
 					$run['_continuation'] = $continuation;
-					if ( self::is_terminal_status( $run['status'] ?? null ) ) {
+					if ( self::has_let_go( $run['status'] ?? null ) ) {
 						$ready = self::transition_result( $state, $run );
 						unset( $ready['result']['_terminal_transition'] );
 						return $ready;
@@ -625,6 +633,10 @@ class WP_Agent_Chat_Run_Control {
 	/**
 	 * Take continuation data in the same mutation that releases the run claim.
 	 *
+	 * A run lets go of its session once, when it starts waiting for its agent or
+	 * when it ends. A waiting run keeps its own turn, so a later reply can still
+	 * call on other agents.
+	 *
 	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
 	 * @param array<string,mixed> $run Stored run.
 	 * @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:array<string,mixed>}
@@ -634,17 +646,25 @@ class WP_Agent_Chat_Run_Control {
 		if ( self::STATUS_APPROVAL_REQUIRED === ( $run['status'] ?? null ) && self::STATUS_APPROVAL_REQUIRED !== $previous_status ) {
 			$view['_approval_transition'] = true;
 		}
-		if ( self::is_terminal_status( $run['status'] ?? null ) ) {
-			$view['_terminal_transition'] = true;
-			$view['_continuation']        = $run['_continuation'] ?? null;
-
-			$continuation = $view['_continuation'];
-			$routed       = is_array( $continuation ) && isset( $continuation['turn'], $continuation['turns'] );
+		$run_id   = self::string_value( $view['run_id'] );
+		$status   = $run['status'] ?? null;
+		$ended    = self::is_terminal_status( $status );
+		$waited   = self::STATUS_WAITING_FOR_AGENT === $previous_status;
+		$lets_go  = $waited ? self::STATUS_COMPLETED === $status : self::has_let_go( $status );
+		$previous = $run['_continuation'] ?? null;
+		$routed   = is_array( $previous ) && isset( $previous['turn'], $previous['turns'] );
+		if ( $lets_go ) {
+			$view['_continuation'] = $ended || $routed ? $previous : null;
 			if ( empty( $run['_routing_chain'] ) && ( $routed || ! empty( $run['_pending_messages'] ) ) ) {
-				$state['runs'][ self::string_value( $view['run_id'] ) ]['_routing_chain'] = true;
-				$view['_drain_pending'] = ! $routed;
+				$state['runs'][ $run_id ]['_routing_chain'] = true;
+				$view['_drain_pending']                     = ! $routed;
 			}
-			unset( $state['runs'][ self::string_value( $view['run_id'] ) ]['_continuation'] );
+		}
+		if ( $ended ) {
+			$view['_terminal_transition'] = true;
+			unset( $state['runs'][ $run_id ]['_continuation'] );
+		} elseif ( $lets_go && $routed ) {
+			$state['runs'][ $run_id ]['_continuation'] = array( 'turns' => array() ) + $previous;
 		}
 		return array(
 			'state'  => $state,
@@ -691,7 +711,7 @@ class WP_Agent_Chat_Run_Control {
 			$items = self::mutate_state(
 				static function ( array $state ) use ( $run_id, $release ): array {
 					$run = $state['runs'][ $run_id ] ?? null;
-					if ( empty( $run['_routing_chain'] ) || ! self::is_terminal_status( $run['status'] ?? null ) ) {
+					if ( empty( $run['_routing_chain'] ) || ! self::has_let_go( $run['status'] ?? null ) ) {
 						return array(
 							'state'  => $state,
 							'result' => array(),
@@ -780,6 +800,16 @@ class WP_Agent_Chat_Run_Control {
 					);
 				}
 
+				if ( self::STATUS_WAITING_FOR_AGENT === ( $run['status'] ?? null ) ) {
+					// Nobody is working on this run, so nobody would confirm the cancellation.
+					$run['status']            = self::STATUS_CANCELLED;
+					$run['cancelled']         = true;
+					$run['updated_at']        = self::now();
+					$state['runs'][ $run_id ] = $run;
+					$state                    = self::record_event( $state, $run_id, 'run_finished', array( 'status' => $run['status'] ) );
+					return self::transition_result( $state, $run, false, self::STATUS_WAITING_FOR_AGENT );
+				}
+
 				$run['status']            = self::STATUS_CANCELLING;
 				$run['cancelled']         = true;
 				$run['updated_at']        = self::now();
@@ -796,7 +826,7 @@ class WP_Agent_Chat_Run_Control {
 		} catch ( \RuntimeException $error ) {
 			return self::atomic_unavailable( $error );
 		}
-		return is_array( $result ) ? self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) ) : null;
+		return is_array( $result ) ? self::normalize_run( self::publish_transition( $result, $workspace ) ) : null;
 	}
 
 	/**
@@ -988,7 +1018,9 @@ class WP_Agent_Chat_Run_Control {
 			return null;
 		}
 
-		return WP_Agent_Run_Control::list_events( self::OPTION_KEY, $run_id, $cursor, $limit, $workspace );
+		$state = self::state( $workspace );
+		$run   = $state['runs'][ $run_id ] ?? null;
+		return is_array( $run ) ? WP_Agent_Run_Control::events_page( WP_Agent_Run_Control::normalize_run( $run ), array_values( $state['events'][ $run_id ] ?? array() ), $cursor, $limit ) : null;
 	}
 
 	/**
@@ -1233,10 +1265,14 @@ class WP_Agent_Chat_Run_Control {
 	 * like the in-process finish path, so external runtimes observe cancellation
 	 * through the returned `status`/`cancelled` fields.
 	 *
-	 * @param string $run_id      Run ID.
-	 * @param string $claim_token Presented run claim token.
 	 * Each call renews the lease of a run started with one.
 	 *
+	 * `waiting_for_agent` lets go of the session until the agent is back. Setting
+	 * such a run to `running` takes the session again, or returns
+	 * `agents_chat_run_session_busy` while another run holds it.
+	 *
+	 * @param string      $run_id Run ID.
+	 * @param string      $claim_token Presented run claim token.
 	 * @param string      $status Requested canonical status (any chat status except `queued`).
 	 * @param string|null $reply  Reply text of the turn, read back by its A2A task.
 	 * @return array<string,mixed>|\WP_Error Normalized run, or an error.
@@ -1272,7 +1308,18 @@ class WP_Agent_Chat_Run_Control {
 					$honors_cancellation = in_array( $requested, array( self::STATUS_CANCELLED, self::STATUS_INTERRUPTED ), true );
 					$next                = $requested;
 					if ( self::is_cancellation_requested( $run ) && ! $honors_cancellation ) {
-						$next = self::is_terminal_status( $requested ) ? self::STATUS_CANCELLED : self::STATUS_CANCELLING;
+						// An agent that can't be reached can't confirm the cancellation either.
+						$next = self::has_let_go( $requested ) ? self::STATUS_CANCELLED : self::STATUS_CANCELLING;
+					}
+					if ( self::STATUS_WAITING_FOR_AGENT === $previous_status && ( self::STATUS_COMPLETED === $next || ! self::has_let_go( $next ) ) && ( ! empty( $run['_routing_chain'] ) || null !== self::active_session_claim( $state['runs'], self::string_value( $run['session_id'] ?? '' ), $run_id ) ) ) {
+						return array(
+							'state'  => $state,
+							'result' => self::session_busy(),
+						);
+					}
+					if ( self::STATUS_WAITING_FOR_AGENT === $next && $next !== $previous_status ) {
+						// Counted from the first wait, so an agent that keeps dropping out doesn't wait forever.
+						$run['_waiting_until'] ??= time() + self::WAITING_FOR_AGENT_SECONDS;
 					}
 
 					if ( isset( $run['_lease_seconds'] ) ) {
@@ -1410,6 +1457,9 @@ class WP_Agent_Chat_Run_Control {
 		if ( self::is_terminal_status( $run['status'] ?? null ) ) {
 			return new \WP_Error( 'agents_chat_run_already_finished', 'The chat run has already reached a terminal status.' );
 		}
+		if ( self::STATUS_WAITING_FOR_AGENT === ( $run['status'] ?? null ) ) {
+			return new \WP_Error( 'agents_chat_run_waiting_for_agent', 'The chat run is waiting for its agent. Set its status to running before writing to the conversation.', array( 'status' => 409 ) );
+		}
 
 		$session_id = self::string_value( $run['session_id'] ?? '' );
 		if ( '' === $session_id || ! empty( $run['_session_pending'] ) || str_starts_with( $session_id, 'pending:' ) ) {
@@ -1512,7 +1562,7 @@ class WP_Agent_Chat_Run_Control {
 			$status   = $run['status'] ?? null;
 			$metadata = $run['metadata'] ?? null;
 			$active   = in_array( $status, array( self::STATUS_RUNNING, self::STATUS_CANCELLING ), true )
-				|| ( is_array( $metadata ) && ! empty( $metadata['routed_turn'] ) && ! self::is_terminal_status( $status ) );
+				|| ( is_array( $metadata ) && ! empty( $metadata['routed_turn'] ) && ! self::has_let_go( $status ) );
 			$held     = ! empty( $run['_routing_chain'] ) || ! empty( $run['_pending_messages'] );
 			if ( ( $active || $held ) && (string) $id !== $run_id && ( $run['session_id'] ?? null ) === $session_id && ! empty( $run['_claim_token'] ) ) {
 				return (string) $id;
@@ -1568,6 +1618,7 @@ class WP_Agent_Chat_Run_Control {
 	/**
 	 * End running runs whose runtime let its lease lapse, so a crashed runtime
 	 * never holds its session. A suspended run waits on a person, not a runtime.
+	 * A run that waited too long for its agent ends as failed.
 	 *
 	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state
 	 * @param list<array<string,mixed>> $expired Receives each run ended here.
@@ -1576,6 +1627,22 @@ class WP_Agent_Chat_Run_Control {
 	private static function expire_leases( array $state, array &$expired = array() ): array {
 		$expired = array();
 		foreach ( $state['runs'] as $run_id => $run ) {
+			if ( self::STATUS_WAITING_FOR_AGENT === ( $run['status'] ?? null ) && self::int_value( $run['_waiting_until'] ?? 0 ) <= time() ) {
+				$message           = 'The agent didn\'t answer within 24 hours.';
+				$run['status']     = self::STATUS_FAILED;
+				$run['updated_at'] = gmdate( 'c', self::int_value( $run['_waiting_until'] ?? 0 ) );
+				$run['metadata']   = array(
+					'failure' => array(
+						'code'    => self::FAILURE_NO_ANSWER,
+						'message' => $message,
+					),
+				) + ( is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array() );
+				unset( $run['_continuation'] );
+				$state['runs'][ $run_id ] = $run;
+				$state                    = self::record_event( $state, (string) $run_id, 'run_finished', array( 'status' => $run['status'] ), $message );
+				$expired[]                = self::normalize_run( $run );
+				continue;
+			}
 			if ( ! isset( $run['_lease_until'] ) || self::int_value( $run['_lease_until'] ) > time() || ! in_array( $run['status'] ?? null, array( self::STATUS_RUNNING, self::STATUS_CANCELLING ), true ) ) {
 				continue;
 			}
@@ -1649,12 +1716,13 @@ class WP_Agent_Chat_Run_Control {
 				return new \WP_Error( 'agents_chat_run_not_found', 'No chat run was found for the requested session owner.' );
 			}
 		} else {
-			// Prefer the latest active run; a terminal run is only selected when
+			// Prefer the latest active run, then one waiting for its agent; a terminal run is only selected when
 			// the session has no active run so callers get an explicit error.
 			$latest_key = '';
 			foreach ( $state['runs'] as $candidate_run_id => $candidate ) {
 				if ( trim( self::string_value( $candidate['session_id'] ?? null ) ) === $session_id && self::fingerprint_matches( $candidate['_owner'] ?? null, $canonical_owner ) ) {
-					$candidate_key = ( self::is_terminal_status( $candidate['status'] ?? null ) ? '0' : '1' ) . ':' . self::string_value( $candidate['updated_at'] ?? '' ) . ':' . self::string_value( $candidate['started_at'] ?? '' ) . ':' . $candidate_run_id;
+					$rank          = self::has_let_go( $candidate['status'] ?? null ) ? '1' : '2';
+					$candidate_key = ( self::is_terminal_status( $candidate['status'] ?? null ) ? '0' : $rank ) . ':' . self::string_value( $candidate['updated_at'] ?? '' ) . ':' . self::string_value( $candidate['started_at'] ?? '' ) . ':' . $candidate_run_id;
 					if ( '' !== $run_id && $candidate_key <= $latest_key ) {
 						continue;
 					}
@@ -1679,14 +1747,14 @@ class WP_Agent_Chat_Run_Control {
 	 * @param array<string,mixed> $metadata
 	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
 	 */
-	private static function record_event( array $state, string $run_id, string $type, array $metadata ): array {
+	private static function record_event( array $state, string $run_id, string $type, array $metadata, string $message = '' ): array {
 		$events                     = array_values( $state['events'][ $run_id ] ?? array() );
 		$events[]                   = array(
 			'id'         => (string) count( $events ),
 			'type'       => $type,
 			'created_at' => self::now(),
 			'metadata'   => $metadata,
-		);
+		) + ( '' === $message ? array() : array( 'message' => $message ) );
 		$state['events'][ $run_id ] = $events;
 		return $state;
 	}
@@ -1708,6 +1776,11 @@ class WP_Agent_Chat_Run_Control {
 			),
 			true
 		);
+	}
+
+	/** Whether a run in this status leaves the session to others: it ended, or its agent can't be reached. */
+	private static function has_let_go( mixed $status ): bool {
+		return self::STATUS_WAITING_FOR_AGENT === $status || self::is_terminal_status( $status );
 	}
 
 	/** @param array<string,mixed> $run */

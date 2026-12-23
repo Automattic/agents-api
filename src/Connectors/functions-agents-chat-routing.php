@@ -335,7 +335,7 @@ function agents_chat_add_members( array $routing, array $add ): bool {
  * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
  * @param callable|null $prepare Write to execute when the first claim is held.
  * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending_ingress Routed ingress.
- * @param string|null $previous Terminal run handing off its claim.
+ * @param string|null $previous Terminal or waiting run handing off its claim.
  * @return array<string,mixed>|\WP_Error
  */
 function agents_chat_run_responders( array $input, array $context, array $turns, ?callable $prepare = null, ?array $pending_ingress = null, ?string $previous = null ) {
@@ -357,7 +357,7 @@ function agents_chat_run_responders( array $input, array $context, array $turns,
  * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
  * @param callable|null $prepare First-turn preparation.
  * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending_ingress Routed ingress.
- * @param string|null $previous Terminal run holding the session claim.
+ * @param string|null $previous Terminal or waiting run holding the session claim.
  * @return array<string,mixed>|\WP_Error
  */
 function agents_chat_run_responder_chain( array $input, array $context, array $turns, ?callable $prepare, ?array $pending_ingress, ?string $previous ) {
@@ -604,7 +604,7 @@ function agents_chat_restore_routing_source( array $source ): ?array {
 /**
  * Route an accepted batch against the current conversation and roster.
  *
- * @param string $run_id Terminal run holding the session claim.
+ * @param string $run_id Terminal or waiting run holding the session claim.
  * @param WP_Agent_Workspace_Scope|null $workspace Run workspace.
  */
 function agents_chat_drain_pending( string $run_id, ?WP_Agent_Workspace_Scope $workspace ): void {
@@ -668,7 +668,9 @@ function agents_chat_drain_pending( string $run_id, ?WP_Agent_Workspace_Scope $w
 }
 
 /**
- * @param array<string,mixed> $run Completed run.
+ * Go on with the agents behind a run that ended or is waiting for its agent.
+ *
+ * @param array<string,mixed> $run Run that let go of the session.
  * @param WP_Agent_Workspace_Scope|null $workspace Run workspace.
  * @param array{input:array<mixed>,principal:?array<string,mixed>,turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},user_id:int} $continuation Private continuation.
  */

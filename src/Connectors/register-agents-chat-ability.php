@@ -178,7 +178,7 @@ function agents_chat_dispatch( array $input ) {
  * @param array{workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store} $run_context Trusted run context.
  * @param callable|null $prepare Optional ingress write inside the run claim.
  * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending Routed ingress.
- * @param string|null $previous Terminal run handing off its claim.
+ * @param string|null $previous Terminal or waiting run handing off its claim.
  * @return array<string,mixed>|\WP_Error
  */
 function agents_chat_dispatch_turn( array $input, array $run_context, ?callable $prepare = null, ?array $pending = null, ?string $previous = null ) {
@@ -263,7 +263,7 @@ function agents_chat_dispatch_turn( array $input, array $run_context, ?callable 
 	 * @param array{workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store}|null $run_context
  *                                            Pre-resolved context when the caller must validate before handler selection.
  * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending_ingress Routed ingress.
- * @param string|null $previous Terminal run handing off its claim.
+ * @param string|null $previous Terminal or waiting run handing off its claim.
  * @return array<string,mixed>|\WP_Error Canonical output, or WP_Error when the run cannot be claimed
  *                                       (e.g. a replayed run_id) or the runtime fails.
  */
