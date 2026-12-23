@@ -54,6 +54,8 @@ The access model is exposed as Abilities API abilities (category `agents-api`, `
 
 `allowed` reports the role check alone. `can_chat` reports the `agents/chat` permission decision, which also covers administrators and the `agents_chat_permission` filter. Clients use `can_chat` to decide whether to offer a composer.
 
+For `agent`, the last three also take `*`: every agent people can chat with (`human_facing`), including agents added later. It gives the `operator` role and needs a site administrator. The site keeps it as the `agents_chat_with_all_agents` capability on the person's account, so it works with any access store and ends when they leave the site. Grants on single agents are separate: `agents/list-agent-users` for one agent doesn't include people who have `*`.
+
 To give someone access to agents together with a channel, use an invite: see `agents/create-invite` in [External clients](external-clients.md).
 
 `chat_tools` names the only tools the agent may run when it answers the principal: empty for none, null for no limit. It is for a runtime that runs tools with its own access to the site, such as a coding agent with a shell, which would otherwise lend that access to anyone who can chat. Administrators aren't limited. Everyone else gets none unless the `agents_chat_tools` filter allows some. The runtime enforces the list outside the model.

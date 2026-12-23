@@ -43,7 +43,7 @@ add_action(
 				'input_schema'     => agents_channel_object_schema(
 					array(
 						'channel_id'      => $id,
-						'agents'          => $agents + array( 'description' => 'Agents the person will be able to chat with. An empty list gives access to the channel only.' ),
+						'agents'          => $agents + array( 'description' => 'Agents the person will be able to chat with. `*` means every agent people can chat with on the site, including agents added later, and requires a site administrator. An empty list gives access to the channel only.' ),
 						'email'           => $string + array(
 							'format'      => 'email',
 							'maxLength'   => 100,
@@ -170,7 +170,7 @@ function agents_invite_user_id( array $input ): int {
  *
  * @param int      $user_id    Inviting user ID.
  * @param int      $channel_id Native channel ID.
- * @param string[] $agents     Invited agents.
+ * @param string[] $agents     Invited agents, or `*` for all.
  * @param string   $role       WordPress role for people new to the site, or ''.
  */
 function agents_user_can_invite( int $user_id, int $channel_id, array $agents, string $role ): bool {
@@ -183,7 +183,8 @@ function agents_user_can_invite( int $user_id, int $channel_id, array $agents, s
 	if ( $allowed && ! $manager ) {
 		$principal = WP_Agent_Execution_Principal::user_session( $user_id, '__wordpress_user__', WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST );
 		foreach ( $agents as $agent ) {
-			$allowed = $allowed && \WP_Agent_Access::can_principal_access_agent( $principal, $agent, \WP_Agent_Access_Grant::ROLE_ADMIN );
+			// Only people who manage the site can give access to every agent, including later ones.
+			$allowed = $allowed && \WP_Agent_Access::ALL_AGENTS !== $agent && \WP_Agent_Access::can_principal_access_agent( $principal, $agent, \WP_Agent_Access_Grant::ROLE_ADMIN );
 		}
 	}
 
@@ -244,8 +245,8 @@ function agents_create_invite( array $input ): array|\WP_Error {
 	foreach ( is_array( $input['agents'] ?? null ) ? $input['agents'] : array() as $agent ) {
 		$agents[] = agents_conversation_sessions_string_value( $agent );
 	}
-	$agents = array_values( array_unique( $agents ) );
-	if ( array() !== array_diff( $agents, array_map( 'strval', array_keys( wp_get_agents() ) ) ) ) {
+	$agents = in_array( \WP_Agent_Access::ALL_AGENTS, $agents, true ) ? array( \WP_Agent_Access::ALL_AGENTS ) : array_values( array_unique( $agents ) );
+	if ( array( \WP_Agent_Access::ALL_AGENTS ) !== $agents && array() !== array_diff( $agents, array_map( 'strval', array_keys( wp_get_agents() ) ) ) ) {
 		return new \WP_Error( 'agents_invite_unknown_agent', 'Every invited agent must be registered.', array( 'status' => 400 ) );
 	}
 	$role = isset( $input['role'] )
@@ -267,7 +268,7 @@ function agents_create_invite( array $input ): array|\WP_Error {
 	if ( ! agents_user_can_invite( $user_id, $channel_id, $agents, $role ) ) {
 		return agents_invite_forbidden();
 	}
-	if ( array() !== $agents && ! \WP_Agent_Access::get_store() instanceof \WP_Agent_Access_Store ) {
+	if ( ! in_array( $agents, array( array(), array( \WP_Agent_Access::ALL_AGENTS ) ), true ) && ! \WP_Agent_Access::get_store() instanceof \WP_Agent_Access_Store ) {
 		return new \WP_Error( 'agents_access_store_missing', 'No agent access store is available for this request.', array( 'status' => 501 ) );
 	}
 	$days    = min( 30, max( 1, agents_conversation_sessions_int_value( $input['expires_in_days'] ?? 7 ) ) );
@@ -458,10 +459,14 @@ function agents_apply_invite( \WP_User $user, int $invite_id, int $channel_id, a
 		}
 	}
 	$access = \WP_Agent_Access::get_store();
-	if ( array() !== $agents && ! $access instanceof \WP_Agent_Access_Store ) {
+	if ( ! in_array( $agents, array( array(), array( \WP_Agent_Access::ALL_AGENTS ) ), true ) && ! $access instanceof \WP_Agent_Access_Store ) {
 		return new \WP_Error( 'agents_access_store_missing', 'No agent access store is available for this request.', array( 'status' => 501 ) );
 	}
 	foreach ( $agents as $agent ) {
+		if ( \WP_Agent_Access::ALL_AGENTS === $agent ) {
+			( new \WP_User( $user->ID ) )->add_cap( \WP_Agent_Access::ALL_AGENTS_CAPABILITY );
+			continue;
+		}
 		if ( true === $access->get_access( $agent, $user->ID )?->role_meets( \WP_Agent_Access_Grant::ROLE_OPERATOR ) ) {
 			continue;
 		}

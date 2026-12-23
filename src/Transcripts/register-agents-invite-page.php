@@ -37,7 +37,7 @@ function agents_invite_summary( array $invite ): string {
 	$channel = WP_Agent_Channel_Owner_Access::store()?->get_channel( $invite['channel_id'] );
 	$labels  = array();
 	foreach ( $invite['agents'] as $slug ) {
-		$labels[] = wp_get_agent( $slug )?->get_label() ?? $slug;
+		$labels[] = \WP_Agent_Access::ALL_AGENTS === $slug ? __( 'all of its agents', 'agents-api' ) : wp_get_agent( $slug )?->get_label() ?? $slug;
 	}
 	$name    = $inviter instanceof \WP_User ? $inviter->display_name : '';
 	$channel = agents_conversation_sessions_string_value( $channel['name'] ?? '' );

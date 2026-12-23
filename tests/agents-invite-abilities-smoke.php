@@ -37,7 +37,12 @@ class WP_Role {
 }
 class WP_User {
 	public string $user_email;
-	public function __construct( public int $ID ) { $this->user_email = "user$ID@example.com"; }
+	public array $allcaps;
+	public function __construct( public int $ID ) {
+		$this->user_email = "user$ID@example.com";
+		$this->allcaps    = $GLOBALS['smoke_added'][ $ID ] ?? array();
+	}
+	public function remove_cap( string $cap ): void { unset( $GLOBALS['smoke_added'][ $this->ID ][ $cap ] ); }
 	public function add_cap( string $cap ): void { $GLOBALS['smoke_added'][ $this->ID ][ $cap ] = true; }
 	public function set_role( string $role ): void { $GLOBALS['smoke_roles'][ $this->ID ] = $role; }
 }
@@ -53,6 +58,10 @@ function get_current_user_id(): int { return $GLOBALS['smoke_user']; }
 function is_user_member_of_blog( int $id ): bool { return true; }
 function site_url( string $path ): string { return "https://example.com/$path"; }
 function add_query_arg( array $args, string $url ): string { return $url . '?' . http_build_query( $args ); }
+function get_users( array $args ): array { return array_map( static fn ( $id ) => new WP_User( $id ), array_keys( array_filter( $GLOBALS['smoke_added'], static fn ( $caps ) => isset( $caps[ $args['capability'] ] ) ) ) ); }
+function wp_is_serving_rest_request(): bool { return true; }
+function rest_get_authenticated_app_password() { return null; }
+function is_user_logged_in(): bool { return get_current_user_id() > 0; }
 function is_multisite(): bool { return false; }
 function is_email( string $email ) { return str_contains( $email, '@' ) ? $email : false; }
 function wp_has_ability( string $name ): bool { return isset( $GLOBALS['smoke_abilities'][ $name ] ); }
@@ -77,6 +86,7 @@ $GLOBALS['wpdb'] = new wpdb();
 add_action( 'wp_agents_api_init', static function (): void {
 	wp_register_agent( 'helper', array( 'label' => 'Helper' ) );
 	wp_register_agent( 'other', array( 'label' => 'Other' ) );
+	wp_register_agent( 'greeter', array( 'label' => 'Greeter', 'human_facing' => true ) );
 } );
 add_filter( 'agents_api_enable_default_conversation_store', static fn () => 'table' );
 update_option( AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store::MIGRATION_OPTION, 'done' );
@@ -156,5 +166,20 @@ $accept( BOB, $as( ALICE, 'create-invite', $offer ) );
 $assert( array( 'author', 'admin' ), array( $GLOBALS['smoke_roles'][ BOB ], $grants->grants[ 'helper' . BOB ]->role ), 'existing access is never lowered' );
 $accept( DAVE, $as( ALICE, 'create-invite', $offer ) );
 $assert( array( 'subscriber', array( $open, $team ) ), array( $GLOBALS['smoke_roles'][ DAVE ], $channels( DAVE ) ), 'someone new to the site joins as a subscriber' );
+
+$can      = static fn ( int $user, string $agent, string $role = 'operator' ): bool => $as( $user, 'can-access-agent', array( 'agent' => $agent, 'minimum_role' => $role ) )['allowed'];
+$everyone = array( 'agents' => array( '*' ) ) + $offer;
+ksort( $everyone );
+$everyone = array_reverse( $everyone );
+$assert( 'agents_invite_forbidden', $as( ERIN, 'create-invite', array( 'channel_id' => $erins['channel_id'] ) + $everyone ), 'only a site administrator offers all agents' );
+$assert( false, $can( DAVE, 'greeter' ), 'an invite to one agent gives no access to another' );
+$assert( $everyone, $accept( DAVE, $as( ALICE, 'create-invite', $everyone ) ), 'Dave accepts an invite to all agents' );
+$assert( array( true, false, false ), array( $can( DAVE, 'greeter' ), $can( DAVE, 'greeter', 'admin' ), $can( DAVE, 'other' ) ), 'he can chat with agents meant for people, and manages none' );
+$assert( array( DAVE ), array_column( $as( ALICE, 'list-agent-users', array( 'agent' => '*' ) )['users'], 'user_id' ), 'administrators see who has all agents' );
+$all = array( 'agent' => '*', 'user_id' => DAVE, 'role' => 'operator' );
+$assert( 'permission_denied', $as( DAVE, 'grant-agent-access', array( 'user_id' => FRANK ) + $all ), 'having all agents does not let him give them away' );
+$assert( array( true, false ), array( $as( ALICE, 'revoke-agent-access', $all )['revoked'], $can( DAVE, 'greeter' ) ), 'an administrator takes it away' );
+$as( ALICE, 'grant-agent-access', $all );
+$assert( true, $can( DAVE, 'greeter' ), 'and gives it back' );
 
 agents_api_smoke_finish( 'agents-invite-abilities', $failures, $passes );
