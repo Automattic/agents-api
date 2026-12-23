@@ -613,7 +613,7 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		$values = array( $this->table_name(), self::owner_scope( $workspace, $owner ) );
 
 		if ( isset( $args['agent_slug'] ) && '' !== $args['agent_slug'] ) {
-			$sql     .= ' AND agent_slug = %s';
+			$sql     .= true === ( $args['include_unassigned'] ?? false ) ? " AND agent_slug IN (%s, '')" : ' AND agent_slug = %s';
 			$values[] = self::string_value( $args['agent_slug'] );
 			if ( true === ( $args['exact_agent_slug'] ?? false ) ) {
 				$sql     .= ' AND HEX(agent_slug) = HEX(%s)';
