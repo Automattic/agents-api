@@ -45,12 +45,15 @@ interface WP_Agent_Routine_Backend {
 	 * always replaces the schedule does not scale to consumers with
 	 * hundreds of persisted routines calling register() on every request.
 	 *
+	 * Registering a paused routine must keep it paused and unscheduled; only
+	 * {@see resume()} and {@see unregister()} clear a pause.
+	 *
 	 * @since 0.11.0
 	 *
 	 * @param WP_Agent_Routine $routine The routine to schedule.
 	 * @return bool True when a schedule is in place (freshly registered or
-	 *              already matching); false on no-op due to the backend
-	 *              being unavailable or the schedule call failing.
+	 *              already matching); false when the routine is paused, the
+	 *              backend is unavailable, or the schedule call fails.
 	 */
 	public function register( WP_Agent_Routine $routine ): bool;
 
@@ -91,7 +94,8 @@ interface WP_Agent_Routine_Backend {
 	 * Cancel the routine's schedule without unregistering the routine
 	 * itself. The pause is recorded durably so
 	 * {@see WP_Agent_Routine_Registry::reconcile()} can tell "unscheduled on
-	 * purpose" from "missing by drift".
+	 * purpose" from "missing by drift", and so the pause survives
+	 * {@see register()} being called again on later requests.
 	 *
 	 * @since 0.11.0
 	 *
@@ -100,7 +104,7 @@ interface WP_Agent_Routine_Backend {
 	public function pause( string $routine_id ): void;
 
 	/**
-	 * Re-establish the schedule for a previously-paused routine. Idempotent.
+	 * Clear the pause and re-establish the routine's schedule. Idempotent.
 	 *
 	 * @since 0.11.0
 	 *

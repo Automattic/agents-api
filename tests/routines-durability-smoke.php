@@ -1188,7 +1188,16 @@ WP_Agent_Routine_Registry::pause( 'pr' );
 durable_assert( 0, count( smoke_pending_rows() ), 'pause/resume: pausing unschedules the routine' );
 durable_assert( array(), get_option( 'agents_routine_schedules', array() ), 'pause/resume: pausing drops the schedule record' );
 
+// The next request declares the routine again: the pause must survive it.
+WP_Agent_Routine_Action_Scheduler_Bridge::instance()->reset_pending_cache_for_tests();
+$GLOBALS['smoke_fired_hooks'] = array();
+WP_Agent_Routine_Registry::register( 'pr', array( 'agent' => 'commander', 'interval' => 600 ) );
+durable_assert( true, WP_Agent_Routine_Registry::backend()->is_paused( 'pr' ), 'pause/resume: registering again keeps the routine paused' );
+durable_assert( 0, count( smoke_pending_rows() ), 'pause/resume: registering a paused routine schedules nothing' );
+durable_assert( false, smoke_hook_fired( 'wp_agent_routine_schedule_requested' ), 'pause/resume: registering a paused routine requests no schedule' );
+
 WP_Agent_Routine_Registry::resume( 'pr' );
+durable_assert( false, WP_Agent_Routine_Registry::backend()->is_paused( 'pr' ), 'pause/resume: resume clears the pause' );
 $pr_second_id = $GLOBALS['smoke_as_next_id'];
 durable_assert( array( $pr_second_id ), array_keys( smoke_pending_rows() ), 'pause/resume: resume re-schedules the routine' );
 durable_assert( true, $pr_second_id > $pr_first_id, 'pause/resume: resume mints a fresh chain, it does not fast-path' );
