@@ -152,10 +152,120 @@ add_filter( 'wp_agent_pending_action_handlers', static fn( array $handlers ): ar
 $assert( array( 'agents_pending_action_forbidden', false ), array( $answer( ADMIN, 'custom-1' ), in_array( 'custom-1', $ids( ADMIN ), true ) ), 'a handler can refuse a manager' );
 $assert( array( array( true, false ), array( 'accepted' ) ), array( $answer( ALICE, 'custom-1' )['result'], $handler->handled ), 'a handler applies its kind with a one-time receipt' );
 
+// Announcements. Each saved change fires one, and a callback that throws changes nothing.
+$store = apply_filters( 'wp_agent_pending_action_store', null );
+$heard = array();
+foreach ( array( 'stored', 'resolved', 'expired' ) as $event ) {
+	add_action( 'wp_agent_pending_action_' . $event, static function ( WP_Agent_Pending_Action $action, ?WP_Agent_Approval_Decision $decision = null, ?string $resolver = null ) use ( &$heard, $event ) {
+		$heard[] = array_filter( array( $event, $action->get_action_id(), $action->get_status(), $decision?->value(), $resolver, $action->get_resolution_result(), $action->get_resolution_error() ) );
+		throw new RuntimeException( 'Callback failed.' );
+	}, 10, 3 );
+}
+$listen = static function ( callable $change ) use ( &$heard ): array {
+	$heard  = array();
+	$result = $change();
+	return array( $result, array_map( 'array_values', $heard ) );
+};
+$propose = static fn( string $id, array $fields = array() ): bool => $store->store( WP_Agent_Pending_Action::from_array( $fields + $decide + array( 'action_id' => $id, 'kind' => 'task', 'apply_input' => array(), 'creator' => 'user:' . ALICE ) ) );
+$tasks   = new class() implements WP_Agent_Pending_Action_Handler {
+	public function can_resolve_pending_action( WP_Agent_Pending_Action $action, WP_Agent_Approval_Decision $decision, array $payload = array(), array $context = array() ): bool { return 'locked' !== $action->get_action_id(); }
+	public function handle_pending_action( WP_Agent_Pending_Action $action, WP_Agent_Approval_Decision $decision, array $payload = array(), array $context = array() ): mixed { return 'handled'; }
+};
+add_filter( 'wp_agent_pending_action_handlers', static fn( array $handlers ): array => $handlers + array( 'task' => $tasks ) );
+
+$user = 'user:' . ALICE;
+$lost = null;
+$race = static function () use ( &$during, &$lost, $answer ): void {
+	$during = null;
+	$lost   = $answer( ADMIN, 'publish-race', 'rejected' );
+};
+$past = array( 'expires_at' => '2020-01-01T00:00:00Z' );
+foreach ( array(
+	'saving'                             => array( static fn() => $raise( 'race' )['type'], 'approval_required', array( array( 'stored', 'publish-race', 'pending' ) ) ),
+	'accepting, with a losing rejection' => array( static function () use ( &$during, $race, $answer ) { $during = $race; return $answer( ALICE, 'publish-race' )['result']; }, array( 'published' => 'race' ), array( array( 'resolved', 'publish-race', 'accepted', 'accepted', $user, array( 'published' => 'race' ) ) ) ),
+	'deciding again'                     => array( static fn() => $answer( ALICE, 'publish-race' ), 'agents_pending_action_already_resolved', array() ),
+	'saving a duplicate'                 => array( static fn() => $propose( 'publish-race' ), false, array() ),
+	'a failed apply'                     => array( static function () use ( $raise, $answer, &$heard ) { $GLOBALS['wpdb']->query( "DELETE FROM wp_agents_api_pending_actions WHERE action_id = 'publish-broken'" ); $raise( 'broken' ); $heard = array(); return $answer( ALICE, 'publish-broken' ); }, 'agents_pending_action_apply_failed', array( array( 'resolved', 'publish-broken', 'failed', 'accepted', $user, 'Disk full.' ) ) ),
+	'rejecting without a handler'        => array( static function () use ( $raise, $answer, &$heard ) { $raise( 'no' ); $heard = array(); return $answer( ALICE, 'publish-no', 'rejected' )['result']; }, null, array( array( 'resolved', 'publish-no', 'rejected', 'rejected', $user ) ) ),
+	'rejecting with a handler'           => array( static function () use ( $propose, $answer, &$heard ) { $propose( 'task-no' ); $heard = array(); return $answer( ALICE, 'task-no', 'rejected' )['result']; }, 'handled', array( array( 'resolved', 'task-no', 'rejected', 'rejected', $user, 'handled' ) ) ),
+	'recording on the store'             => array( static function () use ( $propose, $store, &$heard ) { $propose( 'direct' ); $heard = array(); return $store->record_resolution( 'direct', WP_Agent_Approval_Decision::accepted(), 'cli:1', 'done' ); }, true, array( array( 'resolved', 'direct', 'accepted', 'accepted', 'cli:1', 'done' ) ) ),
+	'expiring several'                   => array( static function () use ( $propose, $store, $past, &$heard ) { $propose( 'late-1', $past ); $propose( 'late-2', $past ); $heard = array(); return array( $store->expire(), $store->expire() ); }, array( 2, 0 ), array( array( 'expired', 'late-1', 'expired' ), array( 'expired', 'late-2', 'expired' ) ) ),
+	'expiring on a read'                 => array( static function () use ( $propose, $get, $past, &$heard ) { $propose( 'late-3', $past ); $heard = array(); return array( $get( 'late-3' )['status'], $get( 'late-3' )['status'] ); }, array( 'expired', 'expired' ), array( array( 'expired', 'late-3', 'expired' ) ) ),
+) as $label => list( $change, $result, $events ) ) {
+	$assert( array( $result, $events ), $listen( $change ), $label . ' is announced once per saved change' );
+}
+$assert( 'agents_pending_action_already_resolved', $lost, 'the losing rejection is refused' );
+
+$propose( 'stuck' );
+$claim = $store->claim( 'stuck', 'applying', $user );
+$GLOBALS['wpdb']->query( "UPDATE wp_agents_api_pending_actions SET resolved_at = '2020-01-01 00:00:00' WHERE action_id = 'stuck'" );
+list( $late, $events ) = $listen( static fn() => array( $store->expire(), $store->finish( $claim, 'accepted' ) ) );
+$assert( array( array( 0, false ), 1, 'failed' ), array( $late, count( $events ), $events[0][2] ), 'an apply that timed out is announced as failed, for good' );
+
+// Who may decide.
+$rule = null;
+add_filter( 'agents_pending_action_can_resolve', static function ( $allowed ) use ( &$rule ) { return $rule ?? $allowed; } );
+$agent  = WP_Agent_Execution_Principal::agent_token( ADMIN, 'helper', 7 );
+$system = new WP_Agent_Execution_Principal( 0, 'reviewer', 'system', 'cron', owner_type: 'system', owner_key: 'review' );
+$nobody = WP_Agent_Execution_Principal::audience( 'public', 'reviewer' );
+$hidden = 'agents_pending_action_not_found';
+foreach ( array(
+	'an agent is refused by default'                    => array( null, $agent, ADMIN, 'task', array(), $hidden, null ),
+	'the filter allows an agent'                        => array( true, $agent, ADMIN, 'task', array(), 'handled', 'token:7' ),
+	'and a system task with nobody signed in'           => array( true, $system, 0, 'task', array(), 'handled', 'system:review' ),
+	'and another person'                                => array( true, null, BOB, 'task', array(), 'handled', 'user:' . BOB ),
+	'but only with true'                                => array( 1, $agent, ADMIN, 'task', array(), $hidden, null ),
+	'never an unidentified actor'                       => array( true, $nobody, 0, 'task', array(), $hidden, null ),
+	'nor the agent that staged the action'              => array( true, $agent, ADMIN, 'task', array( 'agent' => 'helper' ), 'agents_pending_action_self_resolution_forbidden', null ),
+	'nor another actor for a held call'                 => array( true, $agent, ADMIN, 'publish', array(), $hidden, null ),
+	'the filter refuses a manager'                      => array( false, null, ADMIN, 'task', array(), $hidden, null ),
+	'the handler still refuses someone the filter allows' => array( true, $agent, ADMIN, 'locked', array(), 'agents_pending_action_forbidden', null ),
+) as $label => list( $rule, $principal, $current, $case, $fields, $expected, $resolver ) ) {
+	$id = 'locked' === $case ? 'locked' : 'case-' . md5( $label );
+	$GLOBALS['smoke_user'] = ALICE;
+	'publish' === $case
+		? $store->store_ability_call( WP_Agent_Pending_Action::from_array( $decide + array( 'action_id' => $id, 'kind' => 'publish', 'apply_input' => array( 'post' => 'held' ) ) ), 'demo/publish' )
+		: $propose( $id, $fields );
+	add_filter( 'agents_pending_action_permission', $open = static fn(): bool => true );
+	$result = $answer( $current, $id );
+	remove_filter( 'agents_pending_action_permission', $open );
+	$saved = $store->get( $id, true );
+	$assert( array( $expected, $resolver, null === $resolver ? 'pending' : 'accepted' ), array( $result['result'] ?? $result, $saved->get_resolver(), $saved->get_status() ), $label );
+}
+$rule = $principal = null;
+$assert( false, in_array( 'held', $published, true ), 'and the held call did not run' );
+
+// Import.
+$old = static fn( string $id, string $status, array $fields = array() ): array => WP_Agent_Pending_Action::from_array( $fields + array( 'action_id' => $id, 'kind' => 'task', 'summary' => 'Old', 'preview' => 'Old', 'apply_input' => array( 'n' => 1.0 ), 'agent' => 'mover', 'workspace' => array( 'workspace_type' => 'site', 'workspace_id' => '9' ), 'status' => $status, 'created_at' => '2021-01-01T00:00:00+02:00', 'expires_at' => '2099-01-01T00:00:00Z', 'metadata' => array( 'from' => 'elsewhere' ) ) )->to_array();
+$ended = array( 'creator' => 'token:3', 'resolver' => 'token:4', 'resolved_at' => '2021-01-02T00:00:00.5Z', 'expires_at' => '2021-02-01T00:00:00Z', 'resolution_metadata' => array( 'ip' => 'x' ) );
+$GLOBALS['smoke_user'] = ADMIN;
+foreach ( array(
+	$old( 'old-pending', 'pending' ),
+	$old( 'old-applying', 'applying' ),
+	$old( 'old-accepted', 'accepted', $ended + array( 'resolution_result' => array( 'total' => 2.0 ) ) ),
+	$old( 'old-failed', 'failed', $ended ),
+	$old( 'old-rejected', 'rejected', $ended + array( 'resolution_error' => 'No.' ) ),
+	$old( 'old-expired', 'expired', array( 'resolver' => null ) + $ended ),
+	$old( 'old-deleted', 'deleted', $ended ),
+) as $row ) {
+	$changed = WP_Agent_Pending_Action::from_array( array( 'summary' => 'Changed' ) + $row );
+	$assert(
+		array( array( true, false ), array(), $row ),
+		array( ...$listen( static fn() => array( $store->import( WP_Agent_Pending_Action::from_array( $row ) ), $store->import( $changed ) ) ), $store->get( $row['action_id'], true )->to_array() ),
+		'importing ' . $row['action_id'] . ' twice keeps the first as it was, silently'
+	);
+}
+$GLOBALS['wpdb']->query( "UPDATE wp_agents_api_pending_actions SET resolved_at = '2020-01-01 00:00:00' WHERE action_id = 'old-applying'" );
+$assert( array( 'failed', 'system' ), array( $get( 'old-applying' )['status'], $get( 'old-applying' )['resolver'] ), 'an imported apply that never reports back times out too' );
+$assert( array( 'agents_pending_action_already_resolved', 'handled', 'user:' . ADMIN ), array( $answer( ADMIN, 'old-accepted' ), $answer( ADMIN, 'old-pending' )['result'], $get( 'old-pending' )['resolver'] ), 'an imported pending action can be decided, a resolved one cannot' );
+
 $before    = $published;
 $connected = $GLOBALS['wpdb'];
 $GLOBALS['wpdb'] = new class() extends wpdb { public function insert( string $table, array $data ): int|false { return false; } };
 $assert( array( 'agents_approval_not_saved', $before ), array( $raise( 'unsaved' ), $published ), 'when saving fails the call gets an error and does not run' );
+$GLOBALS['wpdb']->pdo = $connected->pdo;
+$unsaved = apply_filters( 'wp_agent_pending_action_store', null )->import( WP_Agent_Pending_Action::from_array( $old( 'unsaved', 'pending' ) ) );
+$assert( 'agents_pending_action_not_imported', is_wp_error( $unsaved ) ? $unsaved->get_error_code() : $unsaved, 'and a failed import is not reported as already present' );
 $GLOBALS['wpdb'] = $connected;
 
 $host = new class() implements AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Store {

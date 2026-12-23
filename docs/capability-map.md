@@ -91,6 +91,7 @@ filter, so a consumer plugs in its own backend without forking:
 | `wp_agent_pending_action_store` | Approval queue backend |
 | `wp_agent_pending_action_resolver` | How a decision on an action is carried out |
 | `wp_agent_pending_action_handlers` | Handlers that apply an action, keyed by `kind` |
+| `agents_pending_action_can_resolve` | Who may decide an action in the built-in approval store |
 | `agents_api_enable_default_store` | Turn off a built-in store by name, such as `approvals` |
 | `wp_agent_execution_targets` | Task executor target declarations |
 | `wp_agent_task_handler` | Task executor dispatch handler |
@@ -98,3 +99,12 @@ filter, so a consumer plugs in its own backend without forking:
 | `wp_agent_task_run_cancel_handler` | Task cancellation backend |
 | `agents_api_execution_principal` | How the current principal is resolved |
 | `agents_api_enable_default_conversation_store` | Opt in to the built-in WordPress-native conversation store |
+
+The built-in approval store also fires actions a consumer can listen to (see
+[Built-in approval store](connectors-workflows-operations.md#built-in-approval-store)):
+
+| Action | Fires after |
+|---|---|
+| `wp_agent_pending_action_stored` | A pending action was saved |
+| `wp_agent_pending_action_resolved` | The final outcome of a decision was saved |
+| `wp_agent_pending_action_expired` | A pending action expired undecided |

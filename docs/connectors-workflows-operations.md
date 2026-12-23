@@ -641,13 +641,42 @@ add_filter(
 
 An action whose kind has no handler returns `agents_pending_action_no_handler` and stays pending.
 
-**Who may decide.** The signed-in person the action was raised for, and people with `manage_options`. The person is the action's `creator` when that is `user:<id>`, otherwise the user the agent was acting for when it was saved. Agent tokens, runtimes and other automation can't decide. A handler's `can_resolve_pending_action()` can refuse further. `agents/list-pending-actions` and `agents/get-pending-action` return only actions the person raised or may decide, without `resolution_metadata`. `agents/summary-pending-actions` counts every action for people with `manage_options`, and their own for everyone else. With this store the abilities are open to every signed-in person by default; `agents_pending_action_permission` still filters that.
+**Who may decide.** The signed-in person the action was raised for, and people with `manage_options`. The person is the action's `creator` when that is `user:<id>`, otherwise the user the agent was acting for when it was saved. Agent tokens, runtimes and other automation can't decide unless a host allows them (below). A handler's `can_resolve_pending_action()` can refuse further. `agents/list-pending-actions` and `agents/get-pending-action` return only actions the person raised or may decide, without `resolution_metadata`. `agents/summary-pending-actions` counts every action for people with `manage_options`, and their own for everyone else. With this store the abilities are open to every signed-in person by default; `agents_pending_action_permission` still filters that.
 
-**Outcomes.** One decision wins: the action moves from `pending` to `applying` in a single update before anything runs, then to `accepted`. If applying it returns a `WP_Error`, returns `success => false` or throws, it ends as `failed` with the error in `resolution_error`, and the caller gets `agents_pending_action_apply_failed`. An action that has been `applying` for a day is also marked `failed`, because its outcome is unknown. A failed action isn't retried; raise a new one. An action past `expires_at` becomes `expired` and can't be decided. Rejecting applies nothing; a handler is told about it afterwards.
+To allow another authenticated actor, such as an agent, a system task or a person who followed a signed link, or to refuse someone, use `agents_pending_action_can_resolve`:
+
+```php
+add_filter(
+	'agents_pending_action_can_resolve',
+	static fn( $allowed, $action, $decision, $actor, $payload, $context ) =>
+		'example/duplicate' === $action->get_kind() && 'system' === $actor->actor_type && 'review' === $actor->actor_key ? true : $allowed,
+	10,
+	6
+);
+```
+
+- `$allowed` starts as the rule above, and only `true` allows. `$payload` and `$context` come from the caller, so check any proof in them.
+- Someone who isn't allowed gets `agents_pending_action_not_found`. The filter changes who may decide, not who may list or read actions.
+- An actor that isn't a signed-in person can be allowed only for a kind that has a handler. A held call without one runs only as the signed-in person accepting it, whatever the filter returns.
+- `resolver` is `user:<id>` for a signed-in person and `<actor_type>:<actor_key>` otherwise. An actor with neither is always refused.
+- An agent can't decide an action it staged, and [model-driven decisions](#pending-action-resolution) stay refused. This filter can't change either.
+- The host supplies the actor's principal through `agents_api_execution_principal`. If the current user isn't a signed-in person who may use the abilities, allow the call through `agents_pending_action_permission` too.
+
+**Outcomes.** One decision wins: the action moves from `pending` to `applying` in a single update before anything runs, then to `accepted`. If applying it returns a `WP_Error`, returns `success => false` or throws, it ends as `failed` with the error in `resolution_error`, and the caller gets `agents_pending_action_apply_failed`. An action that has been `applying` for a day is also marked `failed`, because its outcome is unknown. That is final, even if the apply reports back later. A failed action isn't retried; raise a new one. An action past `expires_at` becomes `expired` and can't be decided. Rejecting applies nothing; a handler is told about it afterwards.
 
 Handlers get the approval as `$context['receipt']`. `consume( $operation, $input )` returns true once, for the exact kind (or ability name, for a held call) and `apply_input` that was approved. An action ID can be stored only once.
 
-The built-in store doesn't call observers or delete old rows.
+**Announcements.** The built-in store fires a WordPress action once for each change it saved:
+
+| Action | Arguments | When |
+|---|---|---|
+| `wp_agent_pending_action_stored` | `$action` | A new action was saved |
+| `wp_agent_pending_action_resolved` | `$action`, `$decision`, `$resolver` | The final outcome was saved. `$action` has the status (`accepted`, `rejected` or `failed`), result and error |
+| `wp_agent_pending_action_expired` | `$action` | An action expired undecided |
+
+A callback that throws doesn't undo the change, affect other actions or change what the caller gets; its exception is discarded. Expiry is noticed the next time the store is read, or when `expire()` is called, so that is when it is announced. Withdrawing an action with `delete()` isn't announced. The store doesn't call `WP_Agent_Pending_Action_Observer` objects; call yours from these actions. It doesn't delete old rows.
+
+**Importing.** `WP_Agent_Table_Pending_Action_Store::import( $action )` brings in an existing `WP_Agent_Pending_Action` in any status, with its ID, dates, creator, resolver, result, error and metadata. It returns `true` when imported, `false` when the ID is already present (the saved action is left untouched), and a `WP_Error` when it could not be saved, so a batch can run again. Importing announces nothing. An action imported as `pending` is decided like any other: its kind needs a handler, and without a `user:<id>` creator only people with `manage_options` may decide it by default. Lists show the last saved action first, so import the oldest first.
 
 ### Pending-action resolution
 

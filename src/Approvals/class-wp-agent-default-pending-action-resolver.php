@@ -32,14 +32,17 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 
 	/** {@inheritDoc} */
 	public function resolve_pending_action( string $pending_action_id, WP_Agent_Approval_Decision $decision, WP_Agent_Resolution_Actor $actor, array $payload = array(), array $context = array() ): mixed {
-		$person = self::person_id( $actor );
-		$record = $this->store->find( $pending_action_id );
-		if ( null === $record || $person <= 0 || ( $record['user_id'] !== $person && ! current_user_can( 'manage_options' ) ) ) {
+		$record   = $this->store->find( $pending_action_id );
+		$resolver = self::resolver_id( $actor );
+		$handler  = null === $record ? null : self::handler( $record['action']->get_kind() );
+		if ( null === $record || null === $resolver || ! self::may_decide( $record, $handler, $decision, $actor, $payload, $context ) ) {
 			return new \WP_Error( 'agents_pending_action_not_found', 'There is no such pending action that you may decide.', array( 'status' => 404 ) );
 		}
 
-		$action  = $record['action'];
-		$handler = self::handler( $action->get_kind() );
+		$action = $record['action'];
+		if ( self::is_staging_agent( $actor, $action ) ) {
+			return new \WP_Error( 'agents_pending_action_self_resolution_forbidden', 'A pending action cannot be resolved by the agent that staged it.', array( 'status' => 403 ) );
+		}
 		if ( WP_Agent_Pending_Action_Status::PENDING !== $action->get_status() ) {
 			return self::not_pending_error( $action->get_status() );
 		}
@@ -51,7 +54,6 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 		}
 
 		$metadata = array( 'actor' => $actor->to_array() );
-		$resolver = 'user:' . $person;
 		if ( ! $decision->is_accepted() ) {
 			return $this->reject( $action, $decision, $handler, $resolver, $metadata, $payload, $context );
 		}
@@ -88,7 +90,7 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 			$error  = '' !== $thrown->getMessage() ? $thrown->getMessage() : get_class( $thrown );
 		}
 
-		$recorded = $this->store->finish( $claim, null === $error ? WP_Agent_Pending_Action_Status::ACCEPTED : WP_Agent_Pending_Action_Status::FAILED, null === $error ? $result : null, $error, $metadata );
+		$recorded = $this->store->finish( $claim, null === $error ? WP_Agent_Pending_Action_Status::ACCEPTED : WP_Agent_Pending_Action_Status::FAILED, null === $error ? $result : null, $error, $metadata, $decision );
 		if ( null !== $error ) {
 			return new \WP_Error( 'agents_pending_action_apply_failed', 'The action was approved but applying it failed: ' . $error, array( 'status' => 500 ) );
 		}
@@ -134,6 +136,66 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 	}
 
 	/**
+	 * Whether an actor may decide an action. Its handler can still refuse.
+	 *
+	 * @param PendingActionRecord                  $record   Stored action.
+	 * @param WP_Agent_Pending_Action_Handler|null $handler  Handler for the kind.
+	 * @param WP_Agent_Approval_Decision           $decision Decision.
+	 * @param WP_Agent_Resolution_Actor            $actor    Authenticated actor.
+	 * @param array<mixed>                         $payload  Decision payload.
+	 * @param array<mixed>                         $context  Caller context.
+	 */
+	private static function may_decide( array $record, ?WP_Agent_Pending_Action_Handler $handler, WP_Agent_Approval_Decision $decision, WP_Agent_Resolution_Actor $actor, array $payload, array $context ): bool {
+		$person  = self::person_id( $actor );
+		$allowed = $person > 0 && ( $record['user_id'] === $person || current_user_can( 'manage_options' ) );
+		/**
+		 * Filters whether an authenticated actor may decide an action in the built-in store.
+		 *
+		 * Only true allows. An actor that isn't a signed-in person can be allowed
+		 * only for a kind that has a handler.
+		 *
+		 * @param bool                       $allowed  Whether the action was raised for this person, or they can manage the site.
+		 * @param WP_Agent_Pending_Action    $action   Action.
+		 * @param WP_Agent_Approval_Decision $decision Decision.
+		 * @param WP_Agent_Resolution_Actor  $actor    Authenticated actor.
+		 * @param array                      $payload  Untrusted decision payload.
+		 * @param array                      $context  Untrusted caller context.
+		 */
+		$allowed = apply_filters( 'agents_pending_action_can_resolve', $allowed, $record['action'], $decision, $actor, $payload, $context );
+
+		// A held call runs as the current user, so ask again who that is now that callbacks have run.
+		return true === $allowed && ( null !== $handler || self::person_id( $actor ) > 0 );
+	}
+
+	/**
+	 * Name the actor for the audit trail.
+	 *
+	 * @param WP_Agent_Resolution_Actor $actor Authenticated actor.
+	 * @return string|null `user:<id>` for a person, otherwise `<actor_type>:<actor_key>`. Null when unknown.
+	 */
+	private static function resolver_id( WP_Agent_Resolution_Actor $actor ): ?string {
+		$person = self::person_id( $actor );
+		if ( $person > 0 ) {
+			return 'user:' . $person;
+		}
+		$type = trim( (string) $actor->actor_type );
+		$key  = trim( (string) $actor->actor_key );
+		return '' === $type || '' === $key ? null : $type . ':' . $key;
+	}
+
+	/**
+	 * Whether the actor is the agent that staged the action, rather than someone using that agent.
+	 *
+	 * @param WP_Agent_Resolution_Actor $actor  Authenticated actor.
+	 * @param WP_Agent_Pending_Action   $action Action.
+	 */
+	private static function is_staging_agent( WP_Agent_Resolution_Actor $actor, WP_Agent_Pending_Action $action ): bool {
+		return null !== $action->get_agent()
+			&& $action->get_agent() === $actor->effective_agent_id
+			&& ( $actor->autonomous || WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $actor->auth_source );
+	}
+
+	/**
 	 * Record a rejection, then tell the handler. Nothing is applied.
 	 *
 	 * @param WP_Agent_Pending_Action              $action   Action.
@@ -145,12 +207,12 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 	 * @param array<mixed>                         $context  Caller context.
 	 */
 	private function reject( WP_Agent_Pending_Action $action, WP_Agent_Approval_Decision $decision, ?WP_Agent_Pending_Action_Handler $handler, string $resolver, array $metadata, array $payload, array $context ): mixed {
+		if ( null === $handler ) {
+			return $this->store->record_resolution( $action->get_action_id(), $decision, $resolver, null, null, $metadata ) ? null : $this->lost_claim_error( $action->get_action_id() );
+		}
 		$claim = $this->store->claim( $action->get_action_id(), WP_Agent_Pending_Action_Status::REJECTED, $resolver, $metadata );
 		if ( null === $claim ) {
 			return $this->lost_claim_error( $action->get_action_id() );
-		}
-		if ( null === $handler ) {
-			return null;
 		}
 
 		unset( $context['receipt'] );
@@ -161,7 +223,7 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 			$result = null;
 			$error  = '' !== $thrown->getMessage() ? $thrown->getMessage() : get_class( $thrown );
 		}
-		$this->store->finish( $claim, WP_Agent_Pending_Action_Status::REJECTED, null === $error ? $result : null, $error, $metadata );
+		$this->store->finish( $claim, WP_Agent_Pending_Action_Status::REJECTED, null === $error ? $result : null, $error, $metadata, $decision );
 		return null === $error ? $result : new \WP_Error( 'agents_pending_action_reject_handler_failed', 'The action was rejected, but its handler failed: ' . $error, array( 'status' => 500 ) );
 	}
 
