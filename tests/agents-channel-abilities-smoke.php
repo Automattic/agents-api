@@ -15,6 +15,7 @@ if ( ! extension_loaded( 'pdo_sqlite' ) ) {
 
 require_once __DIR__ . '/fixtures/conversation-sqlite.php';
 
+function get_userdata( int $id ): object { return (object) array( 'ID' => $id, 'display_name' => 'Person ' . $id ); }
 function current_user_can( string $cap ): bool {
 	return ( 'read' === $cap && get_current_user_id() > 0 ) || ( 1 === get_current_user_id() && 'manage_options' === $cap );
 }
@@ -309,7 +310,9 @@ $assert( 'agents_member_invalid_policy', $run( 'update-member', $session_scope +
 $GLOBALS['channel_smoke_user'] = 2;
 $GLOBALS['channel_smoke_links'][2][] = array( 'connector' => 'discord', 'external_user_id' => $author );
 $assert( 'permission_denied', $run( 'update-member', $session_scope + $set_a ), 'linked reader cannot change membership' );
-$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ) ) ), $run( 'list-members', $session_scope )['members'], 'linked reader sees policy merged across all four levels' );
+$listed = $run( 'list-members', $session_scope );
+$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ), 'name' => 'Bot A', 'overrides' => array( 'respond' => 'mention' ) ) ), $listed['members'], 'linked reader sees the policy merged across all four levels, and what this session sets' );
+$assert( false, $listed['can_update'], 'linked reader is told they cannot change members' );
 $solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
 $solo_scope = $member_scope( 'session', $solo['session_id'] );
 $assert( 'always', $run( 'list-members', $solo_scope )['members'][0]['policy']['respond'], 'empty 1:1 session defaults to always' );
@@ -322,8 +325,10 @@ $assert( 'agents_conversation_session_forbidden', $run( 'append-conversation-ses
 $GLOBALS['channel_smoke_user'] = 2;
 $run( 'update-member', $solo_scope + array( 'operation' => 'set', 'member' => 'user:3' ) );
 $run( 'update-member', $solo_scope + $set_a + array( 'policy' => array( 'respond' => 'mention' ) ) );
+$assert( true, $run( 'list-members', $solo_scope )['can_update'], 'owner is told they can change members' );
 $solo_members = $run( 'list-members', $solo_scope )['members'];
 $assert( array( 'agent:bot-a', 'user:3' ), array_column( $solo_members, 'member' ), 'updating policy preserves member insertion order' );
+$assert( array( 'Bot A', 'Person 3' ), array_column( $solo_members, 'name' ), 'members have the names people see' );
 $assert( 'mention', $solo_members[0]['policy']['respond'], 'set replaces the stored policy' );
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( $solo_members, $run( 'list-members', $solo_scope )['members'], 'user membership grants private member-list access' );

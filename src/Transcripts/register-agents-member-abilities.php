@@ -36,21 +36,24 @@ add_action(
 		$list      = array(
 			'type'  => 'array',
 			'items' => agents_channel_object_schema( array(
-				'member' => $member,
-				'policy' => $policy,
+				'member'    => $member,
+				'name'      => array( 'type' => 'string' ),
+				'policy'    => $policy,
+				'overrides' => $policy,
 			), array( 'member' ) ),
 		);
 		$abilities = array(
 			'agents/list-members'  => array(
 				'label'            => 'List Conversation Members',
-				'description'      => 'List the ordered members and effective agent response policies for a session or channel, and the pause that applies to it.',
+				'description'      => 'List the ordered members of a session or channel with their names, each agent\'s effective response policy and the overrides set at this scope, the pause that applies, and whether the caller can update members.',
 				'input_schema'     => agents_channel_object_schema( $base, array( 'scope' ) ),
 				'output_schema'    => agents_channel_object_schema(
 					array(
-						'members' => $list,
-						'pause'   => agents_pause_schema(),
+						'members'    => $list,
+						'pause'      => agents_pause_schema(),
+						'can_update' => array( 'type' => 'boolean' ),
 					),
-					array( 'members', 'pause' )
+					array( 'members', 'pause', 'can_update' )
 				),
 				'execute_callback' => __NAMESPACE__ . '\\agents_list_members',
 			),
@@ -222,11 +225,36 @@ function agents_list_members( array $input ): array|\WP_Error {
 	if ( null === $members ) {
 		return agents_member_store_unavailable();
 	}
+	$local = $store->local_members( $context['scope']['type'], $context['scope']['id'] );
+	if ( null === $local ) {
+		return agents_member_store_unavailable();
+	}
+	foreach ( $members as $index => $entry ) {
+		$name = agents_member_name( $entry['member'] );
+		if ( '' !== $name ) {
+			$members[ $index ]['name'] = $name;
+		}
+		if ( ! empty( $local[ $entry['member'] ] ) ) {
+			$members[ $index ]['overrides'] = $local[ $entry['member'] ];
+		}
+	}
 	$pause = ( new WP_Agent_Conversation_Pause_Store() )->resolve( $scopes );
 	return false === $pause ? agents_pause_store_unavailable() : array(
-		'members' => $members,
-		'pause'   => $pause,
+		'members'    => $members,
+		'pause'      => $pause,
+		'can_update' => WP_Agent_Conversation_Member_Store::enabled() && agents_member_write_permission( $input ),
 	);
+}
+
+/** The name people see for a member, or an empty string when the site doesn't know it. */
+function agents_member_name( string $member ): string {
+	list( $type, $id ) = explode( ':', $member, 2 );
+	if ( 'user' === $type ) {
+		$user = get_userdata( (int) $id );
+		return $user ? $user->display_name : '';
+	}
+	$agent = wp_get_agent( $id );
+	return $agent ? $agent->get_label() : '';
 }
 
 /**
