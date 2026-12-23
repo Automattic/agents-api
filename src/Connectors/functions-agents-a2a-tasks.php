@@ -9,6 +9,7 @@ namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Cpt_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
@@ -409,7 +410,8 @@ function agents_a2a_list_task_sessions( array $input, array &$channels ): array|
 
 				$channels[ $id ] = $channel;
 				$scopes[]        = $input + array(
-					'session_owner' => array(
+					'include_unassigned' => true,
+					'session_owner'      => array(
 						'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
 						'key'  => (string) $id,
 					),
@@ -421,6 +423,7 @@ function agents_a2a_list_task_sessions( array $input, array &$channels ): array|
 	}
 
 	$sessions = array();
+	$members  = array();
 	foreach ( $scopes as $scope ) {
 		if ( isset( $scope['session_owner'] ) && ! agents_conversation_sessions_permission( $scope ) ) {
 			continue;
@@ -442,7 +445,11 @@ function agents_a2a_list_task_sessions( array $input, array &$channels ): array|
 			foreach ( $rows as $row ) {
 				$session = agents_conversation_sessions_array_value( $row );
 				$id      = $session['session_id'] ?? null;
-				if ( is_string( $id ) && '' !== $id && ( $session['agent_slug'] ?? null ) === $input['agent'] ) {
+				if ( ! is_string( $id ) || '' === $id ) {
+					continue;
+				}
+				$slug = $session['agent_slug'] ?? '';
+				if ( $slug === $input['agent'] || ( '' === $slug && agents_a2a_is_conversation_member( agents_api_scalar_to_string( $input['agent'] ), $session, $members ) ) ) {
 					$sessions[ $id ] = $session;
 				}
 			}
@@ -457,6 +464,25 @@ function agents_a2a_list_task_sessions( array $input, array &$channels ): array|
 		return 0 !== $order ? $order : strcmp( agents_api_scalar_to_string( $b['session_id'] ), agents_api_scalar_to_string( $a['session_id'] ) );
 	} );
 	return $sessions;
+}
+
+/**
+ * Whether an agent is a member of a channel conversation that wasn't started with an agent.
+ *
+ * @param string              $agent   Agent slug.
+ * @param array<string,mixed> $session Canonical session summary.
+ * @param array<string,bool>  $members Request-local answers by channel ID.
+ */
+function agents_a2a_is_conversation_member( string $agent, array $session, array &$members ): bool {
+	$owner = agents_conversation_sessions_row_owner( $session );
+	$store = new WP_Agent_Conversation_Member_Store();
+	if ( null === $owner || WP_Agent_Channel_Owner_Access::OWNER_TYPE !== $owner['type'] || ! WP_Agent_Conversation_Member_Store::enabled() || ! $store->maybe_install_schema() ) {
+		return false;
+	}
+	$member                     = 'agent:' . $agent;
+	$members[ $owner['key'] ] ??= in_array( $member, array_column( $store->resolve( WP_Agent_Conversation_Member_Store::scopes( $owner ) ) ?? array(), 'member' ), true );
+	// An agent can also be added to one conversation only.
+	return $members[ $owner['key'] ] || isset( $store->local_members( 'session', agents_api_scalar_to_string( $session['session_id'] ) )[ $member ] );
 }
 
 /**

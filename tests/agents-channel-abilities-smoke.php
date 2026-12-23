@@ -664,6 +664,21 @@ $assert( 'permission_denied', $run( 'chat', $people_chat + array( 'message' => '
 $GLOBALS['channel_smoke_user'] = 1;
 $assert( 'agents_chat_agent_required', $run( 'chat', array( 'message' => 'Hi' ) ), 'outside a channel thread a message needs an agent' );
 
+// ListTasks shows a channel conversation without an agent to the agents that are in it.
+$listed = static fn( string $agent ): ?array => array_column( agents_a2a_list_tasks( array( 'agent' => $agent ), null, 100, 0, 1 )['tasks'], null, 'id' )[ $people_thread['session_id'] ] ?? null;
+$assert( array( null, null ), array( $listed( 'bot-b' ), $listed( 'bot-c' ) ), 'agents outside the channel don’t list it' );
+$run( 'update-member', $people_scope + array( 'member' => 'agent:bot-b', 'operation' => 'set' ) );
+$run( 'update-member', $member_scope( 'session', $people_thread['session_id'] ) + array( 'member' => 'agent:bot-c', 'operation' => 'set' ) );
+foreach ( array( 'bot-b' => 'the channel', 'bot-c' => 'the conversation' ) as $agent => $where ) {
+	$task = $listed( $agent );
+	$assert( array( (string) $people['id'], 1 ), array( $task['metadata']['channel']['id'] ?? null, count( $task['history'] ?? array() ) ), "an agent in $where lists it with its channel" );
+}
+$own_thread = $run( 'create-conversation-session', array( 'agent' => 'bot-a', 'session_owner' => array( 'type' => 'channel', 'key' => (string) $people['id'] ) ) )['session'];
+$assert( false, in_array( $own_thread['session_id'], array_column( agents_a2a_list_tasks( array( 'agent' => 'bot-b' ), null, 100, 0, 0 )['tasks'], 'id' ), true ), 'another agent’s conversation stays out of the list' );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( null, $listed( 'bot-b' ), 'someone who isn’t in the channel doesn’t list it' );
+$GLOBALS['channel_smoke_user'] = 1;
+
 // Pausing: messages are kept, nobody answers, and the thread's own members can do it.
 $thread_pause = $member_scope( 'session', $thread );
 $thread_chat = array( 'session_id' => $thread, 'agent' => 'bot-a' );

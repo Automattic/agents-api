@@ -415,6 +415,8 @@ function agents_list_conversation_sessions( array $input ) {
 	}
 	if ( isset( $input['agent'] ) ) {
 		$args['agent_slug'] = agents_conversation_sessions_string_value( $input['agent'] );
+		// Set by ListTasks, which checks who is in the conversations that have no agent.
+		$args['include_unassigned'] = true === ( $input['include_unassigned'] ?? false );
 	}
 	if ( isset( $input['context'] ) ) {
 		$args['context'] = agents_conversation_sessions_string_value( $input['context'] );
