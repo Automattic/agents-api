@@ -217,7 +217,7 @@ To return immediately with an accepted-pending run, an external handler returns 
 
 #### Agents that can't be reached
 
-When an integration can't reach the runtime it hands a turn to, it sets the run to `waiting_for_agent` with `agents/set-chat-run-status`. Deciding that an agent is unreachable is up to the integration. The run lets go of the chat: agents behind it in the chain answer, and new messages are routed as usual. Reporting it again changes nothing, and does not extend the time limit.
+When an integration can't reach the runtime it hands a turn to, it sets the run to `waiting_for_agent` with `agents/set-chat-run-status`. Deciding that an agent is unreachable is up to the integration. The run lets go of the chat: agents behind it in the chain answer, and new messages are routed as usual. Reporting it again changes nothing. The time limit counts from the first report, even if the agent comes back and drops out again.
 
 When the agent is back:
 

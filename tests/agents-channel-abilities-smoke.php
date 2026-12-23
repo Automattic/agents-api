@@ -528,11 +528,13 @@ $queue = false;
 $assert( 'Reply from bot-a', $run( 'chat', array( 'agent' => 'bot-a', 'session_id' => $one, 'message' => 'hello again' ) )['reply'] ?? null, 'a waiting run does not make a one-agent chat busy' );
 $assert( array( 'bot-a', 'bot-b', 'bot-a', 'bot-a' ), $called, 'a run that waits from the start hands on once' );
 
-// Nobody came back within a day.
+// The agent came back once and dropped out again, but never answered within a day.
 $offline = $wait();
+$status( $offline, 'running' );
 $state = AgentsAPI\AI\WP_Agent_Run_Control::state( 'agents_api_chat_run_control' );
 $state['runs'][ $offline['run_id'] ]['_waiting_until'] = time() - 1;
 AgentsAPI\AI\WP_Agent_Run_Control::save_state( 'agents_api_chat_run_control', $state );
+$status( $offline, 'waiting_for_agent' );
 $events = $run( 'list-chat-run-events', $of_run( $offline ) )['events'];
 $assert( 'The agent didn\'t answer within 24 hours.', end( $events )['message'] ?? null, 'a client watching the events sees that the agent did not answer' );
 $assert( array( 'TASK_STATE_FAILED', 'The agent didn\'t answer within 24 hours.' ), $task_status( $offline ), 'after 24 hours the run fails and says the agent did not answer' );

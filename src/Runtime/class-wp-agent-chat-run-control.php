@@ -1318,7 +1318,8 @@ class WP_Agent_Chat_Run_Control {
 						);
 					}
 					if ( self::STATUS_WAITING_FOR_AGENT === $next && $next !== $previous_status ) {
-						$run['_waiting_until'] = time() + self::WAITING_FOR_AGENT_SECONDS;
+						// Counted from the first wait, so an agent that keeps dropping out doesn't wait forever.
+						$run['_waiting_until'] ??= time() + self::WAITING_FOR_AGENT_SECONDS;
 					}
 
 					if ( isset( $run['_lease_seconds'] ) ) {
