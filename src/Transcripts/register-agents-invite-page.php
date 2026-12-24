@@ -80,6 +80,23 @@ function agents_send_invite_email( array $invite, string $token ): bool {
 }
 
 /**
+ * Whether this site makes accounts for people who accept an invite.
+ *
+ * @param array<string,mixed> $invite Stored invite.
+ * @phpstan-param AgentsChannelInvite $invite
+ */
+function agents_invite_makes_accounts( array $invite ): bool {
+	/**
+	 * Filter whether the invite page can create accounts. A host whose accounts
+	 * come from elsewhere turns this off, and the page asks people to log in.
+	 *
+	 * @param bool                $creates Whether the page creates accounts.
+	 * @param array<string,mixed> $invite  Invite, without its token.
+	 */
+	return '' !== $invite['role'] && user_can( $invite['invited_by'], 'create_users' ) && apply_filters( 'agents_api_invite_creates_accounts', true, agents_invite_output( $invite ) );
+}
+
+/**
  * Whether accepting may create an account: the invite is for one address that
  * has none, and its sender can create users.
  *
@@ -87,7 +104,7 @@ function agents_send_invite_email( array $invite, string $token ): bool {
  * @phpstan-param AgentsChannelInvite $invite
  */
 function agents_invite_can_create_account( array $invite ): bool {
-	return '' !== $invite['email'] && '' !== $invite['role'] && false === email_exists( $invite['email'] ) && user_can( $invite['invited_by'], 'create_users' );
+	return '' !== $invite['email'] && false === email_exists( $invite['email'] ) && agents_invite_makes_accounts( $invite );
 }
 
 /**
@@ -97,7 +114,7 @@ function agents_invite_can_create_account( array $invite ): bool {
  * @phpstan-param AgentsChannelInvite $invite
  */
 function agents_invite_takes_new_people( array $invite ): bool {
-	return '' === $invite['email'] && '' !== $invite['role'] && user_can( $invite['invited_by'], 'create_users' );
+	return '' === $invite['email'] && agents_invite_makes_accounts( $invite );
 }
 
 /**

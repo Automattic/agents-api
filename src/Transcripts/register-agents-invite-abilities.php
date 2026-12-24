@@ -68,7 +68,7 @@ add_action(
 					array(
 						'invite'     => $invite,
 						'token'      => $string,
-						'url'        => $string + array( 'description' => 'Page on this site where the person accepts.' ),
+						'url'        => $string + array( 'description' => 'Page on this site where the person accepts. Empty when the host sent its own invite, which the person accepts there.' ),
 						'email_sent' => array( 'type' => 'boolean' ),
 					),
 					array( 'invite', 'token', 'url', 'email_sent' )
@@ -276,11 +276,30 @@ function agents_create_invite( array $input ): array|\WP_Error {
 	if ( null === $created ) {
 		return agents_invite_store_unavailable();
 	}
+	$invite    = agents_invite_output( $created['invite'] );
+	$delivered = null;
+	if ( ! empty( $input['send_email'] ) ) {
+		/**
+		 * Filter how an invite reaches the person, for hosts that send their own invites.
+		 *
+		 * A host that sends one returns true, and calls agents_accept_invites_by_email()
+		 * once the person has joined the site. An error withdraws the invite and is
+		 * returned to the inviter. Null sends the email with this site's link.
+		 *
+		 * @param true|\WP_Error|null $delivered Whether the host sent its own invite.
+		 * @param array<string,mixed> $invite    Invite, without its token.
+		 */
+		$delivered = apply_filters( 'agents_api_deliver_invite', null, $invite );
+		if ( is_wp_error( $delivered ) ) {
+			$store->cancel( $created['invite']['id'] );
+			return $delivered;
+		}
+	}
 	return array(
-		'invite'     => agents_invite_output( $created['invite'] ),
+		'invite'     => $invite,
 		'token'      => $created['token'],
-		'url'        => agents_invite_url( $created['token'] ),
-		'email_sent' => ! empty( $input['send_email'] ) && agents_send_invite_email( $created['invite'], $created['token'] ),
+		'url'        => true === $delivered ? '' : agents_invite_url( $created['token'] ),
+		'email_sent' => true === $delivered || ( ! empty( $input['send_email'] ) && agents_send_invite_email( $created['invite'], $created['token'] ) ),
 	);
 }
 
@@ -327,9 +346,17 @@ function agents_cancel_invite( array $input ): array|\WP_Error {
 	if ( null === $invite || ! agents_user_can_invite( agents_invite_user_id( $input ), $invite['channel_id'], array(), '' ) ) {
 		return agents_invite_forbidden();
 	}
-	return $store->cancel( $invite['id'] )
-		? array( 'success' => true )
-		: new \WP_Error( 'agents_invite_not_pending', 'The invite was already accepted.', array( 'status' => 409 ) );
+	if ( ! $store->cancel( $invite['id'] ) ) {
+		return new \WP_Error( 'agents_invite_not_pending', 'The invite was already accepted.', array( 'status' => 409 ) );
+	}
+
+	/**
+	 * Fires after an invite is cancelled, so a host can withdraw the one it sent.
+	 *
+	 * @param array<string,mixed> $invite Cancelled invite, without its token.
+	 */
+	do_action( 'agents_api_invite_cancelled', agents_invite_output( $invite ) );
+	return array( 'success' => true );
 }
 
 /**
@@ -375,9 +402,40 @@ function agents_accept_invite_as( \WP_User $user, string $token ): array|\WP_Err
 		return agents_invite_store_unavailable();
 	}
 	$invite = $store->find_by_token( $token );
-	if ( null === $invite ) {
-		return agents_invite_invalid();
+	return null === $invite ? agents_invite_invalid() : agents_accept_stored_invite( $user, $invite, $store );
+}
+
+/**
+ * Accept every open invite sent to a person's email address.
+ *
+ * For hosts that send their own invites. The caller vouches that the person
+ * controls the address on their account.
+ *
+ * @param \WP_User $user Person who joined the site.
+ * @return int Number of invites accepted.
+ */
+function agents_accept_invites_by_email( \WP_User $user ): int {
+	$store = agents_invite_store();
+	if ( null === $store ) {
+		return 0;
 	}
+	$accepted = 0;
+	foreach ( $store->pending_for_email( $user->user_email ) as $invite ) {
+		$accepted += is_wp_error( agents_accept_stored_invite( $user, $invite, $store ) ) ? 0 : 1;
+	}
+	return $accepted;
+}
+
+/**
+ * Accept a stored invite for one person.
+ *
+ * @param \WP_User                      $user   Person accepting.
+ * @param array<string,mixed>           $invite Stored invite.
+ * @param WP_Agent_Channel_Invite_Store $store  Invite store.
+ * @phpstan-param AgentsChannelInvite $invite
+ * @return array{channel_id:int,agents:list<string>}|\WP_Error
+ */
+function agents_accept_stored_invite( \WP_User $user, array $invite, WP_Agent_Channel_Invite_Store $store ): array|\WP_Error {
 	$id         = $invite['id'];
 	$channel_id = $invite['channel_id'];
 	$invited_by = $invite['invited_by'];

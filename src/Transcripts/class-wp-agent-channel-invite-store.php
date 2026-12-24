@@ -174,6 +174,16 @@ final class WP_Agent_Channel_Invite_Store {
 	}
 
 	/**
+	 * List the invites sent to one address that can still be accepted, oldest first.
+	 *
+	 * @param string $email Address.
+	 * @return list<AgentsChannelInvite>
+	 */
+	public function pending_for_email( string $email ): array {
+		return '' === $email ? array() : $this->rows( $this->db->prepare( 'SELECT * FROM %i WHERE LOWER(email) = %s AND parent_id = 0 AND accepted_by = 0 AND expires_gmt > %s ORDER BY id', $this->table_name(), strtolower( $email ), gmdate( 'Y-m-d H:i:s' ) ) );
+	}
+
+	/**
 	 * Delete an invite that can still be accepted, and the unused confirmations sent from it.
 	 *
 	 * @param int $id Invite ID.
