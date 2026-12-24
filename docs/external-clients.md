@@ -191,6 +191,18 @@ once, and every invite expires after `expires_in_days` (7 by
 default, 30 at most). See what is pending with `agents/list-invites`, and cancel
 with `agents/cancel-invite`.
 
+A host with its own accounts can send its own invites instead of this site's email:
+
+- Filter `agents_api_deliver_invite` to send one when `send_email` is set. Return `true`
+  once it is sent, a `WP_Error` to withdraw the invite, or `null` to send this site's email.
+  `url` is then empty, because the person accepts on the host.
+- Call `AgentsAPI\Core\Database\Chat\agents_accept_invites_by_email( $user )` when a person
+  joins the site. It accepts the open invites sent to their address, so call it only for an
+  address the person controls.
+- Use the `agents_api_invite_cancelled` action to withdraw the host's invite.
+- Return `false` from `agents_api_invite_creates_accounts` to stop the invite page from
+  creating accounts on the site.
+
 Register an agent with `icon_url` (an HTTP or HTTPS image URL) to give it an
 avatar. The card publishes it as `iconUrl`, and clients can show it next to the
 agent's name.

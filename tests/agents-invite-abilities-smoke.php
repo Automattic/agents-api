@@ -182,4 +182,25 @@ $assert( array( true, false ), array( $as( ALICE, 'revoke-agent-access', $all )[
 $as( ALICE, 'grant-agent-access', $all );
 $assert( true, $can( DAVE, 'greeter' ), 'and gives it back' );
 
+// A host sends its own invites, and says when the person has joined the site.
+$GLOBALS['smoke_roles'][7] = 'subscriber';
+$hosted   = array( 'email' => 'User7@example.com', 'send_email' => true ) + $offer;
+$delivery = true;
+$withdrawn = array();
+add_filter( 'agents_api_deliver_invite', static function () use ( &$delivery ) { return $delivery; } );
+add_action( 'agents_api_invite_cancelled', static function ( array $invite ) use ( &$withdrawn ): void { $withdrawn[] = $invite['email']; } );
+$join = static fn (): int => AgentsAPI\Core\Database\Chat\agents_accept_invites_by_email( new WP_User( 7 ) );
+$sent = $as( ALICE, 'create-invite', $hosted );
+$assert( array( true, '' ), array( $sent['email_sent'], $sent['url'] ), 'the host sends the invite in place of this site' );
+$as( ALICE, 'cancel-invite', $sent['invite'] );
+$assert( array( array( 'User7@example.com' ), 0, array() ), array( $withdrawn, $join(), $channels( 7 ) ), 'the host hears of a cancelled invite, which gives nothing' );
+$as( ALICE, 'create-invite', $hosted );
+$assert( array( 1, array( $open, $team ), true ), array( $join(), $channels( 7 ), isset( $grants->grants['helper7'] ) ), 'joining the site brings the invited channel and agent' );
+$as( ALICE, 'update-member', array( 'scope' => array( 'type' => 'channel', 'id' => (string) $team ), 'operation' => 'remove', 'member' => 'user:7' ) );
+$assert( array( 0, array( $open ) ), array( $join(), $channels( 7 ) ), 'joining again restores nothing' );
+$open_invites = static fn (): int => count( $as( ALICE, 'list-invites', $offer )['invites'] );
+$before       = $open_invites();
+$delivery     = new WP_Error( 'host_refused', '' );
+$assert( array( 'host_refused', $before ), array( $as( ALICE, 'create-invite', $hosted ), $open_invites() ), 'an invite the host cannot send is withdrawn' );
+
 agents_api_smoke_finish( 'agents-invite-abilities', $failures, $passes );
