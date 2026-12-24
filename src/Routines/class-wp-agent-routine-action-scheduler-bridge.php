@@ -79,7 +79,9 @@
  *    mismatch on re-register.
  *  - Paused state: pause()/resume() maintain a durable paused-id list so
  *    {@see WP_Agent_Routine_Registry::reconcile()} can tell "unscheduled
- *    on purpose" from "missing by drift".
+ *    on purpose" from "missing by drift". register() respects the list too,
+ *    so re-declaring a paused routine on the next request keeps it paused;
+ *    only resume() and unregister() clear the pause.
  *
  * @package AgentsAPI
  */
@@ -242,6 +244,9 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	/**
 	 * Register the routine's schedule with Action Scheduler.
 	 *
+	 * A paused routine stays paused: this returns false before requesting or
+	 * scheduling anything. Use {@see resume()} to clear the pause.
+	 *
 	 * Idempotent and cheap to call on every plugin boot, even for hundreds
 	 * of persisted routines: when the persisted schedule record's signature
 	 * (trigger type plus interval seconds or cron expression — exactly what
@@ -264,21 +269,22 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	 * @return bool True when a schedule is in place (freshly registered,
 	 *             already matching the record, or being scheduled right now
 	 *             by the concurrent process that holds this routine's lock);
-	 *             false on no-op due to Action Scheduler being unavailable
-	 *             or the schedule call failing.
+	 *             false when the routine is paused, Action Scheduler is
+	 *             unavailable, or the schedule call fails.
 	 */
 	public function register( WP_Agent_Routine $routine ): bool {
+		if ( $this->is_paused( $routine->get_id() ) ) {
+			return false;
+		}
+
 		/**
 		 * Fires whenever the backend would schedule a routine, regardless
 		 * of whether Action Scheduler is loaded. Custom schedulers can
-		 * hook this to take over.
+		 * hook this to take over. Does not fire for a paused routine.
 		 *
 		 * @param WP_Agent_Routine $routine
 		 */
 		do_action( 'wp_agent_routine_schedule_requested', $routine );
-
-		// Registration implies the routine is active.
-		self::set_paused( $routine->get_id(), false );
 
 		if ( ! $this->is_available() ) {
 			return false;
@@ -430,7 +436,8 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	/**
 	 * Cancel the recurring/cron schedule without removing the routine from
 	 * the registry. The pause is recorded durably so
-	 * {@see WP_Agent_Routine_Registry::reconcile()} does not re-enqueue a
+	 * neither {@see register()} on a later request nor
+	 * {@see WP_Agent_Routine_Registry::reconcile()} re-enqueues a
 	 * deliberately-paused routine.
 	 */
 	public function pause( string $routine_id ): void {
@@ -446,12 +453,13 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	}
 
 	/**
-	 * Re-establish the recurring/cron schedule for a previously-paused
-	 * routine. Idempotent — calling on a routine whose schedule is still
+	 * Clear the pause and re-establish the recurring/cron schedule for a
+	 * previously-paused routine. Idempotent — calling on a routine whose schedule is still
 	 * active simply re-registers (the underlying register call is itself a
 	 * no-op when the schedule is unchanged).
 	 */
 	public function resume( WP_Agent_Routine $routine ): bool {
+		self::set_paused( $routine->get_id(), false );
 		return $this->register( $routine );
 	}
 
