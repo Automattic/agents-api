@@ -705,6 +705,10 @@ function agents_list_accessible_agents_output_schema(): array {
 						'slug'         => array( 'type' => 'string' ),
 						'label'        => array( 'type' => 'string' ),
 						'description'  => array( 'type' => 'string' ),
+						'avatar_url'   => array(
+							'type'        => 'string',
+							'description' => 'Address of the agent\'s picture. Empty when it has none.',
+						),
 						'human_facing' => array( 'type' => 'boolean' ),
 						'meta'         => array( 'type' => 'object' ),
 					),

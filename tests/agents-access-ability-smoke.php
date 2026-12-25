@@ -120,6 +120,7 @@ add_action(
 			array(
 				'label'        => 'Editor Agent',
 				'description'  => 'Edits posts.',
+				'icon_url'     => 'https://example.test/editor.png',
 				'human_facing' => true,
 				'meta'         => array( 'source_plugin' => 'tests' ),
 			)
@@ -272,6 +273,7 @@ agents_api_smoke_assert_equals( true, $public_access['allowed'] ?? false, 'logge
 
 $ability_list = AgentsAPI\AI\Auth\agents_list_accessible_agents( array( 'workspace_id' => 'site:42' ) );
 agents_api_smoke_assert_equals( 'editor-agent', $ability_list['agents'][0]['slug'] ?? null, 'list-accessible ability returns granted registered agent', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'https://example.test/editor.png', '' ), array_column( $ability_list['agents'], 'avatar_url' ), 'accessible agents list includes pictures', $failures, $passes );
 $listed = array_column( $ability_list['agents'], 'human_facing', 'slug' );
 agents_api_smoke_assert_equals( array( true, false ), array( $listed['editor-agent'] ?? null, $listed['public-agent'] ?? null ), 'accessible agents list includes discovery flags', $failures, $passes );
 

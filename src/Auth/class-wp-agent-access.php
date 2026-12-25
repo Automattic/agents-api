@@ -191,6 +191,7 @@ if ( ! class_exists( 'WP_Agent_Access' ) ) {
 				'slug'         => $agent->get_slug(),
 				'label'        => $agent->get_label(),
 				'description'  => $agent->get_description(),
+				'avatar_url'   => $agent->get_icon_url(),
 				'human_facing' => $agent->is_human_facing(),
 				'meta'         => $agent->get_meta(),
 			);
