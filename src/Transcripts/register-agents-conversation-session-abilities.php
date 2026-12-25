@@ -1288,7 +1288,7 @@ function agents_conversation_session_owner_schema(): array {
 function agents_conversation_sessions_create_input_schema(): array {
 	$schema = agents_conversation_sessions_list_input_schema();
 	if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) ) {
-		$schema['properties']['metadata'] = array(
+		$schema['properties']['metadata']   = array(
 			'type'                 => 'object',
 			'description'          => 'Optional JSON-serializable session metadata. Product-specific fields should live under namespaced keys so the generic session schema remains runtime-neutral.',
 			'additionalProperties' => true,
