@@ -647,6 +647,9 @@ function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write
 		? agents_chat_jsonrpc_task( $task_id, $context_id ?? $task_id, 'failed' )
 		: agents_chat_jsonrpc_task_from_output( $output, $input );
 	$context_id = $task['contextId'];
+	if ( is_wp_error( $output ) && '' !== $output->get_error_message() ) {
+		$task['status']['message'] = agents_chat_jsonrpc_agent_message( $output->get_error_message(), $task_id, $context_id, $task_id . '-status' );
+	}
 	if ( ! $stream->started ) {
 		$send( agents_chat_jsonrpc_task( $task_id, $context_id, 'submitted' ) );
 		$stream->started = true;

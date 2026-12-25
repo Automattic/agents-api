@@ -339,8 +339,14 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		}
 	}
 
-	$fail = static function () use ( $run_id, $run_context, $pending_ingress, $previous ): void {
-		WP_Agent_Chat_Run_Control::finish_run( $run_id, WP_Agent_Chat_Run_Control::STATUS_FAILED, $run_context['workspace'] );
+	$fail = static function ( ?\WP_Error $error = null ) use ( $run_id, $run_context, $pending_ingress, $previous ): void {
+		$failure = null === $error ? array() : array(
+			'failure' => array(
+				'code'    => $error->get_error_code(),
+				'message' => $error->get_error_message(),
+			),
+		);
+		WP_Agent_Chat_Run_Control::finish_run( $run_id, WP_Agent_Chat_Run_Control::STATUS_FAILED, $run_context['workspace'], $failure );
 		if ( null !== $pending_ingress || null !== $previous ) {
 			agents_chat_drain_pending( $run_id, $run_context['workspace'] );
 		}
@@ -366,7 +372,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	}
 
 	if ( is_wp_error( $result ) ) {
-		$fail();
+		$fail( $result );
 
 		/** This action is documented on agents_chat_dispatch. */
 		do_action( 'agents_chat_dispatch_failed', $result->get_error_code(), $input );
