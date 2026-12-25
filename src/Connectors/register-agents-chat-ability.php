@@ -660,7 +660,7 @@ function agents_chat_input_schema(): array {
 			),
 			'history'               => array(
 				'type'        => 'array',
-				'description' => 'Optional caller-supplied text backscroll for stateless execution. An authoritative conversation store takes precedence when configured.',
+				'description' => 'Optional caller-supplied text backscroll, used when session_id names no saved session. A saved session takes precedence.',
 				'default'     => array(),
 				'items'       => array(
 					'type'       => 'object',

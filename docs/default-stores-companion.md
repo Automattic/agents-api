@@ -4,7 +4,23 @@ Issues: https://github.com/Automattic/agents-api/issues/78, https://github.com/A
 
 `agents-api` remains the canonical substrate for contracts, value objects, and provider-neutral runtime seams. Concrete persistence policy belongs outside this repository unless the policy itself becomes a generic contract.
 
-The approval store is separate from this proposal and on by default. See
+## Current default
+
+A site with at least one registered agent saves its conversations in the
+[table backend](#table-backend-614), so an agent can be talked to as soon as it
+exists. A site without agents gets no tables. A host store on
+`wp_agent_conversation_store` always wins, at any priority. To save nothing:
+
+```php
+add_filter( 'agents_api_enable_default_conversation_store', '__return_false' );
+```
+
+A caller that keeps the conversation itself can still send it as `history` in
+`agents/chat`. It is used when there is no saved session to continue.
+
+The decision below is the original one for #235, when the store was opt-in.
+
+The approval store is separate from this proposal and also on by default. See
 [Built-in approval store](connectors-workflows-operations.md#built-in-approval-store).
 
 ## Decision (resolves #235): opt-in default conversation store in canonical
@@ -55,8 +71,8 @@ the substrate does not become a product runtime.
 
 ### Table backend (#614)
 
-The filter selects one of two built-in backends by name. Any other value, including
-`true`, registers no store.
+The filter selects one of two built-in backends by name, and `'table'` is the default
+on sites with agents. Any other value, including `true`, registers no store.
 
 | Value | Store | Storage |
 |---|---|---|
@@ -67,7 +83,7 @@ The table backend keeps agent transcripts out of `wp_posts`. Content restores, s
 and stats tooling that read posts then leave sessions alone, and transcripts are plain
 JSON columns with no KSES pass. It honors the same contracts, return shapes,
 undecodable-row result and fallback priority as the post-type store. Its schema is
-installed through `dbDelta` only when `'table'` is selected, and is tracked by the
+installed through `dbDelta` only when the table backend is selected or used by default, and is tracked by the
 `agents_api_sessions_schema_version` option. The lock is one conditional `UPDATE`.
 
 On upgrade from longtext transcripts, new sessions use message rows immediately.

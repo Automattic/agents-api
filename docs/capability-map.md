@@ -98,7 +98,7 @@ filter, so a consumer plugs in its own backend without forking:
 | `wp_agent_task_run_status_handler` | Task run status backend |
 | `wp_agent_task_run_cancel_handler` | Task cancellation backend |
 | `agents_api_execution_principal` | How the current principal is resolved |
-| `agents_api_enable_default_conversation_store` | Opt in to the built-in WordPress-native conversation store |
+| `agents_api_enable_default_conversation_store` | Choose the built-in conversation store (`'table'`, the default on sites with agents, or `'posts'`), or turn it off |
 
 The built-in approval store also fires actions a consumer can listen to (see
 [Built-in approval store](connectors-workflows-operations.md#built-in-approval-store)):

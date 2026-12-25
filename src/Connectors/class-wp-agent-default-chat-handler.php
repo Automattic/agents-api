@@ -209,7 +209,8 @@ class WP_Agent_Default_Chat_Handler {
 				}
 			}
 		}
-		if ( ! $store instanceof WP_Agent_Conversation_Store && is_array( $input['history'] ?? null ) ) {
+		if ( null === $loaded && is_array( $input['history'] ?? null ) ) {
+			// Nothing saved to continue from, so the caller's own copy is all there is.
 			$messages = self::stateless_history( $input['history'] );
 		}
 
@@ -1267,7 +1268,7 @@ class WP_Agent_Default_Chat_Handler {
 	}
 
 	/**
-	 * Normalize caller history for a store-less turn.
+	 * Normalize caller history for a turn with no saved conversation.
 	 *
 	 * @param array<mixed> $history Raw caller history.
 	 * @return array<int,array<string,mixed>> Canonical text messages.

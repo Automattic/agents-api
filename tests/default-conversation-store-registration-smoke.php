@@ -165,7 +165,8 @@ function smoke_resolve( $selection ): array {
 	);
 }
 
-echo "\n[1] Disabled by default:\n";
+$defaults = $GLOBALS['__hooks']['wp_agent_conversation_store'];
+echo "\n[1] Nothing without an agent or a selection:\n";
 $resolved = smoke_resolve( false );
 smoke_assert( null, $resolved['store'], 'false registers no store', $failures, $passes );
 smoke_assert( false, $resolved['post_type'], 'false registers no post type', $failures, $passes );
@@ -241,6 +242,44 @@ foreach ( array( "'posts'" => 'posts', "'table'" => 'table' ) as $label => $sele
 $GLOBALS['__hooks']['wp_agent_conversation_store'] = array( 5 => $GLOBALS['__hooks']['wp_agent_conversation_store'][5] );
 add_filter( 'wp_agent_conversation_store', static fn( $store ) => $host, 1 );
 smoke_assert( $host, smoke_resolve( 'table' )['store'], 'an earlier host store is not replaced by the fallback', $failures, $passes );
+
+echo "\n[4b] A site with agents saves conversations without selecting a store:\n";
+function did_action( string $hook ): int {
+	return 'init' === $hook ? 1 : 0;
+}
+class WP_Agents_Registry {
+	public static array $agents = array();
+	public static function get_instance(): self {
+		return new self();
+	}
+	public function get_all_registered(): array {
+		return self::$agents;
+	}
+}
+remove_all_filters( 'agents_api_enable_default_conversation_store' );
+$agents = array( 'bot' => (object) array() );
+$cases  = array(
+	'no agents'                      => array( array(), null, null, null, '' ),
+	'agents'                         => array( $agents, null, null, WP_Agent_Table_Conversation_Store::class, 'table' ),
+	'agents, turned off'             => array( $agents, false, null, null, '' ),
+	'agents, posts selected'         => array( $agents, 'posts', null, WP_Agent_Cpt_Conversation_Store::class, 'posts' ),
+	'agents, host store if none set' => array( $agents, null, static fn( $store ) => $store ?? $host, get_class( $host ), '' ),
+);
+foreach ( $cases as $label => list( $registered, $selection, $host_filter, $class, $backend ) ) {
+	WP_Agents_Registry::$agents = $registered;
+	remove_all_filters( 'agents_api_enable_default_conversation_store' );
+	if ( null !== $selection ) {
+		add_filter( 'agents_api_enable_default_conversation_store', static fn() => $selection );
+	}
+	$GLOBALS['__hooks']['wp_agent_conversation_store'] = $defaults;
+	if ( null !== $host_filter ) {
+		add_filter( 'wp_agent_conversation_store', $host_filter, 20 );
+	}
+	$store = apply_filters( 'wp_agent_conversation_store', null );
+	smoke_assert( $class, is_object( $store ) ? get_class( $store ) : null, "{$label}: store", $failures, $passes );
+	smoke_assert( $backend, AgentsAPI\Core\Database\Chat\agents_api_default_conversation_store_backend(), "{$label}: backend", $failures, $passes );
+}
+$GLOBALS['__hooks']['wp_agent_conversation_store'] = $defaults;
 
 echo "\n[5] Session posts are not reachable through post capabilities:\n";
 smoke_resolve( 'posts' );
