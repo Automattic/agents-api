@@ -1099,6 +1099,14 @@ namespace {
 	agents_api_smoke_assert_equals( array( 'Authoritative stored answer', 'Current stored question' ), array_column( $history_turns[1] ?? array(), 'content' ), 'authoritative store history replaces caller-supplied backscroll', $failures, $passes );
 	agents_api_smoke_assert_equals( 'assistant', $history_turns[1][0]['role'] ?? null, 'legacy unattributed replies remain assistant turns for the starting agent', $failures, $passes );
 	unset( $principal_store->sessions['stored-history-session'] );
+	AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute(
+		array(
+			'agent'   => 'history-brain',
+			'message' => 'Next question',
+			'history' => array( array( 'role' => 'assistant', 'content' => 'Kept by the caller' ) ),
+		)
+	);
+	agents_api_smoke_assert_equals( array( 'Kept by the caller', 'Next question' ), array_column( $history_turns[2] ?? array(), 'content' ), 'a caller that keeps the conversation itself is still understood when the site has a store', $failures, $passes );
 	$runtime_principal = \AgentsAPI\AI\WP_Agent_Execution_Principal::runtime(
 		'contained-runtime',
 		'kitchen-brain',

@@ -332,8 +332,8 @@ same context; a terminal task cannot be continued (`UnsupportedOperationError`,
 `-32004`). Context ids accept up to 128 ASCII letters, digits, `_`, `.`, `:`,
 and `-` (`pending:` is reserved). Contexts are checked against the calling
 principal, workspace, and target agent.
-Enable a durable store (e.g. `add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' );`).
-The bundled table and posts stores implement `WP_Agent_Named_Conversation_Store`;
+Contexts need a durable store. A site with agents uses the bundled table store
+unless it supplies its own or turns that off. The bundled table and posts stores implement `WP_Agent_Named_Conversation_Store`;
 custom stores implement that interface to support client-chosen ids.
 
 Call `GetTask` with `params: {"id":"<task-id>"}` on the same endpoint to

@@ -23,8 +23,7 @@ final class WP_Agent_Conversation_Member_Store {
 	}
 
 	/**
-	 * The member store ships dormant, like the default conversation and channel
-	 * stores: it exists only on sites that opted into the table backend.
+	 * Members are kept only on sites that use the table backend, like channels.
 	 */
 	public static function enabled(): bool {
 		return 'table' === agents_api_default_conversation_store_backend();

@@ -1,21 +1,24 @@
 <?php
 /**
- * Opt-in registration for the built-in default conversation stores.
+ * Registration for the built-in conversation stores.
  *
- * The substrate ships two store classes dormant. A consumer picks one with a
- * single filter:
+ * A site with agents saves their conversations in the table store unless the
+ * host supplies its own store. One filter picks another store or none:
  *
  *     // wp_posts + wp_postmeta (the `agents_api_session` post type).
  *     add_filter( 'agents_api_enable_default_conversation_store', fn() => 'posts' );
  *
- *     // One per-site `{$wpdb->prefix}agents_api_sessions` table.
+ *     // Per-site `{$wpdb->prefix}agents_api_*` tables, even before any agent is registered.
  *     add_filter( 'agents_api_enable_default_conversation_store', fn() => 'table' );
  *
- * The selected store is provided as a *fallback* on
- * `wp_agent_conversation_store` (priority 5), so a host store registered at the
- * default priority always wins. The post type is registered only for 'posts';
- * the table schema is installed only for 'table'. When not enabled (the
- * default) or any other value, no store, post type or schema is registered. The
+ *     // No built-in store.
+ *     add_filter( 'agents_api_enable_default_conversation_store', '__return_false' );
+ *
+ * A selected store is a fallback on `wp_agent_conversation_store` at priority 5,
+ * so a host store registered at the default priority always wins. The unselected
+ * default runs last, so it also gives way to a host that only adds a store when
+ * none exists. The post type is registered only for 'posts', and the schema is
+ * installed only while the table store is in use. The
  * capability mapping for session posts always applies, so posts left by an earlier
  * 'posts' selection stay owner-scoped.
  *
@@ -32,22 +35,49 @@ namespace AgentsAPI\Core\Database\Chat;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Selected built-in conversation store backend.
+ * Built-in conversation store backend in use.
  *
- * @return string 'posts', 'table', or '' when no built-in store is enabled.
+ * @return string 'posts', 'table', or '' when no built-in store is in use.
  */
 function agents_api_default_conversation_store_backend(): string {
 	if ( ! function_exists( 'apply_filters' ) ) {
 		return '';
 	}
-	$selected = apply_filters( 'agents_api_enable_default_conversation_store', '' );
-	if ( 'posts' === $selected ) {
-		return 'posts';
+	$selected = agents_api_selected_conversation_store_backend( '' );
+	if ( '' !== $selected || ! agents_api_site_has_agents() ) {
+		return $selected;
 	}
-	if ( 'table' === $selected ) {
-		return 'table';
+	// Nobody selected one, so the default applies unless the host has its own store.
+	return apply_filters( 'wp_agent_conversation_store', null, array() ) instanceof WP_Agent_Table_Conversation_Store ? 'table' : '';
+}
+
+/**
+ * Backend the site selected.
+ *
+ * @param string $fallback Backend when the site selects nothing.
+ * @return string 'posts', 'table', or ''.
+ */
+function agents_api_selected_conversation_store_backend( string $fallback ): string {
+	/**
+	 * Filters which built-in conversation store the site uses.
+	 *
+	 * @param mixed $backend 'posts', 'table', or any other value for none.
+	 */
+	$selected = apply_filters( 'agents_api_enable_default_conversation_store', $fallback );
+	return in_array( $selected, array( 'posts', 'table' ), true ) ? $selected : '';
+}
+
+/**
+ * Whether any agent is registered on this site.
+ *
+ * @return bool
+ */
+function agents_api_site_has_agents(): bool {
+	if ( ! class_exists( 'WP_Agents_Registry' ) || ! did_action( 'init' ) ) {
+		return false;
 	}
-	return '';
+	$registry = \WP_Agents_Registry::get_instance();
+	return null !== $registry && array() !== $registry->get_all_registered();
 }
 
 /**
@@ -89,22 +119,39 @@ function agents_api_migrate_conversation_session_posts( int $limit = WP_Agent_Ta
 	update_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION, $result['found'] < $limit ? 'done' : (string) $result['last_id'], true );
 }
 
+/**
+ * Install the table store's schemas and schedule its legacy transcript migration.
+ */
+function agents_api_install_conversation_tables(): void {
+	$table_store = new WP_Agent_Table_Conversation_Store();
+	if ( $table_store->maybe_install_schema() ) {
+		( new WP_Agent_Channel_Store() )->maybe_install_schema();
+		$table_store->schedule_legacy_transcript_migration();
+	}
+}
+
 if ( function_exists( 'add_action' ) ) {
 	add_action(
 		'init',
 		static function (): void {
-			$backend = agents_api_default_conversation_store_backend();
+			$backend = agents_api_selected_conversation_store_backend( '' );
 			if ( 'posts' === $backend ) {
 				WP_Agent_Cpt_Conversation_Store::register_post_type();
 			} elseif ( 'table' === $backend ) {
-				$table_store = new WP_Agent_Table_Conversation_Store();
-				if ( $table_store->maybe_install_schema() ) {
-					( new WP_Agent_Channel_Store() )->maybe_install_schema();
-					$table_store->schedule_legacy_transcript_migration();
-				}
+				agents_api_install_conversation_tables();
 			}
 		},
 		5
+	);
+	// Agents are registered at priority 10; before that, nothing says the site has any.
+	add_action(
+		'init',
+		static function (): void {
+			if ( 'table' === agents_api_default_conversation_store_backend() ) {
+				agents_api_install_conversation_tables();
+			}
+		},
+		15
 	);
 	add_action(
 		'init',
@@ -136,7 +183,7 @@ if ( function_exists( 'add_filter' ) ) {
 			if ( $store instanceof WP_Agent_Conversation_Store ) {
 				return $store;
 			}
-			$backend = agents_api_default_conversation_store_backend();
+			$backend = agents_api_selected_conversation_store_backend( '' );
 			if ( 'posts' === $backend ) {
 				return new WP_Agent_Cpt_Conversation_Store();
 			}
@@ -147,6 +194,18 @@ if ( function_exists( 'add_filter' ) ) {
 			return $store;
 		},
 		5
+	);
+	// Without a database there is nowhere to keep conversations.
+	add_filter(
+		'wp_agent_conversation_store',
+		static function ( $store ) {
+			if ( $store instanceof WP_Agent_Conversation_Store || ! ( $GLOBALS['wpdb'] ?? null ) instanceof \wpdb || ! agents_api_site_has_agents() || 'table' !== agents_api_selected_conversation_store_backend( 'table' ) ) {
+				return $store;
+			}
+			$table_store = new WP_Agent_Table_Conversation_Store();
+			return $table_store->maybe_install_schema() ? $table_store : $store;
+		},
+		PHP_INT_MAX
 	);
 }
 
