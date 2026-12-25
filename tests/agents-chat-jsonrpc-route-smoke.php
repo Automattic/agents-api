@@ -645,6 +645,22 @@ agents_api_smoke_assert_equals(
 	$passes
 );
 
+$no_provider  = static fn() => static fn() => new WP_Error( 'no_provider', 'No AI provider is set up.' );
+$failed_input = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'failed-run' ) ), 'support-agent' ) );
+$frames       = array();
+add_filter( 'wp_agent_chat_stream_handler', $no_provider, 99 );
+agents_chat_jsonrpc_stream_turn(
+	'failed-request',
+	$failed_input,
+	static function ( array $frame ) use ( &$frames ): void {
+		$frames[] = $frame['result'] ?? $frame;
+	}
+);
+remove_filter( 'wp_agent_chat_stream_handler', $no_provider, 99 );
+$reason = static fn( array $task ): array => array( $task['status']['state'] ?? null, $task['status']['message']['parts'][0]['text'] ?? null );
+$get    = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'failed-run' ) ) )->data['result'] ?? array();
+agents_api_smoke_assert_equals( array_fill( 0, 2, array( 'failed', 'No AI provider is set up.' ) ), array( $reason( end( $frames ) ), $reason( $get ) ), 'a failed run says why, in the stream and when read later', $failures, $passes );
+
 // --- A2A 1.0 binding (A2A-Version: 1.0) ---------------------------------------
 // One table of client calls; later rows read ids produced by earlier rows.
 $a2a = new ArrayObject( array( 'task' => '', 'ctx' => '' ) );

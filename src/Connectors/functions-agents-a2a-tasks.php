@@ -143,7 +143,7 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	$notice  = '';
 	if ( WP_Agent_Chat_Run_Control::STATUS_WAITING_FOR_AGENT === $run['status'] ) {
 		$notice = 'The agent is offline. It will answer when it is back.';
-	} elseif ( WP_Agent_Chat_Run_Control::FAILURE_NO_ANSWER === ( $failure['code'] ?? null ) ) {
+	} elseif ( WP_Agent_Chat_Run_Control::STATUS_FAILED === $run['status'] ) {
 		$notice = \AgentsAPI\AI\agents_api_scalar_to_string( $failure['message'] ?? null );
 	}
 	if ( '' !== $notice ) {
