@@ -314,6 +314,12 @@ $assert( 'permission_denied', $run( 'update-member', $session_scope + $set_a ), 
 $listed = $run( 'list-members', $session_scope );
 $assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ), 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a', 'overrides' => array( 'respond' => 'mention' ) ) ), $listed['members'], 'linked reader sees the policy merged across all four levels, and what this session sets' );
 $assert( false, $listed['can_update'], 'linked reader is told they cannot change members' );
+$named = array( 'agent' => 'bot-a', 'session_id' => 'client-chat-1' );
+$assert( array( 'client-chat-1', 'bot-a' ), array_values( array_intersect_key( $run( 'create-conversation-session', $named )['session'], array( 'session_id' => 1, 'agent_slug' => 1 ) ) ), 'a client can name the session it creates' );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( 'agents_conversation_session_id_taken', $run( 'create-conversation-session', $named ), 'nobody can create a session over an existing one' );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( 'client-chat-1', $run( 'get-conversation-session', array( 'session_id' => 'client-chat-1' ) )['session']['session_id'], 'it stays its creator\'s' );
 $solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
 $solo_scope = $member_scope( 'session', $solo['session_id'] );
 $assert( 'always', $run( 'list-members', $solo_scope )['members'][0]['policy']['respond'], 'empty 1:1 session defaults to always' );

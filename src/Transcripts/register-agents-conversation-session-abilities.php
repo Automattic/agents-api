@@ -667,7 +667,19 @@ function agents_create_conversation_session( array $input ) {
 			return $parent;
 		}
 	}
-	$session_id = agents_conversation_sessions_create_for_owner( $context['store'], $workspace, $context['owner'], $agent_slug, $metadata, $mode, $scope, '' === $parent_id ? null : $parent_id );
+	$parent_id = '' === $parent_id ? null : $parent_id;
+	$named_id  = agents_conversation_sessions_string_value( $input['session_id'] ?? '' );
+	if ( '' === $named_id ) {
+		$session_id = agents_conversation_sessions_create_for_owner( $context['store'], $workspace, $context['owner'], $agent_slug, $metadata, $mode, $scope, $parent_id );
+	} elseif ( ! $context['store'] instanceof WP_Agent_Named_Conversation_Store || WP_Agent_Execution_Principal::REQUEST_CONTEXT_CHAT !== $mode ) {
+		return new \WP_Error( 'agents_conversation_session_naming_unsupported', 'The conversation session store cannot create this session under a given ID.', array( 'status' => 501 ) );
+	} else {
+		$session_id = $context['store']->create_named_session( $named_id, $workspace, $context['owner'], $agent_slug, $metadata, $scope, $parent_id );
+		if ( '' === $session_id ) {
+			// Says no more than that, since the ID may be someone else's.
+			return new \WP_Error( 'agents_conversation_session_id_taken', 'A conversation session with this ID could not be created.', array( 'status' => 409 ) );
+		}
+	}
 	if ( is_wp_error( $session_id ) ) {
 		return $session_id;
 	}
@@ -1280,6 +1292,11 @@ function agents_conversation_sessions_create_input_schema(): array {
 			'type'                 => 'object',
 			'description'          => 'Optional JSON-serializable session metadata. Product-specific fields should live under namespaced keys so the generic session schema remains runtime-neutral.',
 			'additionalProperties' => true,
+		);
+		$schema['properties']['session_id'] = array(
+			'type'        => 'string',
+			'pattern'     => '^[A-Za-z0-9_.:-]{1,128}$',
+			'description' => 'ID to create the session under. Fails when it is taken. Generated when left out.',
 		);
 	}
 	return $schema;
