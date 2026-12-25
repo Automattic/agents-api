@@ -1094,32 +1094,40 @@ class WP_Agent_Chat_Run_Control {
 			return new \WP_Error( 'agents_chat_run_invalid_message', 'message_id must be a non-empty string.' );
 		}
 
+		$publish = null;
+		$defer   = static function ( \Closure $notify ) use ( &$publish ): void {
+			$publish = $notify;
+		};
 		// A read/replace transcript edit must not overwrite a concurrent routed append.
 		try {
 			/** @var array<string,mixed>|\WP_Error $result */
 			$result = self::mutate_state(
-				static function ( array $state ) use ( $run_id, $claim_token, $message_id, $message, $workspace, $conversation_store ): array {
+				static function ( array $state ) use ( $run_id, $claim_token, $message_id, $message, $workspace, $conversation_store, $defer ): array {
 					return array(
 						'state'  => $state,
-						'result' => self::replace_run_message( $run_id, $claim_token, $message_id, $message, $workspace, $conversation_store ),
+						'result' => self::replace_run_message( $run_id, $claim_token, $message_id, $message, $workspace, $conversation_store, $defer ),
 					);
 				},
 				$workspace,
 				null === $workspace && ( ! class_exists( '\wpdb' ) || self::run_is_unowned( $run_id, $workspace ) )
 			);
-			return $result;
 		} catch ( \RuntimeException $error ) {
 			return self::atomic_unavailable( $error );
 		}
+		if ( null !== $publish ) {
+			$publish();
+		}
+		return $result;
 	}
 
 	/**
 	 * Replace an existing message while holding the run-state mutation lock.
 	 *
 	 * @param array<mixed> $message Replacement message.
+	 * @param callable(\Closure():void):void $defer Capture post-commit notification.
 	 * @return array<string,mixed>|\WP_Error
 	 */
-	private static function replace_run_message( string $run_id, string $claim_token, string $message_id, array $message, ?WP_Agent_Workspace_Scope $workspace, ?WP_Agent_Conversation_Store $conversation_store ) {
+	private static function replace_run_message( string $run_id, string $claim_token, string $message_id, array $message, ?WP_Agent_Workspace_Scope $workspace, ?WP_Agent_Conversation_Store $conversation_store, callable $defer ) {
 		$target = self::claimed_writable_session( $run_id, $claim_token, $workspace, $conversation_store );
 		if ( $target instanceof \WP_Error ) {
 			return $target;
@@ -1172,6 +1180,8 @@ class WP_Agent_Chat_Run_Control {
 		if ( ! self::replace_session_transcript( $target, $transcript ) ) {
 			return new \WP_Error( 'agents_chat_run_transcript_write_failed', 'The conversation store rejected the transcript write.' );
 		}
+
+		$defer( static fn() => WP_Agent_Conversation_Events::messages_saved( $target['store'], $target['session_id'], array( $updated ), $target['run'] ) );
 
 		return self::claimed_run_view( $target['run'] ) + array( 'message' => $updated );
 	}

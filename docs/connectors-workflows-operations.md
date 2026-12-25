@@ -241,6 +241,19 @@ Listen to `agents_api_conversation_event` with two arguments, `$type` and `$even
 
 Each event contains `type`, `session_id`, `channel` (the same shape as `ListTasks`'s `metadata.channel`, or `null`), `agent_slug`, `message_id`, `run_id`, `preview` (at most 140 plain-text characters), and `recipients` (unique WordPress user IDs with read access). The action is not fired for an empty recipient list or a message whose only recipient wrote it. Delivery and preferences are the listener's responsibility.
 
+### Saved messages
+
+Listen to `agents_api_conversation_messages_saved` to react whenever messages are saved, including a reply that has nobody to notify. It takes one argument, `$event`, and doesn't depend on `agents_api_conversation_event` having listeners or recipients.
+
+- `session_id`: the conversation.
+- `agent_slug`: the run's agent when the save knows it, otherwise the conversation's agent, or `null`.
+- `run_id`: the run the messages belong to, or `null` when they were saved outside a run.
+- `messages`: the `id` and `role` of each saved message. Either is `null` when the stored message has none.
+
+The action fires once per successful commit, so one chat turn usually fires it for the user's message and again for the reply, and a long turn is saved in several commits. Editing a run message in place fires it with that message's ID. A failed save, or replaying IDs that are already saved, doesn't fire it. The event has no message text; load the conversation to read it.
+
+Listeners run in the request that saved the messages, so hand slow work to a background job. An exception in a listener is swallowed and doesn't affect the save. Code that writes to a conversation store directly, instead of through the abilities or the chat runtime, doesn't fire the action.
+
 ## Outbound message dispatch
 
 `agents/dispatch-message` requires `connector`, `recipient`, and `message`. The `connector` is an opaque, product-defined outbound identifier and is also required in the result. The host supplies the sender through `wp_agent_dispatch_message_handler`.
