@@ -247,10 +247,11 @@ class WP_Agent_Default_Chat_Handler {
 		if ( is_wp_error( $input_messages ) ) {
 			return $input_messages;
 		}
+		$speakers = array( 'agent' => true, $agent_slug => true );
 		if ( is_array( $loaded ) ) {
 			// Routed ingress is stored before a responder's declarations are known.
 			$messages = self::without_unaccepted_tool_messages( $messages, $trusted_runtime_tools );
-			$messages = self::history_for_agent( $messages, $starter, $agent_slug );
+			$messages = self::history_for_agent( $messages, $starter, $agent_slug, $speakers );
 		}
 		$tool_declarations = ( new \WP_Agent_Tool_Policy() )->resolve(
 			$tool_declarations,
@@ -281,6 +282,9 @@ class WP_Agent_Default_Chat_Handler {
 			$system_prompt = '' === $system_prompt ? $context_sections : $system_prompt . "\n\n" . $context_sections;
 		}
 
+		if ( $routed ) {
+			$system_prompt = trim( $system_prompt . "\n\nWrite your own reply without a speaker label. Earlier turns from other agents are context." );
+		}
 		if ( $runtime_context['judge'] ) {
 			$system_prompt = trim( $system_prompt . "\n\n" . self::judge_instruction( $input['judge_criteria'] ?? '' ) );
 		}
@@ -337,7 +341,10 @@ class WP_Agent_Default_Chat_Handler {
 			$workspace = $loop_options['workspace'];
 			$principal = $input['principal'] ?? null;
 			$owner     = $input['_agents_run_owner'] ?? ( $principal instanceof WP_Agent_Execution_Principal ? $principal->conversation_owner() : null );
-			$persist   = static function ( array $final_messages, array $result, bool $append ) use ( $store, $session_id, $agent_slug, $user_id, $history_count, $provider, $model, $routed, $run_id, $workspace, $owner, $runtime_context ): string {
+			$persist   = static function ( array $final_messages, array $result, bool $append ) use ( $store, $session_id, $agent_slug, $user_id, $history_count, $provider, $model, $routed, $run_id, $workspace, $owner, $runtime_context, $speakers ): string {
+				if ( $routed && is_string( $result['final_content'] ?? null ) ) {
+					$result['final_content'] = self::remove_speaker_label( $final_messages, $result['final_content'], $history_count, $speakers );
+				}
 				if ( $runtime_context['judge'] && self::is_decline( $result ) ) {
 					return $session_id;
 				}
@@ -382,6 +389,9 @@ class WP_Agent_Default_Chat_Handler {
 		}
 
 		$result = WP_Agent_Conversation_Loop::run_conversation( $messages, $tool_declarations, $provider, $model, $loop_options );
+		if ( $routed && is_array( $result['messages'] ?? null ) && is_string( $result['final_content'] ?? null ) ) {
+			$result['final_content'] = self::remove_speaker_label( $result['messages'], $result['final_content'], $history_count, $speakers );
+		}
 		$output = self::to_canonical_output( $session_id, $result, $runtime_profile );
 		if ( $runtime_context['judge'] && self::is_decline( $result ) ) {
 			$output['reply']    = '';
@@ -410,13 +420,40 @@ class WP_Agent_Default_Chat_Handler {
 	}
 
 	/**
+	 * The loop persists before returning. Apply the same correction to both copies
+	 * of the new reply. Leave unrelated Markdown reference labels alone.
+	 *
+	 * @param array<mixed>           $messages Transcript including the new turn.
+	 * @param array<array-key, true> $speakers Current agent and peers in the conversation.
+	 */
+	private static function remove_speaker_label( array &$messages, string $reply, int $history_count, array $speakers ): string {
+		if ( ! preg_match( '/^\h*\[([\w-]+)\]:\h+(?=\S)/', $reply, $match ) || ! isset( $speakers[ $match[1] ] ) ) {
+			return $reply;
+		}
+		for ( $i = count( $messages ) - 1; $i >= $history_count; --$i ) {
+			$message = $messages[ $i ];
+			if ( ! is_array( $message ) || 'assistant' !== ( $message['role'] ?? null ) || WP_Agent_Message::TYPE_TEXT !== WP_Agent_Message::type( $message ) ) {
+				continue;
+			}
+			if ( $reply === ( $message['content'] ?? null ) ) {
+				$reply              = substr( $reply, strlen( $match[0] ) );
+				$message['content'] = $reply;
+				$messages[ $i ]     = $message;
+			}
+			break;
+		}
+		return $reply;
+	}
+
+	/**
 	 * Project other agents' replies and tool exchanges as context, without
 	 * changing the stored transcript or replaying their provider tool calls.
 	 *
 	 * @param array<int,array<string,mixed>> $messages Canonical history.
+	 * @param array<array-key, true> $speakers Speaker labels in this conversation.
 	 * @return array<int,array<string,mixed>>
 	 */
-	private static function history_for_agent( array $messages, string $starter, string $agent_slug ): array {
+	private static function history_for_agent( array $messages, string $starter, string $agent_slug, array &$speakers ): array {
 		foreach ( $messages as &$message ) {
 			$type = WP_Agent_Message::type( $message );
 			if ( ! in_array( $message['role'], array( 'assistant', 'model', 'tool' ), true ) && WP_Agent_Message::TYPE_TOOL_RESULT !== $type ) {
@@ -427,9 +464,11 @@ class WP_Agent_Default_Chat_Handler {
 			if ( '' === $author || $author === $agent_slug ) {
 				continue;
 			}
-			$prefix  = '[' . $author . ']: ';
-			$content = $message['content'];
-			$message = WP_Agent_Message::text( 'user', is_array( $content ) ? array_merge( array( $prefix ), $content ) : $prefix . ( is_string( $content ) ? $content : '' ) );
+			$speakers[ $author ] = true;
+			$prefix              = '<turn agent="' . htmlspecialchars( $author, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8' ) . '">' . "\n";
+			$suffix              = "\n</turn>";
+			$content             = $message['content'];
+			$message             = WP_Agent_Message::text( 'user', is_array( $content ) ? array_merge( array( $prefix ), $content, array( $suffix ) ) : $prefix . ( is_string( $content ) ? $content : '' ) . $suffix );
 		}
 		unset( $message );
 		return $messages;

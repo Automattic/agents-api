@@ -1165,7 +1165,7 @@ namespace {
 	agents_api_smoke_assert_equals( array( 'history-brain', 'second-brain' ), array_column( array_column( $items, 'metadata' ), 'agent_slug' ), 'each assistant message identifies its own agent', $failures, $passes );
 	agents_api_smoke_assert_equals( array( '17', 'Chat User', false ), array( $items[0]['metadata']['author_id'] ?? null, $items[0]['metadata']['author_display_name'] ?? null, $items[0]['metadata']['author_is_bot'] ?? null ), 'first user message stores the recorded author fields', $failures, $passes );
 	agents_api_smoke_assert_equals( '17', $items[2]['metadata']['author_id'] ?? null, 'second user message identifies the acting user', $failures, $passes );
-	agents_api_smoke_assert_equals( array( 'user', '[history-brain]: History received.' ), array( $second_history[1]['role'] ?? null, $second_history[1]['content'] ?? null ), 'second agent sees the first reply as attributed context', $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'user', "<turn agent=\"history-brain\">\nHistory received.\n</turn>" ), array( $second_history[1]['role'] ?? null, $second_history[1]['content'] ?? null ), 'second agent sees the first reply as attributed context', $failures, $passes );
 	$interleave = true;
 	AgentsAPI\AI\Connectors\agents_chat_dispatch( array( 'agent' => 'second-brain', 'message' => 'Third question', 'session_id' => $shared_id ) );
 	$items = $principal_store->get_session( $shared_id )['messages'] ?? array();
@@ -1190,7 +1190,7 @@ namespace {
 	}
 	$items = is_array( $async_turn ) ? $principal_store->get_session( $async_turn['session_id'] )['messages'] ?? array() : array();
 	agents_api_smoke_assert_equals( array( 'Async question', 'Async answer', 'Sync follow-up', 'Second answer.' ), array_column( $items, 'content' ), 'a native turn preserves the preceding asynchronous turn', $failures, $passes );
-	agents_api_smoke_assert_equals( '[history-brain]: Async answer', $second_history[1]['content'] ?? null, 'the native turn sees the completed asynchronous reply', $failures, $passes );
+	agents_api_smoke_assert_equals( "<turn agent=\"history-brain\">\nAsync answer\n</turn>", $second_history[1]['content'] ?? null, 'the native turn sees the completed asynchronous reply', $failures, $passes );
 
 	echo "\n[2e] An agent judging a message can leave it to someone else:\n";
 	$registry->register( 'judging-brain', array( 'label' => 'Judging Brain', 'default_config' => array( 'provider' => 'fake-provider', 'model' => 'fake-model' ) ) );
@@ -1208,6 +1208,9 @@ namespace {
 	foreach ( array(
 		'declines'        => array( true, "[no answer]\n", '', array() ),
 		'answers'         => array( true, 'It starts at 8.', 'It starts at 8.', array( 'It starts at 8.' ) ),
+		'uses its own label' => array( false, '[judging-brain]: [agent]: quoted', '[agent]: quoted', array( '[agent]: quoted' ) ),
+		'uses a Markdown reference' => array( false, '[docs]: https://example.com', '[docs]: https://example.com', array( '[docs]: https://example.com' ) ),
+		'declines with a label' => array( true, '[agent]: [no answer]', '', array() ),
 		'was not judging' => array( false, '[no answer]', '[no answer]', array( '[no answer]' ) ),
 	) as $label => list( $judge, $judge_reply, $expected_reply, $expected_messages ) ) {
 		$judged_id = $principal_store->create_session( \AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' ), 17, 'judging-brain' );
@@ -1219,6 +1222,31 @@ namespace {
 		$stored = array_column( $principal_store->get_session( $judged_id )['messages'] ?? array(), 'content' );
 		agents_api_smoke_assert_equals( array( $expected_reply, $expected_messages, $judge ), array( is_array( $judged ) ? $judged['reply'] : $judged->get_error_message(), array_slice( $stored, 1 ), str_contains( $judge_prompt, 'Questions about events' ) ), 'an agent that ' . $label, $failures, $passes );
 	}
+
+	// Run both responders on the same stored question, as the router does.
+	$pair_id = $principal_store->create_session( \AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' ), 17, 'history-brain' );
+	$principal_store->append_messages( $pair_id, array( \AgentsAPI\AI\WP_Agent_Message::text( 'user', 'What music?' ) ) );
+	$run_responder = static function ( string $speaker ) use ( $pair_id ) {
+		return AgentsAPI\AI\Connectors\agents_chat_run_claimed(
+			array( 'agent' => $speaker, 'session_id' => $pair_id, 'message' => 'What music?', '_agents_routed_turn' => true ),
+			static fn( array $input ) => AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( $input )
+		);
+	};
+	$run_responder( 'history-brain' );
+	foreach ( array( '[history-brain]: Rock.' => 'Rock.', '[agent]: Jazz.' => 'Jazz.', 'Soul.' => 'Soul.' ) as $judge_reply => $expected ) {
+		$answer   = $run_responder( 'judging-brain' );
+		$pair     = $principal_store->get_session( $pair_id )['messages'];
+		$last     = end( $pair );
+		$returned = end( $answer['messages'] );
+		agents_api_smoke_assert_equals(
+			array( $expected, $expected, $expected, 'judging-brain' ),
+			array( $answer['reply'], $returned['content'], $last['content'], $last['metadata']['agent_slug'] ),
+			'keeps the second responder as the author of ' . $expected, $failures, $passes
+		);
+	}
+	$judge_reply = '[agent]: quoted text';
+	$direct = AgentsAPI\AI\Connectors\agents_chat_dispatch( array( 'agent' => 'judging-brain', 'message' => 'Quote the example.' ) );
+	agents_api_smoke_assert_equals( $judge_reply, $direct['reply'], 'a direct reply retains its literal speaker label', $failures, $passes );
 	$GLOBALS['__chat_handler_user_id'] = 0;
 
 	echo "\n[3] Error contracts: empty message, unknown agent, missing provider:\n";
