@@ -770,6 +770,55 @@ $GLOBALS['channel_smoke_user'] = 2;
 $assert( false, in_array( $sub, array_column( $run( 'list-channels' )['channels'], 'id' ), true ), 'a sub-channel with its own members stays closed to its parent' );
 $assert( 'agents_chat_agent_required', $answers( $sub_thread ), 'and nobody outside it can post in its threads' );
 
+// Every committed save is announced, without message text, whether or not anyone is there to notify.
+$GLOBALS['channel_smoke_user'] = 1;
+$saved_session = array( 'session_id' => $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'] );
+$run( 'update-member', $member_scope( 'session', $saved_session['session_id'] ) + $set_a + array( 'policy' => array( 'respond' => 'always' ) ) );
+$saves = array();
+$throws = false;
+add_action( 'agents_api_conversation_messages_saved', static function ( array $event ) use ( &$saves, &$throws, $transcripts ): void {
+	$event['stored'] = array() === array_diff( array_column( $event['messages'], 'id' ), array_column( $transcripts->get_session( $event['session_id'] )['messages'], 'id' ) );
+	$saves[] = $event;
+	if ( $throws ) {
+		throw new RuntimeException( 'Listener failed.' );
+	}
+} );
+$save_run = static fn ( string $id ): array => array( 'run_id' => $id );
+$start_run = static function ( string $id ) use ( $run, $saved_session, $save_run ): array {
+	return $save_run( $id ) + array( 'claim_token' => $run( 'start-chat-run', $saved_session + $save_run( $id ) + array( 'agent' => 'bot-a' ) )['claim_token'] );
+};
+$claimed = $start_run( 'saved-append' );
+$quick = $saved_session + array( 'agent' => 'bot-a', 'message' => 'Quick question' );
+$streamed = array( 'id' => 'saved-1', 'role' => 'assistant', 'content' => 'Working' );
+foreach ( array(
+	// label => ability, input, run ID, roles in each expected commit, listener throws, store refuses, error code.
+	'appended run message' => array( 'append-chat-run-messages', $claimed + array( 'messages' => array( $streamed ) ), 'saved-append', array( array( 'assistant' ) ), false, false, null ),
+	'replayed run message' => array( 'append-chat-run-messages', $claimed + array( 'messages' => array( $streamed ) ), 'saved-append', array(), false, false, null ),
+	'edited run message' => array( 'update-chat-run-message', $claimed + array( 'message_id' => 'saved-1', 'message' => array( 'content' => 'Done' ) + $streamed ), 'saved-append', array( array( 'assistant' ) ), false, false, null ),
+	'edit of a missing message' => array( 'update-chat-run-message', $claimed + array( 'message_id' => 'missing', 'message' => $streamed ), 'saved-append', array(), false, false, 'agents_chat_run_message_not_found' ),
+	'edit with a throwing listener' => array( 'update-chat-run-message', $claimed + array( 'message_id' => 'saved-1', 'message' => $streamed ), 'saved-append', array( array( 'assistant' ) ), true, false, null ),
+	'finished run' => array( 'set-chat-run-status', $claimed + array( 'status' => 'completed' ), 'saved-append', array(), false, false, null ),
+	'quick reply to the only member' => array( 'chat', $quick + $save_run( 'saved-quick' ), 'saved-quick', array( array( 'user' ), array( 'assistant' ) ), false, false, null ),
+	'quick reply with a throwing listener' => array( 'chat', $quick + $save_run( 'saved-throw' ), 'saved-throw', array( array( 'user' ), array( 'assistant' ) ), true, false, null ),
+	'page appended outside a run' => array( 'append-conversation-session', $saved_session + array( 'messages' => array( array( 'role' => 'user', 'content' => 'One' ), array( 'role' => 'assistant', 'content' => 'Two' ) ) ), null, array( array( 'user', 'assistant' ) ), false, false, null ),
+	'failed append' => array( 'append-conversation-session', $saved_session + array( 'messages' => array( array( 'role' => 'user', 'content' => 'Lost' ) ) ), null, array(), false, true, 'agents_conversation_session_append_failed' ),
+	'failed chat message' => array( 'chat', $quick + $save_run( 'saved-failed' ), 'saved-failed', array(), false, true, 'agents_chat_transcript_write_failed' ),
+) as $label => list( $ability, $input, $run_id, $commits, $throws, $refuses, $error ) ) {
+	$saves = array();
+	$lock = $refuses ? $transcripts->acquire_session_lock( $saved_session['session_id'] ) : null;
+	$result = $run( $ability, $input );
+	if ( null !== $lock ) {
+		$transcripts->release_session_lock( $saved_session['session_id'], $lock );
+	}
+	$assert( $error, $result instanceof WP_Error ? $result->get_error_code() : null, $label . ': result' );
+	$assert( $commits, array_map( static fn ( array $save ): array => array_column( $save['messages'], 'role' ), $saves ), $label . ': announced once per commit' );
+	foreach ( $saves as $save ) {
+		$assert( array( 'session_id' => $saved_session['session_id'], 'agent_slug' => 'bot-a', 'run_id' => $run_id, 'stored' => true ), array_diff_key( $save, array( 'messages' => 1 ) ), $label . ': names the conversation, agent and run after the commit' );
+		$assert( array( 'id', 'role' ), array_keys( array_merge( ...$save['messages'] ) ), $label . ': carries no message text' );
+	}
+}
+$throws = false;
+
 $GLOBALS['channel_smoke_user'] = 1;
 $event_session = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
 $event_scope = $member_scope( 'session', $event_session );
