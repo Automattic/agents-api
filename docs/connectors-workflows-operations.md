@@ -360,16 +360,34 @@ The default `parallel` handler uses `wp_agent_workflow_step_executor` as its con
 
 Agents API hooks Action Scheduler's queue-runner and reaper filters (concurrent batches, batch size, time limit, failure period, timeout period) in exactly one place, `WP_Agent_Action_Scheduler_Runner_Policy`. Consumers should not hook those filters directly; instead return a base policy from `agents_api_action_scheduler_runner_policy` (`array{concurrent_batches, batch_size, time_limit, failure_period, timeout_period}`, second argument is the current blog id). The base is resolved per call for the current blog, so `switch_to_blog()` yields that blog's policy; defaults are Action Scheduler's own values, and non-positive or non-numeric values fall back to them. Agents API composes on top: concurrent batches are raised by in-flight branch headroom (capped at `MAX_BRANCH_CONCURRENCY`) plus additive resume/reconcile/aggregate slots, batch size is clamped to 1 while branch or aggregate work is in flight, time limit is the base, and the failure/timeout periods are at least the branch reaper window (`agents_workflow_branch_failure_period`, default 3600 seconds).
 
-The same base policy carries two opt-in boolean runner features, both default `false` and re-evaluated per blog on `action_scheduler_init` by `WP_Agent_Action_Scheduler_Runner_Features`:
+The same base policy carries three opt-in boolean runner features, all default `false` and re-evaluated per blog on `action_scheduler_init` by `WP_Agent_Action_Scheduler_Runner_Features`:
 
 - `async_dispatch_outside_admin`: Action Scheduler only dispatches its async queue runner from wp-admin requests, so system-cron sites drain about one batch per tick. When enabled, non-admin requests dispatch the async runner on `shutdown` through Action Scheduler's public `ActionScheduler_AsyncRequest_QueueRunner` API when due pending actions exist and the runner is below its concurrent-batch ceiling, throttled by Action Scheduler's `async-request-runner` lock. While enabled, a callback on `action_scheduler_allow_async_request_runner` also refuses every async dispatch, including Action Scheduler's own chain, when all due pending actions are already claimed by another batch; otherwise runners that can claim nothing would keep dispatching successors.
 - `retry_transient_claim_deadlocks`: replaces the default `action_scheduler_run_queue` callback with a named, idempotent wrapper that retries `run()` up to 5 attempts with exponential backoff plus jitter, only for MySQL "Deadlock found when trying to get lock" and "Lock wait timeout exceeded" errors; every other error is rethrown immediately.
+- `recover_dead_process_claims`: when a process running a batch is killed (PHP-FPM restart, OOM kill), its claim normally stays stuck, and counts toward the concurrent-batch limit, until the failure and timeout periods expire. When enabled, the next queue run recovers claims whose process is certainly gone, before the concurrent-batch check. See [Recovering claims of dead processes](#recovering-claims-of-dead-processes).
 
 The Action Scheduler executor requires a store that supports concurrent writes for parallel branch execution. MySQL and MariaDB can provide that concurrency. SQLite uses a single database-wide writer lock, so Action Scheduler claims and branch execution serialize even when multiple workers are requested. SQLite remains correct for async branch completion, but it provides no parallel speedup. Consumers that require parallel execution should use MySQL or MariaDB; Agents API does not detect or warn about the active database engine at runtime.
 
 Consumers extend the runner by registering a step type through `register_workflow_step_type()` (see [The step-type registry](#the-step-type-registry)), or, for a one-off handler override on a single runner instance, through the constructor's `$step_handlers` argument. Product-specific steps such as `branch` or nested `workflow` belong in consumers.
 
 Recorder behavior is conservative: `start()` runs before input validation, per-step `update()` calls follow state changes, and recorder-start failure returns a failed run result without executing steps.
+
+### Recovering claims of dead processes
+
+With `recover_dead_process_claims` enabled, `WP_Agent_Action_Scheduler_Claim_Recovery` keeps one small non-autoloaded option row (`agents_as_claim_owner_<claim id>`) per live claim. It names the owner: host name, kernel boot id with PID and time namespaces, process ID, process start time, and a random token for the PHP request. The row is written when the claim is staked and deleted once the claim has no pending or in-progress action left. At the start of each queue run (including `wp action-scheduler run`) recorded owners are examined:
+
+| Owner | Result |
+| --- | --- |
+| Same host and kernel; the process ID does not exist, or has another start time | Recovered |
+| The examining process itself, now serving a different request (a PHP-FPM worker that survived; non-threaded PHP only) | Recovered |
+| Process exists with the same start time, however long it has run | Untouched |
+| Another host, container or boot; no readable `/proc`; missing or unreadable record; a missing process that cannot be confirmed because the `posix` extension is unavailable | Untouched: the failure and timeout periods apply as before |
+
+Recovery releases the claim's pending actions with `release_claim()`. The interrupted in-progress action gets the outcome Action Scheduler's own cleaner gives it: it is marked failed, `action_scheduler_failed_action` fires (with the seconds since the action started), and it is not run again, nor is the next instance of a recurring action scheduled. Both kinds get an action log entry saying that the process died. Only one runner can recover a claim, and a runner that dies while recovering is itself recovered later.
+
+If an action is run by a process that did not claim it (the admin list's "Run" link, `wp action-scheduler action run`), its claim's record is dropped and the normal periods apply.
+
+Requirements: Linux, Action Scheduler 3.8.3 or later with its table store, and PHP able to read `/proc` (an `open_basedir` that excludes it disables recovery). A machine reboot changes the boot id, so claims interrupted by a reboot wait for the normal periods.
 
 ### Awaiting suspended workflow runs
 

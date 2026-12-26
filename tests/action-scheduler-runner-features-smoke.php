@@ -16,6 +16,8 @@
  *   5. An async dispatch is refused unless a due pending action is unclaimed,
  *      and an incoming refusal is kept without a query.
  *   6. Per-blog re-evaluation: disabling on another blog restores the default.
+ *   7. Dead-process claim recovery registers no callback unless enabled, and its
+ *      own suite (action-scheduler-claim-recovery-smoke.php) passes.
  *
  * @package AgentsAPI\Tests
  */
@@ -228,6 +230,8 @@ require_once __DIR__ . '/../src/Workflows/class-wp-agent-workflow-action-schedul
 require_once __DIR__ . '/../src/Workflows/class-wp-agent-workflow-action-scheduler-branch-executor.php';
 require_once __DIR__ . '/../src/Workflows/class-wp-agent-action-scheduler-runner-policy.php';
 require_once __DIR__ . '/../src/Workflows/class-wp-agent-action-scheduler-runner-features.php';
+require_once __DIR__ . '/../src/Workflows/class-wp-agent-process-identity.php';
+require_once __DIR__ . '/../src/Workflows/class-wp-agent-action-scheduler-claim-recovery.php';
 require_once __DIR__ . '/../src/Workflows/register-action-scheduler-runner-policy.php';
 
 use AgentsAPI\AI\Workflows\WP_Agent_Action_Scheduler_Runner_Features;
@@ -403,6 +407,35 @@ smoke_assert( 10, has_action( 'action_scheduler_run_queue', $default ), 'blog 2:
 smoke_assert( false, has_action( 'action_scheduler_run_queue', $wrapper ), 'blog 2: wrapper removed', $failures, $passes );
 smoke_assert( false, has_action( 'shutdown', $dispatch ), 'blog 2: shutdown dispatch removed', $failures, $passes );
 smoke_assert( false, has_filter( $allow_hook, $allow ), 'blog 2: async allow callback removed', $failures, $passes );
+
+// 7. Dead-process claim recovery.
+$recovery       = AgentsAPI\AI\Workflows\WP_Agent_Action_Scheduler_Claim_Recovery::class;
+$recovery_hooks = array(
+	'action_scheduler_before_process_queue'   => 'recover',
+	'action_scheduler_claim_actions_order_by' => 'record_claim',
+	'action_scheduler_before_execute'         => 'disown_foreign_execution',
+	'action_scheduler_after_process_queue'    => 'forget_finished_claims',
+	'shutdown'                                => 'forget_finished_claims',
+);
+$recovery_count = static function () use ( $recovery, $recovery_hooks ): int {
+	$n = 0;
+	foreach ( $recovery_hooks as $hook => $method ) {
+		$n += false === has_filter( $hook, array( $recovery, $method ) ) ? 0 : 1;
+	}
+	return $n;
+};
+smoke_assert( false, WP_Agent_Action_Scheduler_Runner_Policy::base_policy()['recover_dead_process_claims'], 'claim recovery: off by default', $failures, $passes );
+smoke_assert( 0, $recovery_count(), 'claim recovery: no hooks while off', $failures, $passes );
+$GLOBALS['__policy'][2] = array( 'recover_dead_process_claims' => true );
+do_action( 'action_scheduler_init' );
+smoke_assert( 5, $recovery_count(), 'claim recovery: hooks registered when enabled', $failures, $passes );
+$GLOBALS['__policy'][2] = array();
+do_action( 'action_scheduler_init' );
+smoke_assert( 0, $recovery_count(), 'claim recovery: hooks removed when disabled again', $failures, $passes );
+
+// Its behavior needs a store shared between processes, so it has its own file.
+passthru( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/action-scheduler-claim-recovery-smoke.php' ), $recovery_exit );
+smoke_assert( 0, $recovery_exit, 'claim recovery: behavior suite passes', $failures, $passes );
 
 // No reflection on Action Scheduler internals.
 $source = (string) file_get_contents( __DIR__ . '/../src/Workflows/class-wp-agent-action-scheduler-runner-features.php' );

@@ -18,6 +18,12 @@ class WP_CLI {
 		return true;
 	}
 
+	/**
+	 * @param string   $when     Hook name.
+	 * @param callable $callback Callback.
+	 */
+	public static function add_hook( string $when, callable $callback ): void {}
+
 	public static function log( string $message ): void {}
 
 	public static function success( string $message ): void {}
