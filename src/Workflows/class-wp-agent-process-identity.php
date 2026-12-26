@@ -63,7 +63,7 @@ final class WP_Agent_Process_Identity {
 		}
 
 		// A procfs mounted for another PID namespace numbers processes differently.
-		if ( (string) $pid !== self::link( 'self' ) ) {
+		if ( self::link( 'self' ) !== (string) $pid ) {
 			return null;
 		}
 
