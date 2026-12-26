@@ -20,7 +20,8 @@
  *
  * The opt-in runner features (async dispatch outside wp-admin, transient
  * claim-deadlock retry) are applied from `action_scheduler_init` via
- * {@see WP_Agent_Action_Scheduler_Runner_Features}.
+ * {@see WP_Agent_Action_Scheduler_Runner_Features}, which also hooks
+ * `action_scheduler_allow_async_request_runner` while async dispatch is enabled.
  *
  * Registered UNCONDITIONALLY (not gated on Action Scheduler being available):
  * these filters only fire from inside Action Scheduler's own queue runner and

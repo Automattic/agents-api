@@ -64,6 +64,15 @@ abstract class ActionScheduler_Store {
 	public function has_pending_actions_due(): bool {
 		return false;
 	}
+
+	/**
+	 * @param array<string,mixed> $query      Query arguments.
+	 * @param string              $query_type `select` or `count`.
+	 * @return array<int,int|string>|int|string|null
+	 */
+	public function query_actions( $query = array(), $query_type = 'select' ) {
+		return array();
+	}
 }
 
 /**
