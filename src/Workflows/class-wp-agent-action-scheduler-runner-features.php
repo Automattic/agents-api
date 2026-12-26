@@ -2,10 +2,10 @@
 /**
  * Opt-in Action Scheduler queue-runner features.
  *
- * Two generic runner concerns that consumers previously patched in their own
+ * Generic runner concerns that consumers previously patched in their own
  * plugins, enabled per blog through boolean keys of the
  * `agents_api_action_scheduler_runner_policy` base policy
- * ({@see WP_Agent_Action_Scheduler_Runner_Policy}). Both default to OFF, in
+ * ({@see WP_Agent_Action_Scheduler_Runner_Policy}). All default to OFF, in
  * which case nothing here touches Action Scheduler's callbacks.
  *
  *   - `async_dispatch_outside_admin`: Action Scheduler only dispatches its
@@ -28,7 +28,11 @@
  *     MAX_ATTEMPTS times with exponential backoff plus jitter for those two
  *     transient errors only, and rethrows everything else.
  *
- * Both are (re-)evaluated on every `action_scheduler_init` for the current
+ *   - `recover_dead_process_claims`: recovers claims whose process has certainly
+ *     died at the start of the next queue run. Implemented by
+ *     {@see WP_Agent_Action_Scheduler_Claim_Recovery}.
+ *
+ * All are (re-)evaluated on every `action_scheduler_init` for the current
  * blog, so multisite blogs may differ. Registration is idempotent: callbacks
  * are named static callables, so repeated inits never stack wrappers.
  *
@@ -70,7 +74,7 @@ final class WP_Agent_Action_Scheduler_Runner_Features {
 	);
 
 	/**
-	 * Re-evaluate both features for the current blog. Hooked on
+	 * Re-evaluate all features for the current blog. Hooked on
 	 * `action_scheduler_init`; safe to call repeatedly.
 	 *
 	 * @return void
@@ -78,6 +82,7 @@ final class WP_Agent_Action_Scheduler_Runner_Features {
 	public static function apply(): void {
 		self::apply_deadlock_retry( WP_Agent_Action_Scheduler_Runner_Policy::retry_transient_claim_deadlocks() );
 		self::apply_async_dispatch( WP_Agent_Action_Scheduler_Runner_Policy::async_dispatch_outside_admin() );
+		WP_Agent_Action_Scheduler_Claim_Recovery::apply( WP_Agent_Action_Scheduler_Runner_Policy::recover_dead_process_claims() );
 	}
 
 	/**

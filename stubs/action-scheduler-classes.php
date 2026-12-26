@@ -16,6 +16,14 @@
  * A staked claim over a set of Action Scheduler actions.
  */
 class ActionScheduler_ActionClaim {
+	/**
+	 * @param string         $id         Claim id.
+	 * @param array<int,int> $action_ids Claimed action ids.
+	 */
+	public function __construct( $id, array $action_ids ) {
+		unset( $id, $action_ids );
+	}
+
 	public function get_id(): string {
 		return '';
 	}
@@ -53,13 +61,29 @@ abstract class ActionScheduler_Store {
 	 * @param string              $group       Group scope.
 	 */
 	public function stake_claim( int $max_actions = 10, ?\DateTime $before_date = null, array $hooks = array(), string $group = '' ): ActionScheduler_ActionClaim {
-		return new ActionScheduler_ActionClaim();
+		return new ActionScheduler_ActionClaim( '', array() );
 	}
 
 	public function release_claim( ActionScheduler_ActionClaim $claim ): void {}
 
 	/** @param int|string $action_id Action id. */
 	public function cancel_action( $action_id ): void {}
+
+	/** @param int|string $action_id Action id. */
+	public function mark_failure( $action_id ): void {}
+
+	/**
+	 * @param int|string $action_id Action id.
+	 * @return int|string
+	 */
+	public function get_claim_id( $action_id ) {
+		return 0;
+	}
+
+	/** @param int|string $action_id Action id. */
+	public function get_date( $action_id ): ?\DateTime {
+		return null;
+	}
 
 	public function has_pending_actions_due(): bool {
 		return false;
@@ -170,9 +194,27 @@ class ActionScheduler_AsyncRequest_QueueRunner {
 }
 
 /**
+ * Action Scheduler's per-action log.
+ */
+abstract class ActionScheduler_Logger {
+	/**
+	 * @param string $action_id Action id.
+	 * @param string $message   Log message.
+	 * @return string
+	 */
+	public function log( $action_id, $message ) {
+		return '';
+	}
+}
+
+/**
  * Action Scheduler facade.
  */
 class ActionScheduler {
+	public static function logger(): ActionScheduler_Logger {
+		throw new \RuntimeException( 'stub' );
+	}
+
 	public static function runner(): ActionScheduler_Abstract_QueueRunner {
 		return new ActionScheduler_Abstract_QueueRunner();
 	}

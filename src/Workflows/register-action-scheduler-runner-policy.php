@@ -19,7 +19,7 @@
  * two sides compose rather than overwrite each other.
  *
  * The opt-in runner features (async dispatch outside wp-admin, transient
- * claim-deadlock retry) are applied from `action_scheduler_init` via
+ * claim-deadlock retry, dead-process claim recovery) are applied from `action_scheduler_init` via
  * {@see WP_Agent_Action_Scheduler_Runner_Features}, which also hooks
  * `action_scheduler_allow_async_request_runner` while async dispatch is enabled.
  *
@@ -77,8 +77,9 @@ add_filter(
 );
 
 // Opt-in runner features (`async_dispatch_outside_admin`,
-// `retry_transient_claim_deadlocks` in the base policy). Re-evaluated for the
-// current blog on every Action Scheduler init; both default off, in which case
+// `retry_transient_claim_deadlocks`, `recover_dead_process_claims` in the base
+// policy). Re-evaluated for the current blog on every Action Scheduler init; all
+// default off, in which case
 // no Action Scheduler callback is touched. See
 // WP_Agent_Action_Scheduler_Runner_Features.
 add_action(
