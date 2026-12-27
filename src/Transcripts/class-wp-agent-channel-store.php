@@ -270,7 +270,7 @@ final class WP_Agent_Channel_Store {
 		return $this->find_channel( $connector, $external_id );
 	}
 
-	/** Read the native channel's claim, including a claim whose session was deleted. */
+	/** Set where bots answer in a native channel, or null to inherit. */
 	public function set_threads( int $id, ?string $threads ): bool {
 		if ( null !== $threads && ! in_array( $threads, self::THREAD_MODES, true ) ) {
 			return false;
@@ -280,6 +280,7 @@ final class WP_Agent_Channel_Store {
 		return null !== $prepared && false !== $this->db->query( $prepared );
 	}
 
+	/** Read the native channel's claim, including a claim whose session was deleted. */
 	public function main_session_id( int $id ): ?string {
 		return $this->db->get_var( $this->db->prepare( "SELECT main_session_id FROM %i WHERE id = %d AND connector = ''", $this->table_name(), $id ) );
 	}

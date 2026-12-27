@@ -627,12 +627,13 @@ KEY session_item (session_id,item_id(191))
 		$candidate = '';
 		$claimed   = $this->transaction(
 			function () use ( $db, $workspace, $owner, $parent_id, $item_id, $key, $title, $source, &$candidate ): bool {
-				$parent = $this->lock_transcript_row( $parent_id );
-				if ( null === $parent || ! agents_conversation_sessions_session_matches_workspace( $parent, $workspace ) || ! agents_conversation_sessions_session_matches_owner( $parent, $owner ) ) {
-					return false;
-				}
+				// Insert before locking the parent: an insert beside a row that another request waits for deadlocks.
 				$candidate = $this->create_session_for_owner( $workspace, $owner, parent_session_id: $parent_id );
 				if ( '' === $candidate ) {
+					return false;
+				}
+				$parent = $this->lock_transcript_row( $parent_id );
+				if ( null === $parent || ! agents_conversation_sessions_session_matches_workspace( $parent, $workspace ) || ! agents_conversation_sessions_session_matches_owner( $parent, $owner ) ) {
 					return false;
 				}
 				// A duplicate key is an expected lost claim, not a database error to display.
