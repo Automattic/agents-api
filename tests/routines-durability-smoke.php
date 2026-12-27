@@ -19,6 +19,7 @@ $passes   = 0;
 
 defined( 'MINUTE_IN_SECONDS' ) || define( 'MINUTE_IN_SECONDS', 60 );
 defined( 'HOUR_IN_SECONDS' ) || define( 'HOUR_IN_SECONDS', 3600 );
+defined( 'DAY_IN_SECONDS' ) || define( 'DAY_IN_SECONDS', 86400 );
 require_once __DIR__ . '/fixtures/load-cron-expression.php';
 
 $GLOBALS['smoke_timezone'] = 'UTC';
@@ -1411,6 +1412,34 @@ remove_filter( 'wp_agent_routine_run_scheduled', $pause, 20 );
 durable_assert( array(), smoke_clock_wakes(), 'expression: a routine paused during its run is not rescheduled' );
 WP_Agent_Routine_Registry::resume( 'clock' );
 durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes(), 'expression: resume schedules the next wake' );
+
+// Reconcile during a wake keeps a run_now queued meanwhile.
+$reconcile = static function (): void {
+	WP_Agent_Routine_Registry::run_now( 'clock' );
+	WP_Agent_Routine_Registry::reconcile();
+};
+add_action( 'wp_agent_routine_run_scheduled', $reconcile, 20 );
+smoke_as_run( (int) array_key_first( smoke_pending_rows() ) );
+remove_filter( 'wp_agent_routine_run_scheduled', $reconcile, 20 );
+durable_assert( array( 'now', 'Mon 09:00' ), smoke_clock_wakes(), 'expression: reconcile during a wake keeps a pending run_now' );
+smoke_as_run( (int) array_key_first( smoke_pending_rows() ) );
+
+// Another request changes it during its run, which this process hasn't read.
+$edit = static function (): void {
+	$id = as_schedule_single_action( ( new DateTime( 'next tuesday 15:00', new DateTimeZone( 'America/New_York' ) ) )->getTimestamp(), 'wp_agent_routine_run_scheduled', array( 'routine_id' => 'clock' ), 'agents-api' );
+	update_option( 'agents_routine_schedules', array( 'clock' => array( 'signature' => 'expression:0 15 * * 2@America/New_York', 'action_id' => $id ) ) );
+};
+add_action( 'wp_agent_routine_run_scheduled', $edit, 20 );
+smoke_as_run( (int) array_key_first( smoke_pending_rows() ) );
+remove_filter( 'wp_agent_routine_run_scheduled', $edit, 20 );
+durable_assert( array( 'Tue 15:00' ), smoke_clock_wakes(), 'expression: a wake that ends after an edit leaves the new schedule alone' );
+smoke_declare_clock( array( 'timezone' => 'America/New_York' ) );
+durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes(), 'expression: changing it back replaces the wake' );
+
+// A date that never comes is looked for once.
+smoke_declare_clock( array( 'expression' => '0 9 31 2 *' ) );
+durable_assert( array( array(), 0 ), array( smoke_clock_wakes(), get_option( 'agents_routine_schedules' )['clock']['action_id'] ), 'expression: one that never matches leaves no wake and is recorded' );
+smoke_declare_clock( array( 'timezone' => 'America/New_York' ) );
 
 // Its plugin is missing when the wake fires, then comes back.
 WP_Agent_Routine_Registry::reset();

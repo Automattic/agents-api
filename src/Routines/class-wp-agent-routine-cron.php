@@ -26,21 +26,63 @@ final class WP_Agent_Routine_Cron {
 
 	private const HOUR_FIELD = 1;
 
+	/** Lowest and highest number of each field: minute, hour, day, month, weekday, year. */
+	private const RANGES = array( array( 0, 59 ), array( 0, 23 ), array( 1, 31 ), array( 1, 12 ), array( 0, 7 ), array( 1970, 2099 ) );
+
+	private const NAMES = array(
+		3 => array( 'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC' ),
+		4 => array( 'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT' ),
+	);
+
+	/** What the parser reads besides numbers, ranges and steps, in the day and weekday fields. */
+	private const SPECIAL = array(
+		2 => '/^(\?|L|([1-9]|[12]\d|3[01])W)$/',
+		4 => '/^([0-7]L|[1-5]#[1-5])$/',
+	);
+
 	/**
-	 * Whether the parser accepts an expression. True without a parser, when
-	 * there is also no Action Scheduler to run it.
+	 * Whether an expression can be read. The parser itself lets through a zero
+	 * step, which makes it loop forever, and numbers that never match. True
+	 * without a parser, when there is also no Action Scheduler to run it.
 	 */
 	public static function is_valid( string $expression ): bool {
 		if ( ! class_exists( '\CronExpression' ) ) {
 			return true;
 		}
 		try {
-			\CronExpression::factory( $expression );
-			return true;
+			$cron = \CronExpression::factory( $expression );
 		} catch ( \InvalidArgumentException $error ) {
 			unset( $error );
 			return false;
 		}
+
+		foreach ( self::RANGES as $position => list( $min, $max ) ) {
+			$field = $cron->getExpression( $position );
+			if ( null === $field ) {
+				continue; // Only the year can be left out.
+			}
+			$names = self::NAMES[ $position ] ?? array();
+			$field = str_ireplace( $names, array_map( static fn( int $index ): string => (string) ( $index + $min ), array_keys( $names ) ), (string) $field );
+			foreach ( explode( ',', $field ) as $part ) {
+				if ( isset( self::SPECIAL[ $position ] ) && preg_match( self::SPECIAL[ $position ], $part ) ) {
+					continue;
+				}
+				if ( ! preg_match( '~^(?:\*|(\d+)(?:-(\d+))?)(?:/0*[1-9]\d*)?$~', $part, $numbers ) ) {
+					return false;
+				}
+				$low  = (int) ( $numbers[1] ?? $min );
+				$high = (int) ( $numbers[2] ?? $low );
+				if ( 4 === $position ) {
+					// Sunday is 0 or 7, whichever end of a range it's on.
+					$low  = 7 === $low && isset( $numbers[2] ) ? 0 : $low;
+					$high = 0 === $high && isset( $numbers[2] ) ? 7 : $high;
+				}
+				if ( $low < $min || $high > $max || $low > $high ) {
+					return false;
+				}
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -62,7 +104,7 @@ final class WP_Agent_Routine_Cron {
 			return str_contains( (string) $cron->getExpression( self::HOUR_FIELD ), '*' )
 				? self::next_elapsed( $cron, $zone, $after )
 				: self::next_on_clock( $cron, $zone, $after );
-		} catch ( \Exception $error ) {
+		} catch ( \Throwable $error ) {
 			unset( $error );
 			return null;
 		}
@@ -83,11 +125,22 @@ final class WP_Agent_Routine_Cron {
 		$wall = $after + self::offset( $zone, $after ) - HOUR_IN_SECONDS;
 		do {
 			$wall = self::match( $cron, $wall + MINUTE_IN_SECONDS );
-			// PHP moves a skipped time forward and picks the first of a repeated one.
-			$next = ( new \DateTimeImmutable( gmdate( 'Y-m-d H:i:s', $wall ), $zone ) )->getTimestamp();
+			$next = self::from_clock( $zone, $wall );
 		} while ( $next <= $after );
 
 		return $next;
+	}
+
+	/**
+	 * The moment of a wall-clock time given as a UTC timestamp: the first of a
+	 * repeated one, and a skipped one moved forward. PHP's own choice between
+	 * repeated times differs from zone to zone.
+	 */
+	private static function from_clock( \DateTimeZone $zone, int $wall ): int {
+		$before = $wall - self::offset( $zone, $wall - DAY_IN_SECONDS );
+		$after  = $wall - self::offset( $zone, $wall + DAY_IN_SECONDS );
+		$passed = $before + self::offset( $zone, $before ) !== $wall && $after + self::offset( $zone, $after ) === $wall;
+		return $passed ? $after : $before;
 	}
 
 	/**

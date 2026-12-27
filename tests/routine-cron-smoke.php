@@ -11,6 +11,7 @@
 defined( 'ABSPATH' ) || define( 'ABSPATH', __DIR__ . '/' );
 defined( 'MINUTE_IN_SECONDS' ) || define( 'MINUTE_IN_SECONDS', 60 );
 defined( 'HOUR_IN_SECONDS' ) || define( 'HOUR_IN_SECONDS', 3600 );
+defined( 'DAY_IN_SECONDS' ) || define( 'DAY_IN_SECONDS', 86400 );
 
 require_once __DIR__ . '/fixtures/load-cron-expression.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-cron.php';
@@ -27,6 +28,8 @@ $cases = array(
 	'a skipped time is found after the change'     => array( '30 2 * * *', 'America/New_York', '2027-03-14 07:10', array( '2027-03-14 07:30' ) ),
 	'a repeated time runs once'                    => array( '30 1 * * *', 'America/New_York', '2027-11-06 05:30', array( '2027-11-07 05:30', '2027-11-08 06:30' ) ),
 	'a repeated time does not run from inside it'  => array( '30 1 * * *', 'America/New_York', '2027-11-07 06:10', array( '2027-11-08 06:30' ) ),
+	'a repeated time runs the first time in London' => array( '30 1 * * *', 'Europe/London', '2027-10-30 12:00', array( '2027-10-31 00:30', '2027-11-01 01:30' ) ),
+	'and in Auckland'                              => array( '30 2 * * *', 'Pacific/Auckland', '2027-04-02 20:00', array( '2027-04-03 13:30', '2027-04-04 14:30' ) ),
 	'hourly runs through the skipped hour'         => array( '0 * * * *', 'America/New_York', '2027-03-14 06:00', array( '2027-03-14 07:00', '2027-03-14 08:00' ) ),
 	'hourly runs through the repeated hour'        => array( '@hourly', 'America/New_York', '2027-11-07 05:00', array( '2027-11-07 06:00', '2027-11-07 07:00' ) ),
 	'every 20 minutes runs in the repeated hour'   => array( '*/20 * * * *', 'America/New_York', '2027-11-07 05:40', array( '2027-11-07 06:00', '2027-11-07 06:20' ) ),
@@ -54,8 +57,17 @@ foreach ( $cases as $name => list( $expression, $timezone, $start, $expected ) )
 	$failures += $ok ? 0 : 1;
 }
 
+// Each would never run, stop the parser with an error, or keep it looping.
+$invalid = array( 'every monday', '0 9-17/0 * * *', '*/0 * * * *', '*/a * * * *', '0 24 * * *', '60 9 * * *', '0 22-2 * * *', '0 9 0 * *', '0 9 * 13 *', '0 9 * * 8', '0 9 * *', '0, 9 * * *' );
+$valid   = array( '@daily', '*/15 9-17 * * MON-FRI', '0 9 1,15 * *', '0 9 L * *', '0 9 15W jan-dec *', '0 9 * * 5L', '0 9 * * MON#1', '0 9 * * FRI-SUN', '0 9 * * 7-2', '5/10 * * * *', '0 9 * * * 2030' );
+foreach ( array_merge( array_fill_keys( $invalid, false ), array_fill_keys( $valid, true ) ) as $expression => $expected ) {
+	$ok = WP_Agent_Routine_Cron::is_valid( $expression ) === $expected;
+	echo ( $ok ? '  PASS ' : '  FAIL ' ) . ( $expected ? 'accepts ' : 'rejects ' ) . $expression . "\n";
+	$failures += $ok ? 0 : 1;
+}
+
 if ( $failures > 0 ) {
 	echo "FAIL {$failures} failures\n";
 	exit( 1 );
 }
-echo 'OK ' . count( $cases ) . " passed\n";
+echo 'OK ' . ( count( $cases ) + count( $invalid ) + count( $valid ) ) . " passed\n";

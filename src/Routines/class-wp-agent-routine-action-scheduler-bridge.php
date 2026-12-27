@@ -340,8 +340,9 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 
 	/**
 	 * Schedule an expression routine's next wake after one has run, whether it
-	 * succeeded or failed. Waiting for the run to end keeps two wakes of one
-	 * routine from overlapping, as Action Scheduler does for recurring actions.
+	 * succeeded or failed, as Action Scheduler does for recurring actions. A
+	 * wake that outlasts Action Scheduler's failure period (five minutes) counts
+	 * as failed there while it still runs, so the next one can overlap it.
 	 *
 	 * @param int|string $action_id Action that ran.
 	 */
@@ -355,17 +356,34 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 		}
 
 		$bridge = self::instance();
+		if ( WP_Agent_Routine_Registry::backend() !== $bridge ) {
+			return; // Another backend schedules now, and this action was left behind.
+		}
 		$bridge->forget_pending_action( (int) $action_id );
 
 		$routine = WP_Agent_Routine_Registry::find( $routine_id );
 		if ( null === $routine ) {
 			// Not declared in this process. Drop the record so the next
 			// declaration schedules it instead of trusting a finished wake.
+			$bridge->refresh_state( $routine_id );
 			$bridge->forget_schedule_record( $routine_id );
 			return;
 		}
-		if ( WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() && ! $bridge->is_paused( $routine_id ) ) {
+		if ( WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() ) {
 			$bridge->ensure_scheduled( $routine, true );
+		}
+	}
+
+	/**
+	 * Read a routine's state from the database again. A wake can run for
+	 * minutes, and another request may have changed or paused it meanwhile.
+	 */
+	private function refresh_state( string $routine_id ): void {
+		$this->schedules_cache = null;
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			foreach ( array( self::SCHEDULES_OPTION, self::PAUSED_OPTION, self::generation_option_name( $routine_id ), 'notoptions' ) as $key ) {
+				wp_cache_delete( $key, 'options' );
+			}
 		}
 	}
 
@@ -390,6 +408,13 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 
 		try {
 			$signature = self::schedule_signature( $routine );
+			if ( $after_wake ) {
+				$this->refresh_state( $routine_id );
+			}
+			$recorded = $this->schedule_record( $routine_id )['signature'] ?? null;
+			if ( $after_wake && ( $this->is_paused( $routine_id ) || ( null !== $recorded && $signature !== $recorded ) ) ) {
+				return false; // Paused or rescheduled while the wake ran.
+			}
 			$pending   = $after_wake ? $this->fetch_pending_map( $routine_id ) : $this->pending_map();
 			$existing  = $pending[ $routine_id ] ?? array();
 
@@ -412,6 +437,9 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 			if ( WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() ) {
 				$next = WP_Agent_Routine_Cron::next( $routine->get_expression(), $routine->get_timezone(), time() );
 				if ( null === $next ) {
+					// Such as February 31. Recorded, so that declarations don't search again.
+					$this->cancel_superseded( 0, $existing, false );
+					$this->record_schedule( $routine_id, $signature, 0 );
 					return false;
 				}
 				$new_id = as_schedule_single_action(
@@ -435,10 +463,12 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 			}
 			$new_id = (int) $new_id;
 
-			if ( $after_wake ) {
+			if ( $after_wake || ( $signature === $recorded && WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() ) ) {
+				// The next wake of an unchanged schedule, also when reconcile adds it
+				// because the last one is still running or died.
 				$this->cancel_superseded( $new_id, $existing, true );
 				$this->remember_pending_action( $routine_id, $new_id );
-				if ( ( $this->schedule_record( $routine_id )['signature'] ?? '' ) !== $signature ) {
+				if ( $signature !== $recorded ) {
 					$this->record_schedule( $routine_id, $signature, $new_id );
 				}
 				return true;
@@ -845,7 +875,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 
 		$signature = is_string( $record['signature'] ?? null ) ? $record['signature'] : '';
 		$action_id = is_numeric( $record['action_id'] ?? null ) ? (int) $record['action_id'] : 0;
-		if ( '' === $signature || $action_id <= 0 ) {
+		if ( '' === $signature || $action_id < 0 ) {
 			return null;
 		}
 
