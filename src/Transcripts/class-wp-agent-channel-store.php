@@ -42,7 +42,26 @@ final class WP_Agent_Channel_Store {
 	 * @return array<string,mixed>|null
 	 */
 	public function create_native_channel( string $name, string $kind, ?int $parent_id, string $visibility, int $created_by, ?string $threads = null ): ?array {
-		$channel = $this->upsert_channel( '', '', $name, $kind, $parent_id );
+		if ( null === $parent_id ) {
+			$channel = $this->upsert_channel( '', '', $name, $kind );
+		} else {
+			// Serialize child creation with deletion of the parent.
+			if ( false === $this->db->query( 'START TRANSACTION' ) ) {
+				return null;
+			}
+			$committed = false;
+			try {
+				$channel   = $this->lock_channel( $parent_id ) ? $this->upsert_channel( '', '', $name, $kind, $parent_id ) : null;
+				$committed = null !== $channel && false !== $this->db->query( 'COMMIT' );
+			} finally {
+				if ( ! $committed ) {
+					$this->db->query( 'ROLLBACK' );
+				}
+			}
+			if ( ! $committed ) {
+				return null;
+			}
+		}
 		if ( null === $channel ) {
 			return null;
 		}
@@ -109,6 +128,34 @@ final class WP_Agent_Channel_Store {
 		$sql = 'SELECT id FROM %i WHERE parent_id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ')';
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
 		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $this->db->get_col( $this->db->prepare( $sql, $this->table_name(), ...$ids ) ) ) );
+	}
+
+	/** Lock an existing channel until the caller's transaction ends. */
+	public function lock_channel( int $id ): bool {
+		if ( ! defined( 'DB_ENGINE' ) || 'sqlite' !== DB_ENGINE ) {
+			return null !== $this->db->get_var( $this->db->prepare( 'SELECT id FROM %i WHERE id = %d FOR UPDATE', $this->table_name(), $id ) );
+		}
+		$lock = $this->db->prepare( 'UPDATE %i SET updated_gmt = updated_gmt WHERE id = %d', $this->table_name(), $id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $lock && false !== $this->db->query( $lock )
+			&& null !== $this->db->get_var( $this->db->prepare( 'SELECT id FROM %i WHERE id = %d', $this->table_name(), $id ) );
+	}
+
+	/** Return null on a read error. */
+	public function has_children( int $id ): ?bool {
+		$child = $this->db->get_var( $this->db->prepare( 'SELECT id FROM %i WHERE parent_id = %d LIMIT 1', $this->table_name(), $id ) );
+		return '' === $this->db->last_error ? null !== $child : null;
+	}
+
+	/** Remove a native channel and its participants under the caller's lock. */
+	public function delete_native_channel( int $id ): bool {
+		$participants = $this->db->prepare( 'DELETE FROM %i WHERE channel_id = %d', $this->participants_table_name(), $id );
+		$channel      = $this->db->prepare( "DELETE FROM %i WHERE id = %d AND connector = ''", $this->table_name(), $id );
+		if ( null === $participants || null === $channel ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Both queries are prepared above.
+		return false !== $this->db->query( $participants ) && 1 === $this->db->query( $channel );
 	}
 
 	/** @return list<int> Recorded channel IDs (not an access grant). */

@@ -1183,4 +1183,49 @@ foreach ( array( 'update-member', 'pause-conversation', 'resume-conversation' ) 
 	$assert( 'permission_denied', $run( $write_ability, $site_scope + $set_a ), "$write_ability does not accept the site scope" );
 }
 
+// Deletion uses the update authority and stops a queued responder chain.
+$GLOBALS['channel_smoke_user'] = 2;
+$doomed = $run( 'create-channel', array( 'name' => 'delete me', 'agent' => 'bot-a' ) )['channel'];
+$delete = array( 'id' => $doomed['id'] );
+$doomed_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $doomed['id'] ) );
+$doomed_session = $run( 'create-conversation-session', $doomed_owner )['session']['session_id'];
+$doomed_chat = array( 'session_id' => $doomed_session, 'agent' => 'bot-a' );
+$queue = true;
+$run( 'chat', $doomed_chat + array( 'message' => 'Active' ) );
+$active = $claim;
+$receipt = $run( 'chat', $doomed_chat + array( 'message' => 'Queued' ) );
+$assert( true, $receipt['queued'] ?? false, 'a message queues behind the active channel turn' );
+$assert( 'permission_denied', $run( 'delete-channel', $delete + $bot_a ), 'an agent token cannot delete a channel' );
+$GLOBALS['channel_smoke_user'] = 5;
+$assert( 'permission_denied', $run( 'delete-channel', $delete ), 'a non-manager cannot delete someone else’s channel' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( 'agents_channel_bridged', $run( 'delete-channel', array( 'id' => $channel['id'] ) ), 'a bridged channel must be deleted on its own platform' );
+$assert( 'agents_channel_has_children', $run( 'delete-channel', array( 'id' => $space['id'] ) ), 'a parent cannot be deleted before its sub-channels' );
+$assert( array( 'deleted' => true ), $run( 'delete-channel', $delete ), 'a site manager can delete another person’s channel' );
+$queue = false;
+$called = array();
+$late_reply = $runtime::append_run_messages( $active['run_id'], $active['_agents_run_claim_token'], array( array( 'role' => 'assistant', 'content' => 'Too late' ) ) );
+$assert( true, is_wp_error( $late_reply ), 'an active turn cannot append after its session is deleted' );
+$ended = $runtime::set_run_status( $active['run_id'], $active['_agents_run_claim_token'], 'failed' );
+$assert( array( 'failed', array(), array() ), array( $ended['status'], $called, $runtime::take_pending_messages( $active['run_id'], null ) ), 'the active run ends and drops queued work without calling another responder' );
+$assert( array( null, null ), array( $store->get_channel( $doomed['id'] ), $transcripts->get_session( $doomed_session ) ), 'late work does not recreate the channel or session' );
+
+// A native turn can also lose its session between claiming it and opening it.
+$native_turn = $run( 'create-channel', array( 'name' => 'delete during turn', 'agent' => 'bot-a' ) )['channel'];
+$native_owner = array( 'type' => 'channel', 'key' => (string) $native_turn['id'] );
+$native_turn_id = $run( 'create-conversation-session', array( 'session_owner' => $native_owner ) )['session']['session_id'];
+add_filter( 'wp_agent_chat_handler', static function ( $handler, array $input ) use ( $native_turn_id ) {
+	return $native_turn_id === ( $input['session_id'] ?? null ) ? array( AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::class, 'execute' ) : $handler;
+}, 20, 2 );
+add_filter( 'agents_api_runtime_agent_config', static function ( array $config ) use ( $run, $native_turn ): array {
+	$run( 'delete-channel', array( 'id' => $native_turn['id'] ) );
+	return $config + array( 'provider' => 'test', 'model' => 'test' );
+} );
+$assert( 'agents_chat_run_session_not_found', $run( 'chat', array( 'session_id' => $native_turn_id, 'agent' => 'bot-a', 'message' => 'Delete before opening' ) ), 'the native handler stops instead of starting a replacement for a claimed channel session' );
+
+$GLOBALS['channel_smoke_user'] = 2;
+$own = $run( 'create-channel', array( 'name' => 'creator can delete' ) )['channel'];
+$assert( array( 'deleted' => true ), $run( 'delete-channel', array( 'id' => $own['id'] ) ), 'a creator can delete without site manager privileges' );
+$assert( array( 'show_in_rest' => true, 'annotations' => array( 'destructive' => true, 'idempotent' => false ) ), $GLOBALS['channel_smoke_abilities']['agents/delete-channel']['meta'], 'deletion has REST exposure and destructive write annotations' );
+
 exit( array() === $failures ? 0 : 1 );

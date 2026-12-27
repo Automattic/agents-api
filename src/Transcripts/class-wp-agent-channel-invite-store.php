@@ -270,6 +270,12 @@ final class WP_Agent_Channel_Invite_Store {
 		return 1 === $this->run( $query );
 	}
 
+	/** Remove invites and their use records in the caller's transaction. */
+	public function delete_channel_invites( int $channel_id ): bool {
+		return false !== $this->run( $this->db->prepare( 'DELETE FROM %i WHERE invite_id IN (SELECT id FROM %i WHERE channel_id = %d)', $this->uses_table_name(), $this->table_name(), $channel_id ) )
+			&& false !== $this->run( $this->db->prepare( 'DELETE FROM %i WHERE channel_id = %d', $this->table_name(), $channel_id ) );
+	}
+
 	/**
 	 * Run a write.
 	 *

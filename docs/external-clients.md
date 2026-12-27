@@ -153,7 +153,13 @@ change that. Set `site_url` when the channel is about one
 site, on this WordPress or elsewhere: agents answering there are told which site
 is meant, and nobody gains access to it. `agents/update-channel` changes the
 `name`, `visibility` or `site_url` later (`null` clears the site), for people who
-can manage the channel. Start a thread in a channel with `agents/create-conversation-session`
+can manage the channel. To permanently delete a native channel and its conversations,
+call `agents/delete-channel` with its local `id`; success returns `{ "deleted": true }`.
+Only the creator or a site manager can delete it, and sub-channels must be deleted
+first. Agent tokens cannot delete channels, and bridged channels must be managed
+on their platform.
+
+Start a thread in a channel with `agents/create-conversation-session`
 and `session_owner` `{ "type": "channel", "key": "<channel id>" }`, then chat in
 it with its `session_id`. In a channel thread, `agents/chat` doesn't need an
 `agent`: the message is saved, and the members and `mentions` decide who answers.
