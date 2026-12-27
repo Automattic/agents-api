@@ -587,7 +587,7 @@ WP_Agent_Routine_Registry::register(
 	)
 );
 target_assert( true, target_smoke_as_run( array_keys( target_smoke_pending_rows() )[0] ), 'chat target: the scheduled action executes' );
-target_assert( array( array( 'agent' => 'commander', 'message' => 'Status check.', 'session_id' => 'routine:chatty' ) ), $GLOBALS['smoke_chat_ability']->calls, 'chat target: dispatched through agents/chat unchanged' );
+target_assert( array( array( 'agent' => 'commander', 'message' => 'Status check.', 'session_id' => 'routine:chatty', 'mentions' => array( array( 'type' => 'agent', 'id' => 'commander' ) ) ) ), $GLOBALS['smoke_chat_ability']->calls, 'chat target: dispatched through agents/chat, addressed to its agent' );
 $completed = target_smoke_last_completion();
 target_assert( true, null !== $completed && $completed['routine'] instanceof WP_Agent_Routine && 'chatty' === $completed['routine']->get_id(), 'chat target: run_completed fires with the routine' );
 target_assert( array( 'ok' => true ), null === $completed ? null : $completed['result'], 'chat target: run_completed fires with the chat result' );

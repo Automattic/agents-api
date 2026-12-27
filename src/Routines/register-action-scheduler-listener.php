@@ -96,6 +96,13 @@ function dispatch_scheduled_routine_run( $args ): void {
 				'agent'      => $routine->get_agent_slug(),
 				'message'    => $routine->get_prompt(),
 				'session_id' => $routine->get_session_id(),
+				// Other agents in the conversation leave the wake to the routine's own.
+				'mentions'   => array(
+					array(
+						'type' => 'agent',
+						'id'   => $routine->get_agent_slug(),
+					),
+				),
 			)
 		);
 	} finally {

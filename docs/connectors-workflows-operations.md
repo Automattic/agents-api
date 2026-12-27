@@ -500,7 +500,7 @@ Action Scheduler bridges and listeners are optional operational adapters. The su
 
 A routine's wake target is what the scheduled listener dispatches when the schedule fires. `WP_Agent_Routine::get_target_type()` reports `WP_Agent_Routine::TARGET_CHAT` (the default) or `WP_Agent_Routine::TARGET_ABILITY`:
 
-- **`agent`** (chat target) — sends the routine's `prompt` to the named agent through the canonical `agents/chat` ability, reusing the routine's persistent `session_id`. This is today's behavior, unchanged.
+- **`agent`** (chat target) — sends the routine's `prompt` to the named agent through the canonical `agents/chat` ability, reusing the routine's persistent `session_id`. The message mentions the agent, so in a conversation with several agents the named one answers.
 - **`ability`** (ability target) — executes the named ability directly, passing the routine's `input` array. No agent, prompt, or session is involved; `get_agent_slug()` returns an empty string and `session_id`/`prompt` stay unused.
 
 Exactly one of `agent` / `ability` is required — providing both or neither throws. `WP_Agent_Routine::to_array()` always includes a `target` key and adds `ability` + `input` for ability targets, so operators can see what a routine does.
