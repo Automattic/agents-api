@@ -39,39 +39,19 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 			return new \WP_Error( 'agents_pending_action_not_found', 'There is no such pending action that you may decide.', array( 'status' => 404 ) );
 		}
 
-		$action = $record['action'];
-		if ( self::is_staging_agent( $actor, $action ) ) {
-			return new \WP_Error( 'agents_pending_action_self_resolution_forbidden', 'A pending action cannot be resolved by the agent that staged it.', array( 'status' => 403 ) );
-		}
-		if ( WP_Agent_Pending_Action_Status::PENDING !== $action->get_status() ) {
-			return self::not_pending_error( $action->get_status() );
-		}
-		if ( null === $handler && '' === $record['ability_name'] ) {
-			return new \WP_Error( 'agents_pending_action_no_handler', sprintf( 'No handler is registered for the action kind "%s". Add one with the wp_agent_pending_action_handlers filter. The action is still pending.', $action->get_kind() ), array( 'status' => 501 ) );
-		}
-		if ( null !== $handler && ! $handler->can_resolve_pending_action( $action, $decision, $payload, $context ) ) {
-			return self::forbidden_error();
+		$refusal = self::refusal( $record, $handler, $decision, $actor, $payload, $context );
+		if ( null !== $refusal ) {
+			return $refusal;
 		}
 
+		$action   = $record['action'];
 		$metadata = array( 'actor' => $actor->to_array() );
 		if ( ! $decision->is_accepted() ) {
 			return $this->reject( $action, $decision, $handler, $resolver, $metadata, $payload, $context );
 		}
 
-		$ability = null;
-		if ( null === $handler ) {
-			$ability = wp_has_ability( $record['ability_name'] ) ? wp_get_ability( $record['ability_name'] ) : null;
-			if ( null === $ability ) {
-				return new \WP_Error( 'agents_pending_action_ability_missing', sprintf( 'The ability "%s" is not registered. The action is still pending.', $record['ability_name'] ), array( 'status' => 501 ) );
-			}
-			// Execution checks this again. Asking first keeps the action pending for someone who may run it.
-			$input = $ability->normalize_input( $action->get_apply_input() );
-			if ( ! is_wp_error( $input ) && true === $ability->validate_input( $input ) && true !== $ability->check_permissions( $input ) ) {
-				return self::forbidden_error();
-			}
-		}
-
-		$claim = $this->store->claim( $action->get_action_id(), WP_Agent_Pending_Action_Status::APPLYING, $resolver, $metadata );
+		$ability = null === $handler ? wp_get_ability( $record['ability_name'] ) : null;
+		$claim   = $this->store->claim( $action->get_action_id(), WP_Agent_Pending_Action_Status::APPLYING, $resolver, $metadata );
 		if ( null === $claim ) {
 			return $this->lost_claim_error( $action->get_action_id() );
 		}
@@ -80,9 +60,9 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 		try {
 			$result = WP_Agent_Ability_Lifecycle_Bridge::run_approved(
 				$receipt,
-				static fn() => null !== $ability
-					? $ability->execute( $action->get_apply_input() )
-					: $handler->handle_pending_action( $action, $decision, $payload, array( 'receipt' => $receipt ) + $context )
+				static fn() => null !== $handler
+					? $handler->handle_pending_action( $action, $decision, $payload, array( 'receipt' => $receipt ) + $context )
+					: ( null !== $ability ? $ability->execute( $action->get_apply_input() ) : new \WP_Error( 'agents_pending_action_ability_missing', 'The ability is no longer registered.' ) )
 			);
 			$error  = self::apply_error( $result );
 		} catch ( \Throwable $thrown ) {
@@ -98,6 +78,27 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 			return new \WP_Error( 'agents_pending_action_not_recorded', 'The action was applied but its result could not be saved. It will not be applied again.', array( 'status' => 500 ) );
 		}
 		return $result;
+	}
+
+	/**
+	 * The decisions an actor may make on a pending action now. An interface offers only these.
+	 *
+	 * @param PendingActionRecord       $record Stored action.
+	 * @param WP_Agent_Resolution_Actor $actor  Authenticated actor.
+	 * @return list<string> `accepted`, `rejected`, both or none.
+	 */
+	public static function allowed_decisions( array $record, WP_Agent_Resolution_Actor $actor ): array {
+		$allowed = array();
+		if ( WP_Agent_Pending_Action_Status::PENDING !== $record['action']->get_status() || null === self::resolver_id( $actor ) ) {
+			return $allowed;
+		}
+		$handler = self::handler( $record['action']->get_kind() );
+		foreach ( array( WP_Agent_Approval_Decision::accepted(), WP_Agent_Approval_Decision::rejected() ) as $decision ) {
+			if ( self::may_decide( $record, $handler, $decision, $actor, array(), array() ) && null === self::refusal( $record, $handler, $decision, $actor, array(), array() ) ) {
+				$allowed[] = $decision->value();
+			}
+		}
+		return $allowed;
 	}
 
 	/**
@@ -165,6 +166,43 @@ final class WP_Agent_Default_Pending_Action_Resolver implements WP_Agent_Pending
 
 		// A held call runs as the current user, so ask again who that is now that callbacks have run.
 		return true === $allowed && ( null !== $handler || self::person_id( $actor ) > 0 );
+	}
+
+	/**
+	 * Why a decision by someone who may decide the action can't go ahead, or null when it can.
+	 *
+	 * @param PendingActionRecord                  $record   Stored action.
+	 * @param WP_Agent_Pending_Action_Handler|null $handler  Handler for the kind.
+	 * @param WP_Agent_Approval_Decision           $decision Decision.
+	 * @param WP_Agent_Resolution_Actor            $actor    Authenticated actor.
+	 * @param array<mixed>                         $payload  Decision payload.
+	 * @param array<mixed>                         $context  Caller context.
+	 */
+	private static function refusal( array $record, ?WP_Agent_Pending_Action_Handler $handler, WP_Agent_Approval_Decision $decision, WP_Agent_Resolution_Actor $actor, array $payload, array $context ): ?\WP_Error {
+		$action = $record['action'];
+		if ( self::is_staging_agent( $actor, $action ) ) {
+			return new \WP_Error( 'agents_pending_action_self_resolution_forbidden', 'A pending action cannot be resolved by the agent that staged it.', array( 'status' => 403 ) );
+		}
+		if ( WP_Agent_Pending_Action_Status::PENDING !== $action->get_status() ) {
+			return self::not_pending_error( $action->get_status() );
+		}
+		if ( null !== $handler ) {
+			return $handler->can_resolve_pending_action( $action, $decision, $payload, $context ) ? null : self::forbidden_error();
+		}
+		if ( '' === $record['ability_name'] ) {
+			return new \WP_Error( 'agents_pending_action_no_handler', sprintf( 'No handler is registered for the action kind "%s". Add one with the wp_agent_pending_action_handlers filter. The action is still pending.', $action->get_kind() ), array( 'status' => 501 ) );
+		}
+		if ( ! $decision->is_accepted() ) {
+			return null;
+		}
+
+		$ability = wp_has_ability( $record['ability_name'] ) ? wp_get_ability( $record['ability_name'] ) : null;
+		if ( null === $ability ) {
+			return new \WP_Error( 'agents_pending_action_ability_missing', sprintf( 'The ability "%s" is not registered. The action is still pending.', $record['ability_name'] ), array( 'status' => 501 ) );
+		}
+		// Execution checks this again. Asking first keeps the action pending for someone who may run it.
+		$input = $ability->normalize_input( $action->get_apply_input() );
+		return ! is_wp_error( $input ) && true === $ability->validate_input( $input ) && true !== $ability->check_permissions( $input ) ? self::forbidden_error() : null;
 	}
 
 	/**

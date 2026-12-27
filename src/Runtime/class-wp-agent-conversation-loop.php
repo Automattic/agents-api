@@ -242,7 +242,11 @@ class WP_Agent_Conversation_Loop {
 				$force_continue       = false;
 				$turn_context         = $context;
 				$turn_context['turn'] = $turn;
-				$interrupt            = self::check_runtime_cancellation( $run_id, $lock_session_id, $turn_context, $on_event, $run_workspace, $run_owner );
+
+				if ( '' !== $lock_session_id ) {
+					$turn_context['session_id'] = $lock_session_id;
+				}
+				$interrupt = self::check_runtime_cancellation( $run_id, $lock_session_id, $turn_context, $on_event, $run_workspace, $run_owner );
 				if ( null !== $interrupt ) {
 					$messages[]  = $interrupt['message'];
 					$events[]    = self::interrupt_event( $interrupt );

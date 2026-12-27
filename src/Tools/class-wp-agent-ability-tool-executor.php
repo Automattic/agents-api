@@ -86,7 +86,8 @@ class WP_Agent_Ability_Tool_Executor implements WP_Agent_Tool_Executor {
 			WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR,
 			$this->calling_agent( $context ),
 			$principal instanceof WP_Agent_Execution_Principal ? $principal : null,
-			$ceiling
+			$ceiling,
+			is_string( $context['session_id'] ?? null ) ? $context['session_id'] : ''
 		);
 		if ( function_exists( 'is_wp_error' ) && is_wp_error( $result ) ) {
 			return WP_Agent_Tool_Result::error(

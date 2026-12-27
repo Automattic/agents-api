@@ -11,6 +11,9 @@ namespace AgentsAPI\AI\Approvals;
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_context;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_owned_session;
+
 defined( 'ABSPATH' ) || exit;
 
 const AGENTS_LIST_PENDING_ACTIONS_ABILITY    = 'agents/list-pending-actions';
@@ -165,7 +168,7 @@ function agents_summary_pending_actions( array $input ) {
 	$filters = agents_pending_action_filters( $input );
 	if ( $store instanceof WP_Agent_Table_Pending_Action_Store ) {
 		$viewer = agents_pending_action_viewer();
-		if ( ! $viewer['manages'] ) {
+		if ( ! $viewer['manages'] && ! agents_pending_action_can_read_session( agents_pending_action_string_input( $filters, 'session_id' ), $viewer['person'] ) ) {
 			$filters['user_id'] = $viewer['person'];
 		}
 	}
@@ -196,8 +199,9 @@ function agents_get_pending_action( array $input ) {
 		$viewer  = agents_pending_action_viewer();
 		$visible = null !== $record
 			&& ( $include_resolved || ! WP_Agent_Pending_Action_Status::is_terminal( $record['action']->get_status() ) )
-			&& WP_Agent_Default_Pending_Action_Resolver::can_view( $record, $viewer['person'], $viewer['manages'] );
-		return array( 'action' => $visible ? agents_pending_action_public_array( $record['action'] ) : null );
+			&& ( WP_Agent_Default_Pending_Action_Resolver::can_view( $record, $viewer['person'], $viewer['manages'] )
+				|| agents_pending_action_can_read_session( (string) $record['action']->get_session_id(), $viewer['person'] ) );
+		return array( 'action' => $visible ? agents_pending_action_public_array( $record ) : null );
 	}
 
 	$action = $store->get( $action_id, $include_resolved );
@@ -326,15 +330,20 @@ function agents_pending_action_viewer(): array {
 /**
  * List the actions in the built-in store that the caller may decide or raised.
  *
+ * Filtered to a conversation the caller may read, it lists all of that conversation's actions.
+ *
  * @param WP_Agent_Table_Pending_Action_Store $store   Built-in store.
  * @param array<string,mixed>                 $filters Store filters.
  * @return list<array<string,mixed>>
  */
 function agents_pending_action_visible_list( WP_Agent_Table_Pending_Action_Store $store, array $filters ): array {
 	$viewer = agents_pending_action_viewer();
-	if ( ! $viewer['manages'] ) {
-		$filters['user_id'] = $viewer['person'];
-		return $viewer['person'] > 0 ? array_map( __NAMESPACE__ . '\\agents_pending_action_public_array', array_values( $store->list( $filters ) ) ) : array();
+	$shared = agents_pending_action_can_read_session( agents_pending_action_string_input( $filters, 'session_id' ), $viewer['person'] );
+	if ( $shared || ! $viewer['manages'] ) {
+		if ( ! $shared ) {
+			$filters['user_id'] = $viewer['person'];
+		}
+		return $viewer['person'] > 0 ? array_map( __NAMESPACE__ . '\\agents_pending_action_public_array', $store->find_all( $filters ) ) : array();
 	}
 
 	// A handler can hide actions from someone who manages the site, so page over what is left.
@@ -352,7 +361,7 @@ function agents_pending_action_visible_list( WP_Agent_Table_Pending_Action_Store
 			if ( ! WP_Agent_Default_Pending_Action_Resolver::can_view( $record, $viewer['person'], true ) || $skip-- > 0 ) {
 				continue;
 			}
-			$actions[] = agents_pending_action_public_array( $record['action'] );
+			$actions[] = agents_pending_action_public_array( $record );
 			if ( count( $actions ) === $limit ) {
 				return $actions;
 			}
@@ -364,13 +373,40 @@ function agents_pending_action_visible_list( WP_Agent_Table_Pending_Action_Store
 }
 
 /**
+ * Whether a signed-in person may read the conversation an action was raised in.
+ *
+ * @param string $session_id Conversation session ID.
+ * @param int    $person     Person asking, or 0.
+ */
+function agents_pending_action_can_read_session( string $session_id, int $person ): bool {
+	if ( '' === $session_id || $person <= 0 ) {
+		return false;
+	}
+	$context = agents_conversation_sessions_context( array( 'principal' => agents_pending_action_execution_principal() ) );
+	return ! is_wp_error( $context ) && ! is_wp_error( agents_conversation_sessions_owned_session( $session_id, $context ) );
+}
+
+/**
  * Export an action from the built-in store without its private audit data.
  *
- * @param WP_Agent_Pending_Action $action Stored action.
+ * `allowed_decisions` lists what the caller may decide now.
+ *
+ * @param array{action:WP_Agent_Pending_Action,user_id:int,ability_name:string} $record Stored action.
  * @return array<string,mixed>
  */
-function agents_pending_action_public_array( WP_Agent_Pending_Action $action ): array {
-	return array_replace( $action->to_array(), array( 'resolution_metadata' => array() ) );
+function agents_pending_action_public_array( array $record ): array {
+	$principal = agents_pending_action_execution_principal();
+	$allowed   = null === $principal ? array() : \WP_Agent_Capability_Scope::run(
+		$principal->capability_ceiling,
+		static fn() => WP_Agent_Default_Pending_Action_Resolver::allowed_decisions( $record, WP_Agent_Resolution_Actor::from_principal( $principal ) )
+	);
+	return array_replace(
+		$record['action']->to_array(),
+		array(
+			'resolution_metadata' => array(),
+			'allowed_decisions'   => $allowed,
+		)
+	);
 }
 
 /**
@@ -527,7 +563,7 @@ function agents_pending_action_filters_input_schema(): array {
 		'properties' => array(
 			'filters' => array(
 				'type'        => 'object',
-				'description' => 'Store filters. The built-in store supports status, kind, workspace_type, workspace_id, agent, creator, resolver, created_after, created_before, limit (at most 200) and offset.',
+				'description' => 'Store filters. The built-in store supports status, kind, workspace_type, workspace_id, agent, creator, session_id, resolver, created_after, created_before, limit (at most 200) and offset.',
 				'default'     => array(),
 			),
 		),
