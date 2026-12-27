@@ -26,7 +26,7 @@ defined( 'ABSPATH' ) || exit;
  */
 final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Action_Store {
 	public const TABLE_SUFFIX          = 'agents_api_pending_actions';
-	public const SCHEMA_VERSION        = '2';
+	public const SCHEMA_VERSION        = '3';
 	public const SCHEMA_VERSION_OPTION = 'agents_api_pending_actions_schema_version';
 	public const MAX_LIST_LIMIT        = 200;
 
@@ -37,7 +37,7 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 	private const APPLY_TIMEOUT = 86400;
 
 	/** Filters matched exactly against a column of the same name. */
-	private const EXACT_FILTERS = array( 'status', 'kind', 'agent', 'creator', 'resolver', 'workspace_type', 'workspace_id' );
+	private const EXACT_FILTERS = array( 'status', 'kind', 'agent', 'creator', 'session_id', 'resolver', 'workspace_type', 'workspace_id' );
 
 	/**
 	 * Database connection.
@@ -89,6 +89,7 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
  agent varchar(191) NOT NULL DEFAULT '',
  creator varchar(191) NOT NULL DEFAULT '',
  user_id bigint(20) unsigned NOT NULL DEFAULT 0,
+ session_id varchar(191) NOT NULL DEFAULT '',
  workspace_type varchar(191) NOT NULL DEFAULT '',
  workspace_id varchar(191) NOT NULL DEFAULT '',
  ability_name varchar(191) NOT NULL DEFAULT '',
@@ -103,10 +104,11 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
  UNIQUE KEY action_id (action_id),
  KEY status_expires (status,expires_at),
  KEY claim (claim),
- KEY user_id (user_id)
+ KEY user_id (user_id),
+ KEY session_id (session_id)
 ) {$collate};"
 		);
-		if ( $table !== $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $this->db->esc_like( $table ) ) ) ) {
+		if ( $table !== $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $this->db->esc_like( $table ) ) ) || array() === $this->results( $this->db->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $table, 'session_id' ) ) ) {
 			return false;
 		}
 		update_option( self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION, true );
@@ -185,8 +187,8 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 	/**
 	 * List actions, newest first.
 	 *
-	 * Filters: `status`, `kind`, `agent`, `creator`, `resolver`, `workspace_type`,
-	 * `workspace_id`, `user_id` (who the action was raised for), `created_after`,
+	 * Filters: `status`, `kind`, `agent`, `creator`, `session_id`, `resolver`,
+	 * `workspace_type`, `workspace_id`, `user_id` (who the action was raised for), `created_after`,
 	 * `created_before`, `limit` (50 by default, at most 200) and `offset`.
 	 *
 	 * @param array<string,mixed> $filters Filters.
@@ -328,10 +330,13 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 		$agent     = $action->get_agent() ?? ( WP_Agent_Ability_Dispatcher::current_model_call()['agent'] ?? '' );
 		$agent     = '' === $agent && null !== $principal ? $principal->effective_agent_id : $agent;
 
+		$session_id = WP_Agent_Ability_Dispatcher::current_session_id();
+
 		$action = WP_Agent_Pending_Action::from_array(
 			array(
-				'agent'   => '' === $agent ? null : $agent,
-				'creator' => $creator,
+				'agent'      => '' === $agent ? null : $agent,
+				'creator'    => $creator,
+				'session_id' => $action->get_session_id() ?? ( '' === $session_id ? null : $session_id ),
 			) + $action->to_array()
 		);
 		if ( ! $this->insert( $action, self::user_id( $creator ) ?? $user_id, array( 'ability_name' => $ability_name ) ) ) {
@@ -375,6 +380,7 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 				'agent'          => (string) $action->get_agent(),
 				'creator'        => (string) $action->get_creator(),
 				'user_id'        => $user_id,
+				'session_id'     => (string) $action->get_session_id(),
 				'workspace_type' => $workspace['workspace_type'] ?? '',
 				'workspace_id'   => $workspace['workspace_id'] ?? '',
 				'created_at'     => self::datetime( $action->get_created_at() ) ?? self::now(),
@@ -463,9 +469,9 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 		return $this->has_table() && array() !== $this->results( $this->db->prepare( 'SELECT id FROM %i WHERE action_id = %s', $this->table_name(), $action_id ) );
 	}
 
-	/** Whether the first write has created the table. */
+	/** Whether the first write has created the table. Brings an older table up to date. */
 	private function has_table(): bool {
-		return false !== get_option( self::SCHEMA_VERSION_OPTION, false );
+		return false !== get_option( self::SCHEMA_VERSION_OPTION, false ) && $this->maybe_install_schema();
 	}
 
 	/**

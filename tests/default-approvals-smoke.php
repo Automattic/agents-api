@@ -23,6 +23,7 @@ class WP_Filter_Sentinel {}
 /** The parts of core's execute() that matter here, in the same order. */
 class WP_Ability {
 	public function __construct( private string $name, private array $args ) {}
+	public function get_input_schema(): array { return array(); }
 	public function normalize_input( $input ) { return $input; }
 	public function validate_input( $input ) { return true; }
 	public function check_permissions( $input ) { return ( $this->args['permission_callback'] )( $input ); }
@@ -37,6 +38,7 @@ class WP_Ability {
 }
 function get_current_user_id(): int { return $GLOBALS['smoke_user']; }
 function current_user_can( string $cap ): bool { return ADMIN === $GLOBALS['smoke_user']; }
+function user_can( int $user, string $cap ): bool { return ADMIN === $user || 'read' === $cap; }
 function wp_has_ability( string $name ): bool { return isset( $GLOBALS['smoke_abilities'][ $name ] ); }
 function wp_get_ability( string $name ): ?WP_Ability { return $GLOBALS['smoke_abilities'][ $name ] ?? null; }
 function wp_register_ability( string $name, array $args ): void { $GLOBALS['smoke_abilities'][ $name ] = new WP_Ability( $name, $args ); }
@@ -50,7 +52,11 @@ use AgentsAPI\AI\Abilities\WP_Agent_Ability_Lifecycle_Bridge;
 use AgentsAPI\AI\Approvals\WP_Agent_Approval_Decision;
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action;
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Handler;
+use AgentsAPI\AI\Tools\WP_Agent_Ability_Tool_Executor;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 $GLOBALS['wpdb'] = new wpdb();
 WP_Agent_Ability_Lifecycle_Bridge::register();
@@ -151,6 +157,32 @@ $assert( array( 'agents_pending_action_no_handler', 'pending' ), array( $answer(
 add_filter( 'wp_agent_pending_action_handlers', static fn( array $handlers ): array => $handlers + array( 'custom' => $handler ) );
 $assert( array( 'agents_pending_action_forbidden', false ), array( $answer( ADMIN, 'custom-1' ), in_array( 'custom-1', $ids( ADMIN ), true ) ), 'a handler can refuse a manager' );
 $assert( array( array( true, false ), array( 'accepted' ) ), array( $answer( ALICE, 'custom-1' )['result'], $handler->handled ), 'a handler applies its kind with a one-time receipt' );
+
+// The conversation an action was raised in. Alice owns it, Bob joined it, Carol did not.
+const CAROL = 4;
+add_filter( 'agents_api_enable_default_conversation_store', static fn() => 'table' );
+$sessions = WP_Agent_Conversation_Sessions::get_store();
+$site     = WP_Agent_Workspace_Scope::from_parts( 'site', 'default' );
+$room     = $sessions->create_session( $site, ALICE, 'helper' );
+$members  = new WP_Agent_Conversation_Member_Store();
+$members->maybe_install_schema();
+$members->update( 'session', $room, 'user:' . BOB, array() );
+$in_room  = static function ( string $post, array $context ) use ( $as ) {
+	$GLOBALS['smoke_user'] = ALICE;
+	$principal             = WP_Agent_Execution_Principal::user_session( ALICE, 'helper' );
+	( new WP_Agent_Ability_Tool_Executor() )->executeWP_Agent_Tool_Call( array( 'tool_name' => 'demo/publish', 'parameters' => array( 'post' => $post ) ), array( 'ability' => 'demo/publish' ), $context + array( 'principal' => $principal ) );
+};
+$in_room( 'here', array( 'session_id' => $room ) );
+$in_room( 'elsewhere', array() );
+$here = array( 'session_id' => $room );
+$assert( array( $room, null ), array( $get( 'publish-here' )['session_id'], $get( 'publish-elsewhere' )['session_id'] ), 'an action keeps the conversation its call came from' );
+$assert( array( array( 'publish-here' ), array( 'publish-here' ), array( 'publish-here' ), array(), array() ), array( $ids( ALICE, $here ), $ids( BOB, $here ), $ids( ADMIN, $here ), $ids( CAROL, $here ), $ids( BOB, array( 'session_id' => 'unknown' ) ) ), 'everyone in the conversation, and a manager, sees it there' );
+$assert( array( 1, 0 ), array( $as( BOB, 'agents/summary-pending-actions', array( 'filters' => $here ) )['total'], $as( CAROL, 'agents/summary-pending-actions', array( 'filters' => $here ) )['total'] ), 'and the count follows the same rule' );
+$assert( array( array( 'accepted', 'rejected' ), array( 'accepted', 'rejected' ), array(), null ), array( $get( 'publish-here', ALICE )['allowed_decisions'], $get( 'publish-here', ADMIN )['allowed_decisions'], $get( 'publish-here', BOB )['allowed_decisions'], $get( 'publish-here', CAROL ) ), 'each reader is told what they may decide' );
+$assert( 'agents_pending_action_not_found', $answer( BOB, 'publish-here' ), 'being in the conversation does not allow deciding' );
+$assert( array( 'rejected' ), $get( 'publish-bobs', BOB )['allowed_decisions'], 'someone who may not run the ability can only reject' );
+$answer( ALICE, 'publish-here', 'rejected' );
+$assert( array(), $get( 'publish-here', ALICE )['allowed_decisions'], 'and nothing is left to decide afterwards' );
 
 // Announcements. Each saved change fires one, and a callback that throws changes nothing.
 $store = apply_filters( 'wp_agent_pending_action_store', null );

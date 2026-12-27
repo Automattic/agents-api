@@ -35,7 +35,7 @@ class WP_Agent_Ability_Dispatcher {
 	/**
 	 * Stack of in-flight model-driven dispatch frames.
 	 *
-	 * @var array<int,array{source:string,agent:string,principal:?WP_Agent_Execution_Principal}>
+	 * @var array<int,array{source:string,agent:string,principal:?WP_Agent_Execution_Principal,session_id:string}>
 	 */
 	private static array $model_calls = array();
 
@@ -54,9 +54,10 @@ class WP_Agent_Ability_Dispatcher {
 	 * @param string                            $agent        Effective agent driving the call, when known.
 	 * @param WP_Agent_Execution_Principal|null $principal    Trusted host execution principal, if available.
 	 * @param \WP_Agent_Capability_Ceiling|null $ceiling      Capability ceiling for this call. Defaults to the principal's ceiling.
+	 * @param string                            $session_id   Conversation session the call belongs to, when known.
 	 * @return mixed|\WP_Error Ability result, or a WP_Error before dispatch.
 	 */
-	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '', ?WP_Agent_Execution_Principal $principal = null, ?\WP_Agent_Capability_Ceiling $ceiling = null ) {
+	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '', ?WP_Agent_Execution_Principal $principal = null, ?\WP_Agent_Capability_Ceiling $ceiling = null, string $session_id = '' ) {
 		unset( $parameters[ WP_Agent_Tool_Parameters::RESERVED_IDENTITY_PARAMETER ] );
 
 		$parent = self::current_model_call();
@@ -65,9 +66,10 @@ class WP_Agent_Ability_Dispatcher {
 		}
 
 		self::$model_calls[] = array(
-			'source'    => $source,
-			'agent'     => $agent,
-			'principal' => $principal ?? self::current_model_principal(),
+			'source'     => $source,
+			'agent'      => $agent,
+			'principal'  => $principal ?? self::current_model_principal(),
+			'session_id' => '' !== $session_id ? $session_id : ( self::$model_calls[ count( self::$model_calls ) - 1 ]['session_id'] ?? '' ),
 		);
 
 		try {
@@ -101,6 +103,21 @@ class WP_Agent_Ability_Dispatcher {
 	/** Return the trusted principal for the active model dispatch, if supplied by its host. */
 	public static function current_model_principal(): ?WP_Agent_Execution_Principal {
 		return self::$model_calls[ count( self::$model_calls ) - 1 ]['principal'] ?? null;
+	}
+
+	/** Return the conversation session the running ability call belongs to, or ''. */
+	public static function current_session_id(): string {
+		$session_id = self::$model_calls[ count( self::$model_calls ) - 1 ]['session_id'] ?? '';
+		/**
+		 * Filters the conversation session the running ability call belongs to.
+		 *
+		 * For hosts whose runtime calls abilities outside the conversation loop.
+		 * Return only a session the host has verified, never one from ability input.
+		 *
+		 * @param mixed $session_id Session ID, or an empty string when unknown.
+		 */
+		$filtered = apply_filters( 'agents_api_current_session_id', $session_id );
+		return is_string( $filtered ) ? trim( $filtered ) : '';
 	}
 
 	/**
