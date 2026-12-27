@@ -415,6 +415,7 @@ final class WP_Agent_Channel_Store {
 	 * @param int $user_id User who was deleted or removed from the site.
 	 */
 	public function delete_user( int $user_id ): void {
+		( new WP_Agent_Table_Conversation_Store( $this->db ) )->delete_user_follows( $user_id );
 		if ( false !== get_option( self::SCHEMA_VERSION_OPTION ) ) {
 			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared here.
 			$this->db->query( (string) $this->db->prepare( 'DELETE FROM %i WHERE external_user_id = %s', $this->participants_table_name(), 'wp:' . $user_id ) );

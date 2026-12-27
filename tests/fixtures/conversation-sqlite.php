@@ -89,6 +89,7 @@ class wpdb {
 			$key = match ( true ) {
 				str_contains( $sql, '`wp_agents_api_channels`' ) => 'connector, external_id',
 				str_contains( $sql, '`wp_agents_api_channel_participants`' ) => 'channel_id, external_user_id',
+				str_contains( $sql, '`wp_agents_api_thread_follows`' ) => 'session_id, user_id',
 				str_contains( $sql, '`wp_agents_api_conversation_members`' ) => 'scope_type, scope_id, member',
 				str_contains( $sql, '`wp_agents_api_conversation_pauses`' ) => 'scope_type, scope_id',
 				str_contains( $sql, '`wp_agents_api_channel_invite_uses`' ) => 'invite_id, user_id',

@@ -174,6 +174,26 @@ main conversation’s page that has a thread. The summary has `session_id`,
 returns `parent_session_id` and `origin_item_id` so the original message can be
 found again.
 
+#### Follow a thread
+
+In native channels, you follow a thread when you start it, post in it, or are
+named in a structured user mention in a new post. The author of the original
+message also follows when a thread is started from it, including when a bot
+starts the thread to answer. Copying the original message does not count as a
+new mention.
+
+`agents/set-thread-following` takes `session_id` and `following` (`true` or
+`false`) and returns `is_following`. You must be signed in and able to read the
+thread. After you unfollow, a new post by you or a new mention of you can follow
+it again. Resending the same message ID does not count as a new post.
+
+`agents/list-conversation-sessions` reports `is_following` on native channel
+threads. Pass the channel as `session_owner` and set `followed_only: true` to
+list just the threads you follow, newest activity first. `limit` and `offset`
+apply after filtering. Posting updates `last_activity_at`; following and
+reading do not. Following does not change membership or access. If you lose
+access to the channel, its threads no longer appear in your list.
+
 ### Conversation members (#641)
 
 `agents/list-members` takes `scope: {type: "session" | "channel", id}` and
