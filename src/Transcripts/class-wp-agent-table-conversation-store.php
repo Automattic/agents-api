@@ -20,6 +20,7 @@ namespace AgentsAPI\Core\Database\Chat;
 use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_task_channel;
+use function AgentsAPI\AI\Connectors\agents_chat_mentions;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -38,7 +39,9 @@ final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversa
 
 	public const MESSAGES_TABLE_SUFFIX = 'agents_api_session_messages';
 
-	public const SCHEMA_VERSION = '5';
+	public const FOLLOWS_TABLE_SUFFIX = 'agents_api_thread_follows';
+
+	public const SCHEMA_VERSION = '6';
 
 	private const CONTENT_INDEX = 'message_content';
 
@@ -161,6 +164,23 @@ KEY session_item (session_id,item_id(191))
 ) {$collate};";
 	}
 
+	public function follows_table_name(): string {
+		return $this->db()->prefix . self::FOLLOWS_TABLE_SUFFIX;
+	}
+
+	/** A row with following = 0 records an explicit unfollow; it is not membership. */
+	private function follows_schema_sql(): string {
+		$table   = $this->follows_table_name();
+		$collate = $this->db()->get_charset_collate();
+		return "CREATE TABLE {$table} (
+session_id bigint(20) unsigned NOT NULL,
+user_id bigint(20) unsigned NOT NULL,
+following tinyint(1) NOT NULL,
+UNIQUE KEY session_user (session_id,user_id),
+KEY user_id (user_id,following)
+) {$collate};";
+	}
+
 	/**
 	 * Install or upgrade the tables when the stored schema version differs.
 	 *
@@ -274,8 +294,9 @@ KEY session_item (session_id,item_id(191))
 
 		dbDelta( $this->schema_sql() );
 		dbDelta( $this->messages_schema_sql() );
+		dbDelta( $this->follows_schema_sql() );
 
-		return $this->table_exists() && $this->table_exists( $this->messages_table_name() );
+		return $this->table_exists() && $this->table_exists( $this->messages_table_name() ) && $this->table_exists( $this->follows_table_name() );
 	}
 
 	private function record_schema_version(): bool {
@@ -419,11 +440,95 @@ KEY session_item (session_id,item_id(191))
 				}
 				unset( $message );
 				return $this->insert_message_tail( $id, self::int_value( $count ), $inserted, $now )
-					&& ( null === $record_authors || $record_authors( $messages ) );
+					&& ( null === $record_authors || $record_authors( $messages ) )
+					&& $this->record_message_follows( $row, $inserted );
 			}
 		);
 		$appended = $written ? $inserted : array();
 		return $written;
+	}
+
+	/**
+	 * Only newly inserted items reach this method. Replays and transcript edits
+	 * must not undo an explicit unfollow.
+	 *
+	 * @param array<string,mixed> $row Locked session row.
+	 * @param list<array<string,mixed>> $messages Newly posted items.
+	 */
+	private function record_message_follows( array $row, array $messages ): bool {
+		$channel = $this->native_channel( $row );
+		if ( null === $channel || $row['session_id'] === $channel['main_session_id'] ) {
+			return ! $this->query_failed();
+		}
+		$users = array();
+		foreach ( $messages as $message ) {
+			$author = self::message_user_id( $message );
+			if ( $author > 0 ) {
+				$users[ $author ] = true;
+			}
+			$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+			foreach ( agents_chat_mentions( $metadata['mentions'] ?? null ) as $mention ) {
+				$user_id = (int) $mention['id'];
+				if ( 'user' === $mention['type'] && $user_id > 0 && (string) $user_id === $mention['id'] && user_can( $user_id, 'read' ) ) {
+					$users[ $user_id ] = true;
+				}
+			}
+		}
+		return $this->write_follows( self::int_value( $row['id'] ), array_keys( $users ) );
+	}
+
+	/** @param array<mixed> $message Stored message with trusted attribution. */
+	private static function message_user_id( array $message ): int {
+		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+		if ( ! empty( $metadata['author_is_bot'] ) || ! empty( $metadata['agent_slug'] ) || WP_Agent_Message::TYPE_TOOL_RESULT === ( $message['type'] ?? $metadata['type'] ?? null ) ) {
+			return 0;
+		}
+		$author  = self::string_value( $metadata['author_id'] ?? null );
+		$author  = str_starts_with( $author, 'wp:' ) ? substr( $author, 3 ) : $author;
+		$user_id = (int) $author;
+		return $user_id > 0 && (string) $user_id === $author && user_can( $user_id, 'read' ) ? $user_id : 0;
+	}
+
+	/**
+	 * @param array<string,mixed> $row Session row.
+	 * @return array<string,mixed>|null
+	 */
+	private function native_channel( array $row ): ?array {
+		if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE !== $row['owner_type'] || WP_Agent_Channel_Store::SCHEMA_VERSION !== get_option( WP_Agent_Channel_Store::SCHEMA_VERSION_OPTION ) ) {
+			return null;
+		}
+		$db       = $this->db();
+		$channels = new WP_Agent_Channel_Store( $db );
+		return $this->fetch_row( $db->prepare( "SELECT main_session_id FROM %i WHERE id = %d AND connector = ''", $channels->table_name(), self::int_value( $row['owner_key'] ) ) );
+	}
+
+	/** @param list<int> $users Unique WordPress user IDs. */
+	private function write_follows( int $id, array $users, bool $following = true ): bool {
+		foreach ( $users as $user_id ) {
+			if ( false === $this->execute( $this->db()->prepare( 'INSERT INTO %i (session_id, user_id, following) VALUES (%d, %d, %d) ON DUPLICATE KEY UPDATE following = VALUES(following)', $this->follows_table_name(), $id, $user_id, (int) $following ) ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** @param array{type:string,key:string} $owner Previously authorized owner. */
+	public function set_thread_following( string $session_id, array $owner, int $user_id, bool $following ): bool {
+		return $this->transaction(
+			function () use ( $session_id, $owner, $user_id, $following ): bool {
+				$row     = $this->lock_transcript_row( $session_id );
+				$channel = null === $row ? null : $this->native_channel( $row );
+				return null !== $row && null !== $channel && $session_id !== $channel['main_session_id']
+					&& agents_conversation_sessions_session_matches_owner( $row, $owner )
+					&& $this->write_follows( self::int_value( $row['id'] ), array( $user_id ), $following );
+			}
+		);
+	}
+
+	public function delete_user_follows( int $user_id ): void {
+		if ( self::SCHEMA_VERSION === get_option( self::SCHEMA_VERSION_OPTION ) ) {
+			$this->execute( $this->db()->prepare( 'DELETE FROM %i WHERE user_id = %d', $this->follows_table_name(), $user_id ) );
+		}
 	}
 
 	/**
@@ -442,8 +547,8 @@ KEY session_item (session_id,item_id(191))
 			return false;
 		}
 
-		$sql    = 'UPDATE %i SET metadata = %s, updated_gmt = %s, last_activity_gmt = %s';
-		$values = array( $this->table_name(), $metadata_json, $now, $now );
+		$sql    = 'UPDATE %i SET metadata = %s, updated_gmt = %s';
+		$values = array( $this->table_name(), $metadata_json, $now );
 		if ( '' !== $provider ) {
 			$sql     .= ', provider = %s';
 			$values[] = $provider;
@@ -497,7 +602,7 @@ KEY session_item (session_id,item_id(191))
 				} else {
 					$written = $this->replace_messages( $id, $messages, $now );
 				}
-				return $written && false !== $this->execute( $this->db()->prepare( 'UPDATE %i SET message_count = %d WHERE id = %d', $this->table_name(), count( $messages ), $id ) );
+				return $written && false !== $this->execute( $this->db()->prepare( 'UPDATE %i SET message_count = %d, last_activity_gmt = CASE WHEN %d THEN %s ELSE last_activity_gmt END WHERE id = %d', $this->table_name(), count( $messages ), (int) ( count( $messages ) > $count ), $now, $id ) );
 			}
 		);
 	}
@@ -509,10 +614,16 @@ KEY session_item (session_id,item_id(191))
 				$row = $this->find_row( $session_id );
 				return null === $row || (
 					false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE id = %d', $this->table_name(), self::int_value( $row['id'] ) ) )
-					&& false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->messages_table_name(), self::int_value( $row['id'] ) ) )
+					&& $this->delete_session_children( self::int_value( $row['id'] ) )
 				);
 			}
 		);
+	}
+
+	private function delete_session_children( int $id ): bool {
+		$db = $this->db();
+		return false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->messages_table_name(), $id ) )
+			&& false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->follows_table_name(), $id ) );
 	}
 
 	public function update_title( string $session_id, string $title ): bool {
@@ -563,8 +674,8 @@ KEY session_item (session_id,item_id(191))
 		);
 	}
 
-	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
-		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context, $scope, $parent_session_id );
+	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null, int $follower_id = 0 ): string {
+		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context, $scope, $parent_session_id, $follower_id );
 	}
 
 	/**
@@ -601,10 +712,11 @@ KEY session_item (session_id,item_id(191))
 	 * Copy an authorized main conversation item into a new thread, or return its thread.
 	 *
 	 * @param array{type:string,key:string} $owner Channel owner.
+	 * @param int $follower_id WordPress user who starts the thread, or zero.
 	 * @param-out bool $created Whether this call created the thread.
 	 * @return array<string,mixed>|\WP_Error
 	 */
-	public function get_or_create_message_thread( WP_Agent_Workspace_Scope $workspace, array $owner, string $parent_id, string $item_id, string $title, ?bool &$created = null ): array|\WP_Error {
+	public function get_or_create_message_thread( WP_Agent_Workspace_Scope $workspace, array $owner, string $parent_id, string $item_id, string $title, ?bool &$created = null, int $follower_id = 0 ): array|\WP_Error {
 		$created = false;
 		$db      = $this->db();
 		$parent  = $this->find_row( $parent_id );
@@ -626,7 +738,7 @@ KEY session_item (session_id,item_id(191))
 
 		$candidate = '';
 		$claimed   = $this->transaction(
-			function () use ( $db, $workspace, $owner, $parent_id, $item_id, $key, $title, $source, &$candidate ): bool {
+			function () use ( $db, $workspace, $owner, $parent_id, $item_id, $key, $title, $source, $follower_id, &$candidate ): bool {
 				// Insert before locking the parent: an insert beside a row that another request waits for deadlocks.
 				$candidate = $this->create_session_for_owner( $workspace, $owner, parent_session_id: $parent_id );
 				if ( '' === $candidate ) {
@@ -643,7 +755,21 @@ KEY session_item (session_id,item_id(191))
 				} finally {
 					$db->suppress_errors( $suppressed );
 				}
-				return 1 === $claim && 1 === $this->execute( $db->prepare( 'INSERT INTO %i (session_id, sequence, item_id, role, type, content, payload, metadata, envelope, created_gmt) SELECT thread.id, 1, source.item_id, source.role, source.type, source.content, source.payload, source.metadata, source.envelope, source.created_gmt FROM %i AS thread CROSS JOIN %i AS source WHERE thread.session_id = %s AND source.row_id = %d', $this->messages_table_name(), $this->table_name(), $this->messages_table_name(), $candidate, self::int_value( $source['row_id'] ) ) );
+				if ( 1 !== $claim || 1 !== $this->execute( $db->prepare( 'INSERT INTO %i (session_id, sequence, item_id, role, type, content, payload, metadata, envelope, created_gmt) SELECT thread.id, 1, source.item_id, source.role, source.type, source.content, source.payload, source.metadata, source.envelope, source.created_gmt FROM %i AS thread CROSS JOIN %i AS source WHERE thread.session_id = %s AND source.row_id = %d', $this->messages_table_name(), $this->table_name(), $this->messages_table_name(), $candidate, self::int_value( $source['row_id'] ) ) ) ) {
+					return false;
+				}
+				$thread = $this->find_row( $candidate );
+				$page   = null === $thread ? null : $this->message_page( $thread, 0, 1 );
+				$item   = is_array( $page ) ? $page['messages'][0] ?? null : null;
+				if ( null === $thread || ! is_array( $item ) ) {
+					return false;
+				}
+				$author = self::message_user_id( $item );
+				$users  = $follower_id > 0 ? array( $follower_id ) : array();
+				if ( $author > 0 && $author !== $follower_id ) {
+					$users[] = $author;
+				}
+				return $this->write_follows( self::int_value( $thread['id'] ), $users );
 			}
 		);
 		// Read the committed winner only after rolling back a losing candidate.
@@ -663,7 +789,7 @@ KEY session_item (session_id,item_id(191))
 				$db = $this->db();
 				$id = self::int_value( $row['id'] );
 				return 1 === $this->execute( $db->prepare( 'DELETE FROM %i WHERE id = %d', $this->table_name(), $id ) )
-					&& false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->messages_table_name(), $id ) );
+					&& $this->delete_session_children( $id );
 			}
 		);
 	}
@@ -710,15 +836,15 @@ KEY session_item (session_id,item_id(191))
 	}
 
 	/** @inheritdoc */
-	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $scope = '', ?string $parent_session_id = null ): string {
-		return $this->insert_session( $session_id, $workspace, $owner, $agent_slug, $metadata, 'chat', $scope, $parent_session_id );
+	public function create_named_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $scope = '', ?string $parent_session_id = null, int $follower_id = 0 ): string {
+		return $this->insert_session( $session_id, $workspace, $owner, $agent_slug, $metadata, 'chat', $scope, $parent_session_id, $follower_id );
 	}
 
 	/**
 	 * @param array{type:string,key:string} $owner Conversation owner.
 	 * @param array<mixed> $metadata Session metadata.
 	 */
-	private function insert_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug, array $metadata, string $context, string $scope = '', ?string $parent_session_id = null ): string {
+	private function insert_session( string $session_id, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug, array $metadata, string $context, string $scope = '', ?string $parent_session_id = null, int $follower_id = 0 ): string {
 		$owner         = $this->normalize_owner( $owner );
 		$metadata_json = wp_json_encode( $metadata );
 		if ( ! is_string( $metadata_json ) ) {
@@ -726,32 +852,42 @@ KEY session_item (session_id,item_id(191))
 		}
 		$now = self::now();
 
-		$inserted = $this->insert_row(
-			array(
-				'session_id'           => $session_id,
-				'source_post_id'       => null,
-				'owner_scope'          => self::owner_scope( $workspace, $owner ),
-				'workspace_type'       => $workspace->workspace_type,
-				'workspace_id'         => $workspace->workspace_id,
-				'owner_type'           => $owner['type'],
-				'owner_key'            => $owner['key'],
-				'agent_slug'           => $agent_slug,
-				'context'              => $context,
-				'title'                => '',
-				'scope'                => $scope,
-				'parent_session_id'    => $parent_session_id,
-				'metadata'             => $metadata_json,
-				'provider'             => '',
-				'model'                => '',
-				'provider_response_id' => null,
-				'token_id'             => isset( $metadata['token_id'] ) ? self::int_value( $metadata['token_id'] ) : null,
-				'last_read_at'         => null,
-				'expires_at'           => null,
-				'created_gmt'          => $now,
-				'updated_gmt'          => $now,
-			)
+		$row = array(
+			'session_id'           => $session_id,
+			'source_post_id'       => null,
+			'owner_scope'          => self::owner_scope( $workspace, $owner ),
+			'workspace_type'       => $workspace->workspace_type,
+			'workspace_id'         => $workspace->workspace_id,
+			'owner_type'           => $owner['type'],
+			'owner_key'            => $owner['key'],
+			'agent_slug'           => $agent_slug,
+			'context'              => $context,
+			'title'                => '',
+			'scope'                => $scope,
+			'parent_session_id'    => $parent_session_id,
+			'metadata'             => $metadata_json,
+			'provider'             => '',
+			'model'                => '',
+			'provider_response_id' => null,
+			'token_id'             => isset( $metadata['token_id'] ) ? self::int_value( $metadata['token_id'] ) : null,
+			'last_read_at'         => null,
+			'expires_at'           => null,
+			'created_gmt'          => $now,
+			'updated_gmt'          => $now,
 		);
 
+		if ( $follower_id <= 0 || null === $this->native_channel( $row ) ) {
+			return $this->insert_row( $row ) ? $session_id : '';
+		}
+		$inserted = $this->transaction(
+			function () use ( $row, $session_id, $follower_id ): bool {
+				if ( ! $this->insert_row( $row ) ) {
+					return false;
+				}
+				$thread = $this->find_row( $session_id );
+				return null !== $thread && $this->write_follows( self::int_value( $thread['id'] ), array( $follower_id ) );
+			}
+		);
 		return $inserted ? $session_id : '';
 	}
 
@@ -761,8 +897,27 @@ KEY session_item (session_id,item_id(191))
 		$limit  = isset( $args['limit'] ) ? max( 1, self::int_value( $args['limit'] ) ) : 50;
 		$offset = isset( $args['offset'] ) ? max( 0, self::int_value( $args['offset'] ) ) : 0;
 
-		$sql    = 'SELECT ' . self::SESSION_COLUMNS . ' FROM %i WHERE owner_scope = %s';
-		$values = array( $this->table_name(), self::owner_scope( $workspace, $owner ) );
+		$channel       = $this->native_channel( array(
+			'owner_type' => $owner['type'],
+			'owner_key'  => $owner['key'],
+		) );
+		$main_id       = $channel['main_session_id'] ?? null;
+		$user_id       = self::int_value( $args['following_user_id'] ?? null );
+		$followed_only = true === ( $args['followed_only'] ?? false );
+		if ( $followed_only && ( null === $channel || $user_id <= 0 ) ) {
+			return array();
+		}
+
+		$sql    = 'SELECT ' . self::SESSION_COLUMNS;
+		$values = array();
+		if ( null !== $channel && $user_id > 0 && ! $followed_only ) {
+			$sql     .= ', id IN (SELECT session_id FROM %i WHERE user_id = %d AND following = 1) AS is_following';
+			$values[] = $this->follows_table_name();
+			$values[] = $user_id;
+		}
+		$sql     .= ' FROM %i WHERE owner_scope = %s';
+		$values[] = $this->table_name();
+		$values[] = self::owner_scope( $workspace, $owner );
 
 		if ( isset( $args['agent_slug'] ) && '' !== $args['agent_slug'] ) {
 			$sql     .= true === ( $args['include_unassigned'] ?? false ) ? " AND agent_slug IN (%s, '')" : ' AND agent_slug = %s';
@@ -787,23 +942,30 @@ KEY session_item (session_id,item_id(191))
 			$values[] = self::string_value( $args['parent_session_id'] );
 		}
 
-		$channels = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Owner_Access::store() : null;
-		if ( null !== $channels && false === ( $args['include_main'] ?? null ) ) {
-			$sql     .= " AND session_id <> COALESCE((SELECT main_session_id FROM %i WHERE id = %d AND connector = ''), '')";
-			$values[] = $channels->table_name();
-			$values[] = self::int_value( $owner['key'] );
+		if ( null !== $main_id && ( $followed_only || false === ( $args['include_main'] ?? null ) ) ) {
+			$sql     .= ' AND session_id <> %s';
+			$values[] = $main_id;
+		}
+		if ( $followed_only ) {
+			$sql     .= ' AND id IN (SELECT session_id FROM %i WHERE user_id = %d AND following = 1)';
+			$values[] = $this->follows_table_name();
+			$values[] = $user_id;
 		}
 
-		$sql     .= ' ORDER BY updated_gmt DESC, id DESC LIMIT %d OFFSET %d';
+		$sql     .= null !== $channel ? ' ORDER BY COALESCE(last_activity_gmt, created_gmt) DESC, id DESC' : ' ORDER BY updated_gmt DESC, id DESC';
+		$sql     .= ' LIMIT %d OFFSET %d';
 		$values[] = $limit;
 		$values[] = $offset;
 
 		$sessions = array();
-		$main_id  = true === ( $args['include_main'] ?? false ) ? $channels?->main_session_id( self::int_value( $owner['key'] ) ) : null;
 		foreach ( $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) ) as $row ) {
 			$session = $this->session_array( $row, false );
-			if ( null !== $main_id && $session['session_id'] === $main_id ) {
-				$session['is_main'] = true;
+			if ( $session['session_id'] === $main_id ) {
+				if ( true === ( $args['include_main'] ?? false ) ) {
+					$session['is_main'] = true;
+				}
+			} elseif ( null !== $channel ) {
+				$session['is_following'] = $followed_only || 1 === self::int_value( $row['is_following'] ?? null );
 			}
 			$sessions[] = $session;
 		}

@@ -564,7 +564,8 @@ function agents_create_channel_message_thread( array $input, WP_Agent_Conversati
 	if ( '' === $item_id ) {
 		return new \WP_Error( 'agents_channel_thread_invalid_input', 'A message thread requires a non-empty message ID.', array( 'status' => 400 ) );
 	}
-	$thread = $store->get_or_create_message_thread( $workspace, $owner, $parent_id, $item_id, trim( agents_conversation_sessions_string_value( $input['title'] ?? '' ) ) );
+	$follower_id = WP_Agent_Channel_Owner_Access::is_site_user( $principal ) ? $principal->acting_user_id : 0;
+	$thread      = $store->get_or_create_message_thread( $workspace, $owner, $parent_id, $item_id, trim( agents_conversation_sessions_string_value( $input['title'] ?? '' ) ), follower_id: $follower_id );
 	return is_wp_error( $thread ) ? $thread : array( 'session' => agents_conversation_session_full( $thread ) );
 }
 

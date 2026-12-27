@@ -194,13 +194,13 @@ echo "\n[3] 'table' selects the table store and installs its schema:\n";
 $resolved = smoke_resolve( 'table' );
 smoke_assert( WP_Agent_Table_Conversation_Store::class, is_object( $resolved['store'] ) ? get_class( $resolved['store'] ) : null, "'table' resolves the table store", $failures, $passes );
 smoke_assert( false, $resolved['post_type'], "'table' does not register the post type", $failures, $passes );
-smoke_assert( 4, count( $GLOBALS['__dbdelta'] ), 'dbDelta installs the session, message, channel, and participant tables', $failures, $passes );
+smoke_assert( 5, count( $GLOBALS['__dbdelta'] ), 'dbDelta installs the session, message, follow, channel, and participant tables', $failures, $passes );
 smoke_assert( true, isset( $GLOBALS['__tables']['wp_agents_api_channels'], $GLOBALS['__tables']['wp_agents_api_channel_participants'] ), 'channel tables use the site prefix', $failures, $passes );
 smoke_assert( true, str_contains( (string) ( $GLOBALS['__dbdelta'][0] ?? '' ), 'CREATE TABLE wp_agents_api_sessions (' ), 'schema targets {prefix}agents_api_sessions', $failures, $passes );
 smoke_assert( false, (bool) preg_match( '/\b(COMMENT|ENGINE)\b/i', (string) ( $GLOBALS['__dbdelta'][0] ?? '' ) ), 'schema has no COMMENT or ENGINE clauses', $failures, $passes );
 smoke_assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION, get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'schema version option stored', $failures, $passes );
 smoke_resolve( 'table' );
-smoke_assert( 4, count( $GLOBALS['__dbdelta'] ), 'schemas are not reinstalled once their versions match', $failures, $passes );
+smoke_assert( 5, count( $GLOBALS['__dbdelta'] ), 'schemas are not reinstalled once their versions match', $failures, $passes );
 smoke_assert( 'done', get_option( WP_Agent_Table_Conversation_Store::MIGRATION_OPTION ), 'with no session posts left, the automatic migration marks itself done', $failures, $passes );
 
 echo "\n[4] A host store at the default priority still wins:\n";

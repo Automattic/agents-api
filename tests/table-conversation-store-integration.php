@@ -209,8 +209,8 @@ $search_messages = array(
 integration_assert( $store->append_messages( $search_id, $search_messages ), 'seed existing v3 message rows' );
 $legacy_hits = $store->search_messages( $workspace, 71, 'bookkeep' );
 integration_assert( array( 'newer', 'older' ) === array_column( $legacy_hits, 'item_id' ), 'without the index LIKE finds a partial word' );
-integration_assert( $store->maybe_install_schema(), 'maybe_install_schema upgrades v3 to v4' );
-integration_assert( $store->table_exists(), 'table exists after install' );
+integration_assert( $store->maybe_install_schema(), 'maybe_install_schema upgrades the existing store' );
+integration_assert( $store->table_exists( $store->follows_table_name() ), 'upgrade adds the thread follows table' );
 integration_assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION === get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'schema version option recorded' );
 $indexes = array_unique( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW INDEX FROM %i', $table ), 2 ) );
 sort( $indexes );
@@ -219,7 +219,7 @@ $redelta = dbDelta( $store->schema_sql() );
 integration_assert( array() === $redelta, 'a second dbDelta pass is a no-op' );
 $index = $wpdb->get_row( $wpdb->prepare( 'SHOW INDEX FROM %i WHERE Key_name = %s', $store->messages_table_name(), 'message_content' ) );
 integration_assert( 'FULLTEXT' === ( $index->Index_type ?? null ) && 'content' === $index->Column_name, 'v4 added a FULLTEXT content index' );
-integration_assert( $store->install_schema(), 'reinstalling v4 with a FULLTEXT index is safe' );
+integration_assert( $store->install_schema(), 'reinstalling with a FULLTEXT index is safe' );
 $hits = $store->search_messages( $workspace, 71, 'bookkeeper' );
 integration_assert( array( 'newer', 'older' ) === array_column( $hits, 'item_id' ), 'FULLTEXT searches the existing messages after upgrade' );
 integration_assert( $hits[0]['score'] > 0 && 2 === $hits[0]['sequence'] && str_contains( $hits[0]['snippet'], 'Bookkeeper' ) && strlen( $hits[0]['snippet'] ) < 210, 'hit has a score, sequence, and a bounded excerpt near the match' );
@@ -374,13 +374,14 @@ $thread_main  = $store->create_session_for_owner( $workspace, $thread_owner );
 integration_assert( $store->append_messages( $thread_main, array( array( 'id' => 'start', 'role' => 'user', 'content' => 'Start here' ) ) ), 'seed a message to start a thread from' );
 $thread_race = integration_pair(
 	static function ( int $index ) use ( $workspace, $thread_owner, $thread_main ): array {
-		$thread = ( new WP_Agent_Table_Conversation_Store( integration_connection() ) )->get_or_create_message_thread( $workspace, $thread_owner, $thread_main, 'start', 'Title ' . $index );
+		$thread = ( new WP_Agent_Table_Conversation_Store( integration_connection() ) )->get_or_create_message_thread( $workspace, $thread_owner, $thread_main, 'start', 'Title ' . $index, follower_id: $index + 1 );
 		return array( 'id' => is_wp_error( $thread ) ? $thread->get_error_message() : $thread['session_id'], 'messages' => is_wp_error( $thread ) ? 0 : count( $thread['messages'] ) );
 	}
 );
 $linked = $store->with_message_threads( $thread_main, $store->get_session( $thread_main )['messages'] )[0]['thread']['session_id'];
 integration_assert( array_fill( 0, 2, array( 'id' => $linked, 'messages' => 1 ) ) === $thread_race, 'two connections starting a thread from one message get the same thread' );
 integration_assert( '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE parent_session_id = %s', $table, $thread_main ) ), 'the losing connection leaves no thread behind' );
+integration_assert( '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->follows_table_name() ) ), 'only the winning creator follows the thread' );
 
 echo "\n[7] Parity with the CPT store's return shapes:\n";
 WP_Agent_Cpt_Conversation_Store::register_post_type();
