@@ -8,6 +8,7 @@
 namespace AgentsAPI\Core\Database\Chat;
 
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -49,6 +50,7 @@ add_action(
 				'connector'         => $string,
 				'external_id'       => $string,
 				'parent_id'         => array( 'type' => array( 'integer', 'null' ) ),
+				'main_session_id'   => array( 'type' => array( 'string', 'null' ) ),
 				'kind'              => $string,
 				'visibility'        => $string + array( 'enum' => array( 'members', 'site' ) ),
 				'created_by'        => array(
@@ -477,6 +479,40 @@ function agents_get_channel( array $input ) {
 	}
 	$channel = WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $owner['key'] );
 	return null === $channel ? new \WP_Error( 'agents_channel_not_found', 'Channel not found.', array( 'status' => 404 ) ) : array( 'channel' => $channel );
+}
+
+/**
+ * Resolve the main conversation after the create ability has checked channel posting access.
+ *
+ * @param array<string,mixed>           $input     Ability input.
+ * @param array{type:string,key:string} $owner     Canonical owner.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_create_channel_main_session( array $input, WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $workspace, array $owner, WP_Agent_Execution_Principal $principal ): array|\WP_Error {
+	$channels = WP_Agent_Channel_Owner_Access::store();
+	$channel  = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? $channels?->get_channel( (int) $owner['key'] ) : null;
+	if ( null === $channels || null === $channel || '' !== $channel['connector'] ) {
+		return new \WP_Error( 'agents_channel_main_requires_native', 'A main conversation requires a native channel.', array( 'status' => 400 ) );
+	}
+	if ( ! $store instanceof WP_Agent_Table_Conversation_Store ) {
+		return agents_channel_store_unavailable();
+	}
+	if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+		return agents_conversation_session_owner_forbidden( $owner['type'] );
+	}
+	if ( isset( $input['session_id'] ) || isset( $input['parent_session_id'] ) || isset( $input['agent'] ) ) {
+		return new \WP_Error( 'agents_channel_main_invalid_input', 'A main conversation has a generated ID and no assigned agent or parent session.', array( 'status' => 400 ) );
+	}
+
+	$session = $store->get_or_create_main_session( $workspace, $owner );
+	if ( null === $session ) {
+		return new \WP_Error( 'agents_conversation_session_create_failed', 'The channel’s main conversation could not be resolved.' );
+	}
+	if ( ! agents_conversation_sessions_session_matches_workspace( $session, $workspace ) || ! agents_conversation_sessions_session_matches_owner( $session, $owner ) ) {
+		return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found in this workspace.', array( 'status' => 404 ) );
+	}
+	$session['is_main'] = true;
+	return array( 'session' => agents_conversation_session_summary( $session ) );
 }
 
 /**
