@@ -536,6 +536,12 @@ UNIQUE KEY session_sequence (session_id,sequence)
 					|| ( null !== $expected_owner && ( $row['owner_type'] !== $expected_owner['type'] || $row['owner_key'] !== $expected_owner['key'] ) ) ) {
 					return false;
 				}
+				if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $row['owner_type'] && WP_Agent_Channel_Store::SCHEMA_VERSION === get_option( WP_Agent_Channel_Store::SCHEMA_VERSION_OPTION ) ) {
+					$main_id = ( new WP_Agent_Channel_Store( $this->db() ) )->main_session_id( self::int_value( $row['owner_key'] ) );
+					if ( $row['session_id'] === $main_id || $this->query_failed() ) {
+						return false;
+					}
+				}
 				if ( null !== $record_authors ) {
 					$cursor = 0;
 					do {
@@ -555,6 +561,36 @@ UNIQUE KEY session_sequence (session_id,sequence)
 
 	public function create_session_for_owner( WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ): string {
 		return $this->insert_session( self::uuid4(), $workspace, $owner, $agent_slug, $metadata, $context, $scope, $parent_session_id );
+	}
+
+	/**
+	 * Get or create a native channel's main session without committing losing candidates.
+	 *
+	 * @param array{type:string,key:string} $owner Native channel owner.
+	 * @return array<string,mixed>|null
+	 */
+	public function get_or_create_main_session( WP_Agent_Workspace_Scope $workspace, array $owner ): ?array {
+		$channels   = new WP_Agent_Channel_Store( $this->db() );
+		$channel_id = (int) $owner['key'];
+		$previous   = $channels->main_session_id( $channel_id );
+		$session    = null !== $previous ? $this->get_session( $previous, false ) : null;
+		if ( $this->query_failed() ) {
+			return null;
+		}
+		if ( null !== $session && agents_conversation_sessions_session_matches_owner( $session, $owner ) ) {
+			return $session;
+		}
+
+		$candidate = '';
+		$claimed   = $this->transaction(
+			function () use ( $channels, $workspace, $owner, $channel_id, $previous, &$candidate ): bool {
+				$candidate = $this->create_session_for_owner( $workspace, $owner );
+				return '' !== $candidate && $channels->claim_main_session( $channel_id, $candidate, $previous );
+			}
+		);
+		// A failed claim rolls back the empty insert. Read the winner after rollback.
+		$session_id = $claimed ? $candidate : $channels->main_session_id( $channel_id );
+		return null !== $session_id ? $this->get_session( $session_id, false ) : null;
 	}
 
 	/** @inheritdoc */
@@ -635,13 +671,25 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			$values[] = self::string_value( $args['parent_session_id'] );
 		}
 
+		$channels = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Owner_Access::store() : null;
+		if ( null !== $channels && false === ( $args['include_main'] ?? null ) ) {
+			$sql     .= " AND session_id <> COALESCE((SELECT main_session_id FROM %i WHERE id = %d AND connector = ''), '')";
+			$values[] = $channels->table_name();
+			$values[] = self::int_value( $owner['key'] );
+		}
+
 		$sql     .= ' ORDER BY updated_gmt DESC, id DESC LIMIT %d OFFSET %d';
 		$values[] = $limit;
 		$values[] = $offset;
 
 		$sessions = array();
+		$main_id  = true === ( $args['include_main'] ?? false ) ? $channels?->main_session_id( self::int_value( $owner['key'] ) ) : null;
 		foreach ( $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) ) as $row ) {
-			$sessions[] = $this->session_array( $row, false );
+			$session = $this->session_array( $row, false );
+			if ( null !== $main_id && $session['session_id'] === $main_id ) {
+				$session['is_main'] = true;
+			}
+			$sessions[] = $session;
 		}
 
 		return $sessions;
@@ -658,7 +706,7 @@ UNIQUE KEY session_sequence (session_id,sequence)
 	 * @param list<array{type:string,key:string}> $owners Authorized owners.
 	 * @param array<string,mixed>                $args Search filters and pagination.
 	 * @param string|null                        $participant Require this agent to have started the session or appear in its transcript.
-	 * @return list<array{session_id:string,title:string,agent_slug:string,context:string,sequence:int,item_id:string,role:string,created_gmt:string,snippet:string,score:float,channel?:array<string,mixed>}>
+	 * @return list<array{session_id:string,title:string,agent_slug:string,context:string,sequence:int,item_id:string,role:string,created_gmt:string,snippet:string,score:float,is_main:bool,channel?:array<string,mixed>}>
 	 */
 	public function search_messages_for_owners( WP_Agent_Workspace_Scope $workspace, array $owners, string $query, array $args = array(), ?string $participant = null ): array {
 		$query = trim( $query );
@@ -760,7 +808,9 @@ UNIQUE KEY session_sequence (session_id,sequence)
 				'score'       => $score_value,
 			);
 
-			$channel = agents_a2a_task_channel( $row, $channels );
+			$main_id        = $channels[ self::int_value( $row['owner_key'] ) ]['main_session_id'] ?? null;
+			$hit['is_main'] = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $row['owner_type'] && $hit['session_id'] === $main_id;
+			$channel        = agents_a2a_task_channel( $row, $channels );
 			if ( null !== $channel ) {
 				$hit['channel'] = $channel;
 			}

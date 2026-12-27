@@ -56,7 +56,19 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks;
 
-$GLOBALS['wpdb'] = new wpdb();
+$GLOBALS['wpdb'] = new class() extends wpdb {
+	public ?Closure $after_main_read = null;
+
+	public function get_var( string $sql ): ?string {
+		$value = parent::get_var( $sql );
+		if ( null !== $this->after_main_read && str_starts_with( $sql, 'SELECT main_session_id FROM' ) ) {
+			$compete = $this->after_main_read;
+			$this->after_main_read = null;
+			$compete();
+		}
+		return $value;
+	}
+};
 $GLOBALS['channel_smoke_user'] = 0;
 add_action( 'wp_agents_api_init', static function (): void {
 	wp_register_agent( 'bot-b', array( 'label' => 'Bot B' ) );
@@ -673,6 +685,46 @@ $people_scope = $member_scope( 'channel', $people['id'] );
 $assert( array( 'user:1', 'user:2' ), array_column( $run( 'list-members', $people_scope )['members'], 'member' ), 'a channel can start without an agent' );
 $people_thread = $run( 'create-conversation-session', array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $people['id'] ) ) )['session'];
 $assert( '', $people_thread['agent_slug'] ?? '', 'its thread belongs to no agent' );
+
+$people_channel = array( 'id' => $people['id'] );
+$people_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $people['id'] ) );
+$main_request = $people_owner + array( 'main' => true );
+$assert( null, $run( 'get-channel', $people_channel )['channel']['main_session_id'], 'a channel starts without a main conversation' );
+// Let Alice claim the main conversation after Bob reads the empty slot. Bob then inserts and loses his claim.
+$winner = null;
+$GLOBALS['wpdb']->after_main_read = static function () use ( $run, $main_request, &$winner ): void {
+	$GLOBALS['channel_smoke_user'] = 1;
+	$winner = $run( 'create-conversation-session', $main_request );
+	$GLOBALS['channel_smoke_user'] = 2;
+};
+$GLOBALS['channel_smoke_user'] = 2;
+$GLOBALS['wpdb']->writes = array();
+$main = $run( 'create-conversation-session', $main_request );
+$race_writes = array_values( array_filter( $GLOBALS['wpdb']->writes, static fn ( string $sql ): bool => str_starts_with( $sql, 'INSERT INTO `wp_agents_api_sessions`' ) || str_contains( $sql, 'SET main_session_id =' ) || 'ROLLBACK' === $sql ) );
+$assert( array( 5, true, 'ROLLBACK' ), array( count( $race_writes ), str_starts_with( $race_writes[2] ?? '', 'INSERT INTO `wp_agents_api_sessions`' ), $race_writes[4] ?? null ), 'the loser inserts a candidate before attempting the claim and rolls it back' );
+$assert( $winner, $main, 'the losing request returns the same session as the winner' );
+$main_id = $main['session']['session_id'];
+$assert( array( true, '' ), array( $main['session']['is_main'], $main['session']['agent_slug'] ), 'the main conversation is marked and has no assigned agent' );
+$all_people_sessions = $run( 'list-conversation-sessions', $people_owner + array( 'include_main' => true ) )['sessions'];
+$assert( array( $main_id, $people_thread['session_id'] ), array_column( $all_people_sessions, 'session_id' ), 'including main returns the winner and the thread, with no losing candidate left behind' );
+$assert( array( $people_thread['session_id'] ), array_column( $run( 'list-conversation-sessions', $people_owner + array( 'limit' => 1 ) )['sessions'], 'session_id' ), 'thread listing excludes main before applying the limit' );
+$assert( $main_id, $run( 'get-channel', $people_channel )['channel']['main_session_id'], 'get-channel returns the main ID' );
+$assert( $main_id, array_column( $run( 'list-channels' )['channels'], 'main_session_id', 'id' )[ $people['id'] ], 'list-channels returns the main ID' );
+$run( 'chat', array( 'session_id' => $main_id, 'message' => 'Main conversation check @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+$main_read = $run( 'get-conversation-session', array( 'session_id' => $main_id ) )['session'];
+$assert( array( true, 'Reply from bot-a' ), array( $main_read['is_main'], $main_read['messages'][1]['content'] ?? null ), 'a mentioned bot answers in the main conversation itself' );
+$hit = $run( 'search-conversation-sessions', $people_owner + array( 'query' => 'Main conversation check' ) )['hits'][0];
+$assert( array( $main_id, true ), array( $hit['session_id'], $hit['is_main'] ), 'search finds and marks messages in the main conversation' );
+$assert( false, $transcripts->set_session_owner( $main_id, $team_owner['session_owner'] ), 'the main conversation cannot move to another owner' );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'create-conversation-session', $main_request ), 'a nonmember cannot get or create the main conversation' );
+$assert( 'agents_channel_main_requires_native', $run( 'create-conversation-session', $owner + $bot_a + array( 'main' => true ) ), 'connector channels reject a main conversation' );
+$GLOBALS['channel_smoke_user'] = 1;
+$transcripts->delete_session( $main_id );
+$assert( null, $run( 'get-channel', $people_channel )['channel']['main_session_id'], 'a deleted main conversation is no longer exposed' );
+$replacement = $run( 'create-conversation-session', $main_request )['session']['session_id'];
+$assert( true, $replacement !== $main_id && $replacement === $run( 'create-conversation-session', $main_request )['session']['session_id'], 'a stale claim is replaced once' );
+
 $people_chat = array( 'session_id' => $people_thread['session_id'] );
 $GLOBALS['channel_smoke_user'] = 2;
 $called = array();

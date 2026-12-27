@@ -12,7 +12,7 @@ namespace AgentsAPI\Core\Database\Chat;
 final class WP_Agent_Channel_Store {
 	public const TABLE_SUFFIX              = 'agents_api_channels';
 	public const PARTICIPANTS_TABLE_SUFFIX = 'agents_api_channel_participants';
-	public const SCHEMA_VERSION            = '4';
+	public const SCHEMA_VERSION            = '5';
 	public const VISIBILITY_MEMBERS        = 'members';
 	public const VISIBILITY_SITE           = 'site';
 	public const SCHEMA_VERSION_OPTION     = 'agents_api_channels_schema_version';
@@ -155,7 +155,7 @@ final class WP_Agent_Channel_Store {
 			return array();
 		}
 		$rows = array_fill_keys( $ids, null );
-		$sql  = 'SELECT id, connector, external_id, name, kind, parent_id FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $rows ), '%d' ) ) . ')';
+		$sql  = 'SELECT id, connector, external_id, name, kind, parent_id, main_session_id FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $rows ), '%d' ) ) . ')';
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
 		foreach ( $this->db->get_results( $this->db->prepare( $sql, $this->table_name(), ...array_keys( $rows ) ), ARRAY_A ) ?? array() as $row ) {
 			$rows[ agents_conversation_sessions_int_value( $row['id'] ) ] = agents_conversation_sessions_array_value( $row );
@@ -188,6 +188,7 @@ final class WP_Agent_Channel_Store {
  connector varchar(64) BINARY NOT NULL DEFAULT '',
  external_id varchar(191) BINARY NOT NULL DEFAULT '',
  parent_id bigint(20) unsigned DEFAULT NULL,
+ main_session_id varchar(191) DEFAULT NULL,
  kind varchar(20) NOT NULL DEFAULT 'channel',
  visibility varchar(10) NOT NULL DEFAULT 'members',
  created_by bigint(20) unsigned NOT NULL DEFAULT 0,
@@ -216,6 +217,9 @@ final class WP_Agent_Channel_Store {
 			if ( $name !== $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $this->db->esc_like( $name ) ) ) ) {
 				return false;
 			}
+		}
+		if ( ! $this->db->get_results( $this->db->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $table, 'main_session_id' ), ARRAY_A ) ) {
+			return false;
 		}
 		update_option( self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION, true );
 		return true;
@@ -261,6 +265,18 @@ final class WP_Agent_Channel_Store {
 		return $this->find_channel( $connector, $external_id );
 	}
 
+	/** Read the native channel's claim, including a claim whose session was deleted. */
+	public function main_session_id( int $id ): ?string {
+		return $this->db->get_var( $this->db->prepare( "SELECT main_session_id FROM %i WHERE id = %d AND connector = ''", $this->table_name(), $id ) );
+	}
+
+	/** Replace only the claim the caller observed. */
+	public function claim_main_session( int $id, string $session_id, ?string $previous ): bool {
+		$prepared = $this->db->prepare( "UPDATE %i SET main_session_id = %s WHERE id = %d AND connector = '' AND COALESCE(main_session_id, '') = %s", $this->table_name(), $session_id, $id, $previous ?? '' );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $prepared && 1 === $this->db->query( $prepared );
+	}
+
 	/** @return array<string,mixed>|null */
 	public function get_channel( int $id ): ?array {
 		$rows = $this->list_channels( array( $id ), 0, 1 );
@@ -285,8 +301,8 @@ final class WP_Agent_Channel_Store {
 			return array();
 		}
 		$sessions = $this->db->prefix . WP_Agent_Table_Conversation_Store::TABLE_SUFFIX;
-		$query    = "SELECT c.*, (SELECT MAX(s.last_activity_gmt) FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS last_activity_gmt FROM %i c";
-		$args     = array( $sessions, $this->table_name() );
+		$query    = "SELECT c.*, (SELECT s.session_id FROM %i s WHERE s.session_id = c.main_session_id AND s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS live_main_session_id, (SELECT MAX(s.last_activity_gmt) FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS last_activity_gmt FROM %i c";
+		$args     = array( $sessions, $sessions, $this->table_name() );
 		$where    = array();
 		if ( null !== $ids ) {
 			$where[] = 'c.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ')';
@@ -313,13 +329,15 @@ final class WP_Agent_Channel_Store {
 	 * @return array<string,mixed>
 	 */
 	private static function channel_row( array $row ): array {
-		$row['id']         = agents_conversation_sessions_int_value( $row['id'] );
-		$row['parent_id']  = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
-		$row['created_by'] = agents_conversation_sessions_int_value( $row['created_by'] ?? 0 );
-		$site_url          = agents_conversation_sessions_string_value( $row['site_url'] ?? '' );
-		$row['site_url']   = '' === $site_url ? null : $site_url;
-		$metadata          = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
-		$row['metadata']   = is_array( $metadata ) ? $metadata : array();
+		$row['id']              = agents_conversation_sessions_int_value( $row['id'] );
+		$row['parent_id']       = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
+		$row['created_by']      = agents_conversation_sessions_int_value( $row['created_by'] ?? 0 );
+		$site_url               = agents_conversation_sessions_string_value( $row['site_url'] ?? '' );
+		$row['site_url']        = '' === $site_url ? null : $site_url;
+		$row['main_session_id'] = $row['live_main_session_id'];
+		unset( $row['live_main_session_id'] );
+		$metadata        = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
+		$row['metadata'] = is_array( $metadata ) ? $metadata : array();
 		return agents_conversation_sessions_array_value( $row );
 	}
 

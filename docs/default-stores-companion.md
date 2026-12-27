@@ -123,6 +123,24 @@ autoloaded option read. A post that fails to migrate is left in place and skippe
 in one pass, including posts the batches skipped, and refuses unless the table store
 is active. There is no fallback reader.
 
+### Main conversations in native channels
+
+`agents/create-conversation-session` with `main: true` and a channel `session_owner`
+returns the channel’s main conversation as `session`. The first request creates it;
+requests that arrive together get the same session. The caller must be able to post
+in the channel. The main conversation has a generated ID and no assigned agent or
+parent session. It belongs to the workspace where it was first created, and it can’t
+be moved. If it’s deleted, the next request creates a new one. Connector channels
+keep their own conversations and don’t accept `main: true`.
+
+`agents/get-channel` and `agents/list-channels` return `main_session_id`, or `null`
+if there’s no main conversation. `agents/list-conversation-sessions` leaves it out
+unless `include_main: true` is passed. Message searches still find it and mark its
+hits with `is_main: true`.
+
+Posting, membership, response policy, and pausing work as in other channel sessions.
+For now, a bot that responds to a message in the main conversation replies there.
+
 ### Conversation members (#641)
 
 `agents/list-members` takes `scope: {type: "session" | "channel", id}` and

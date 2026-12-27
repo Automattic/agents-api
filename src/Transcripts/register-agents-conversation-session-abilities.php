@@ -155,7 +155,7 @@ add_action(
 			),
 			AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY   => array(
 				'label'            => 'List Conversation Sessions',
-				'description'      => 'List conversation sessions for the current principal in a workspace.',
+				'description'      => 'List conversation sessions in a workspace, excluding channel main conversations unless include_main is true.',
 				'input_schema'     => agents_conversation_sessions_list_input_schema(),
 				'output_schema'    => agents_conversation_sessions_list_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_list_conversation_sessions',
@@ -191,7 +191,7 @@ add_action(
 			),
 			AGENTS_CREATE_CONVERSATION_SESSION_ABILITY  => array(
 				'label'            => 'Create Conversation Session',
-				'description'      => 'Create an empty conversation session for the current principal in a workspace.',
+				'description'      => 'Create an empty conversation session in a workspace. With main set to true and a native channel owner, return its main conversation, creating it if needed.',
 				'input_schema'     => agents_conversation_sessions_create_input_schema(),
 				'output_schema'    => agents_conversation_session_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_create_conversation_session',
@@ -428,6 +428,8 @@ function agents_list_conversation_sessions( array $input ) {
 		}
 	}
 
+	$args['include_main'] = true === ( $input['include_main'] ?? false );
+
 	$slug = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
 	if ( null !== $slug ) {
 		if ( isset( $args['agent_slug'] ) && $slug !== $args['agent_slug'] ) {
@@ -575,6 +577,13 @@ function agents_get_conversation_session( array $input ) {
 	if ( null === $page ) {
 		return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found.', array( 'status' => 404 ) );
 	}
+	$owner = agents_conversation_sessions_row_owner( $session );
+	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === ( $owner['type'] ?? null ) ) {
+		$main_id = WP_Agent_Channel_Owner_Access::store()?->main_session_id( (int) $owner['key'] );
+		if ( null !== $main_id && ( $session['session_id'] ?? null ) === $main_id ) {
+			$session['is_main'] = true;
+		}
+	}
 	return array( 'session' => agents_conversation_session_full( $page + $session ) );
 }
 
@@ -649,6 +658,10 @@ function agents_create_conversation_session( array $input ) {
 	$workspace = agents_conversation_sessions_workspace( $input );
 	if ( is_wp_error( $workspace ) ) {
 		return $workspace;
+	}
+
+	if ( true === ( $input['main'] ?? false ) ) {
+		return agents_create_channel_main_session( $input, $context['store'], $workspace, $context['owner'], $context['principal'] );
 	}
 
 	$metadata   = agents_conversation_sessions_array_value( $input['metadata'] ?? array() );
@@ -1183,6 +1196,7 @@ function agents_conversation_sessions_list_input_schema(): array {
 			'session_owner'     => agents_conversation_session_owner_schema(),
 			'limit'             => array( 'type' => 'integer' ),
 			'offset'            => array( 'type' => 'integer' ),
+			'include_main'      => array( 'type' => 'boolean' ),
 			'agent'             => array( 'type' => 'string' ),
 			'context'           => array( 'type' => 'string' ),
 			'scope'             => array(
@@ -1251,6 +1265,7 @@ function agents_conversation_sessions_search_output_schema(): array {
 	);
 	$properties['score']    = array( 'type' => 'number' );
 	$required               = array_keys( $properties );
+	$properties['is_main']  = array( 'type' => 'boolean' );
 	$properties['channel']  = array(
 		'type'        => 'object',
 		'description' => 'Channel display information in the ListTasks metadata.channel shape. Omitted for non-channel sessions.',
@@ -1288,6 +1303,11 @@ function agents_conversation_session_owner_schema(): array {
 function agents_conversation_sessions_create_input_schema(): array {
 	$schema = agents_conversation_sessions_list_input_schema();
 	if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) ) {
+		unset( $schema['properties']['include_main'] );
+		$schema['properties']['main']       = array(
+			'type'        => 'boolean',
+			'description' => 'Return the native channel’s main conversation. Its ID is generated and it has no assigned agent or parent.',
+		);
 		$schema['properties']['metadata']   = array(
 			'type'                 => 'object',
 			'description'          => 'Optional JSON-serializable session metadata. Product-specific fields should live under namespaced keys so the generic session schema remains runtime-neutral.',
@@ -1406,6 +1426,7 @@ function agents_conversation_session_row_schema(): array {
 			'next_cursor'          => array( 'type' => array( 'integer', 'null' ) ),
 			'scope'                => array( 'type' => 'string' ),
 			'parent_session_id'    => array( 'type' => array( 'string', 'null' ) ),
+			'is_main'              => array( 'type' => 'boolean' ),
 			'message_count'        => array( 'type' => array( 'integer', 'null' ) ),
 			'last_activity_at'     => array( 'type' => array( 'string', 'null' ) ),
 			'metadata'             => array(
