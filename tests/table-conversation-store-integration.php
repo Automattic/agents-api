@@ -136,6 +136,8 @@ function integration_pair( callable $worker ): array {
 	for ( $index = 0; $index < 2; ++$index ) {
 		$pid = pcntl_fork();
 		if ( 0 === $pid ) {
+			// WordPress functions in the worker must not read replies from the parent's connection.
+			$GLOBALS['wpdb'] = integration_connection();
 			file_put_contents( $dir . '/ready-' . $index, '1' );
 			while ( ! is_file( $dir . '/go' ) ) {
 				usleep( 1000 );

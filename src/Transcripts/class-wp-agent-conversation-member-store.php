@@ -9,10 +9,11 @@ namespace AgentsAPI\Core\Database\Chat;
 
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Agents API owns this table.
 final class WP_Agent_Conversation_Member_Store {
-	public const TABLE_SUFFIX          = 'agents_api_conversation_members';
-	public const SCHEMA_VERSION        = '3';
-	public const SCHEMA_VERSION_OPTION = 'agents_api_conversation_members_schema_version';
-	public const DEFAULT_POLICY_OPTION = 'agents_api_default_response_policy';
+	public const TABLE_SUFFIX           = 'agents_api_conversation_members';
+	public const SCHEMA_VERSION         = '3';
+	public const SCHEMA_VERSION_OPTION  = 'agents_api_conversation_members_schema_version';
+	public const DEFAULT_POLICY_OPTION  = 'agents_api_default_response_policy';
+	public const DEFAULT_THREADS_OPTION = 'agents_api_default_threads';
 
 	private \wpdb $db;
 
@@ -255,6 +256,24 @@ final class WP_Agent_Conversation_Member_Store {
 			$members[] = $entry;
 		}
 		return $members;
+	}
+
+	/**
+	 * Resolve where bots answer in a native channel's main conversation.
+	 *
+	 * @param array<string,mixed> $channel Channel row.
+	 * @param array<string,mixed>|null $parent_channel Parent channel row, if any.
+	 */
+	public static function channel_threads( array $channel, ?array $parent_channel ): ?string {
+		if ( '' !== $channel['connector'] ) {
+			return null;
+		}
+		foreach ( array( $channel['threads'] ?? null, $parent_channel['threads'] ?? null, get_option( self::DEFAULT_THREADS_OPTION ) ) as $mode ) {
+			if ( in_array( $mode, WP_Agent_Channel_Store::THREAD_MODES, true ) ) {
+				return $mode;
+			}
+		}
+		return 'per-message';
 	}
 
 	/** @return array<string,mixed> Validated sparse defaults for this site. */

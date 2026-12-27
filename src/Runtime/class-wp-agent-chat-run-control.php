@@ -270,7 +270,7 @@ class WP_Agent_Chat_Run_Control {
 	 * @param string              $session_id Session ID.
 	 * @param array<string,mixed> $metadata   Run metadata.
 	 * @param array<string,mixed>|null $owner Canonical conversation owner.
-	 * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending Routed ingress to append if busy.
+	 * @param array{entry:array<string,mixed>,append:callable(callable(\Closure():void):void):bool,target?:callable(callable(\Closure():void):void):(string|\WP_Error)}|null $pending Routed ingress; target can save to the source and resolve the session to claim.
 	 * @param string|null $previous Terminal or waiting run handing off the session claim.
 	 * @return array<string,mixed>|\WP_Error Normalized run or queued ingress receipt.
 	 */
@@ -358,7 +358,8 @@ class WP_Agent_Chat_Run_Control {
 								'result' => self::normalize_run( $existing ),
 							);
 						}
-						if ( self::string_value( $existing['session_id'] ?? '' ) !== $session_id ) {
+						$stored_metadata = is_array( $existing['metadata'] ?? null ) ? $existing['metadata'] : array();
+						if ( self::string_value( $existing['session_id'] ?? '' ) !== $session_id && ( $stored_metadata['message_session_id'] ?? null ) !== $session_id ) {
 							return array(
 								'state'  => $state,
 								'result' => new \WP_Error( 'agents_chat_run_owner_forbidden', 'The run_id is already bound to another session or owner.' ),
@@ -376,6 +377,22 @@ class WP_Agent_Chat_Run_Control {
 							'state'  => $state,
 							'result' => self::session_busy(),
 						);
+					}
+					if ( isset( $pending['target'] ) ) {
+						// Resolve the new session only after ruling out a replay. The source
+						// and target have the same owner, and no event is sent under the lock.
+						$target = $pending['target']( $defer );
+						if ( is_wp_error( $target ) ) {
+							return array(
+								'state'  => $state,
+								'result' => $target,
+							);
+						}
+						$metadata['message_session_id'] = $session_id;
+						$session_id                     = $target;
+						if ( is_array( $pending['entry']['input'] ?? null ) ) {
+							$pending['entry']['input']['session_id'] = $target;
+						}
 					}
 					$active = self::active_session_claim( $state['runs'], $session_id, $previous ?? $run_id );
 					if ( '' !== $claim_token && null !== $active ) {
@@ -431,14 +448,15 @@ class WP_Agent_Chat_Run_Control {
 		} catch ( \RuntimeException $error ) {
 			return self::atomic_unavailable( $error );
 		}
+		// The source post may have committed even if its thread could not be created.
+		if ( null !== $publish && ( ! is_wp_error( $result ) || isset( $pending['target'] ) ) ) {
+			$publish();
+		}
 		if ( $result instanceof \WP_Error ) {
 			return $result;
 		}
 		if ( ! is_array( $result ) ) {
 			throw new \RuntimeException( 'Atomic chat run creation returned an invalid result.' );
-		}
-		if ( null !== $publish ) {
-			$publish();
 		}
 		return ! empty( $result['queued'] ) ? WP_Agent_Run_Control::string_keyed_array( $result ) : self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) );
 	}

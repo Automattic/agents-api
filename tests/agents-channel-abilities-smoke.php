@@ -725,6 +725,9 @@ $assert( array( $main_id, $people_thread['session_id'] ), array_column( $all_peo
 $assert( array( $people_thread['session_id'] ), array_column( $run( 'list-conversation-sessions', $people_owner + array( 'limit' => 1 ) )['sessions'], 'session_id' ), 'thread listing excludes main before applying the limit' );
 $assert( $main_id, $run( 'get-channel', $people_channel )['channel']['main_session_id'], 'get-channel returns the main ID' );
 $assert( $main_id, array_column( $run( 'list-channels' )['channels'], 'main_session_id', 'id' )[ $people['id'] ], 'list-channels returns the main ID' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( 'none', $run( 'update-channel', $people_channel + array( 'threads' => 'none' ) )['channel']['effective_threads'], 'channel managers can set replies in place' );
+$GLOBALS['channel_smoke_user'] = 2;
 $run( 'chat', array( 'session_id' => $main_id, 'message' => 'Main conversation check @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) ) );
 $main_read = $run( 'get-conversation-session', array( 'session_id' => $main_id ) )['session'];
 $assert( array( true, 'Reply from bot-a' ), array( $main_read['is_main'], $main_read['messages'][1]['content'] ?? null ), 'a mentioned bot answers in the main conversation itself' );
@@ -785,6 +788,62 @@ $transcripts->delete_session( $main_id );
 $assert( null, $run( 'get-channel', $people_channel )['channel']['main_session_id'], 'a deleted main conversation is no longer exposed' );
 $replacement = $run( 'create-conversation-session', $main_request )['session']['session_id'];
 $assert( true, $replacement !== $main_id && $replacement === $run( 'create-conversation-session', $main_request )['session']['session_id'], 'a stale claim is replaced once' );
+
+// Native main chat uses a message thread; retries cannot post or run twice.
+$run( 'update-channel', $people_channel + array( 'threads' => null ) );
+$main_chat = array( 'session_id' => $replacement );
+$ask = $main_chat + array( 'run_id' => 'main-mention', 'message' => 'Please check @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) );
+$called = array();
+$posted = $run( 'chat', $ask );
+$answer_thread = array( 'session_id' => $posted['session_id'] );
+$original = $run( 'get-conversation-session', $main_chat )['session']['messages'][0];
+$answer = $run( 'get-conversation-session', $answer_thread )['session'];
+$assert( array( $replacement, $posted['session_id'], $original['id'], array( $ask['message'], 'Reply from bot-a' ) ), array( $posted['message_session_id'], $original['thread']['session_id'], $answer['origin_item_id'], array_column( $answer['messages'], 'content' ) ), 'a mention is posted in main and answered in its linked thread, with the mention first' );
+$assert( 'agents_chat_run_already_started', $run( 'chat', $ask ), 'retrying a main message does not start a second turn' );
+$assert( array( array( 'bot-a' ), 1, 2 ), array( $called, count( $run( 'get-conversation-session', $main_chat )['session']['messages'] ), count( $run( 'get-conversation-session', $answer_thread )['session']['messages'] ) ), 'retry changes neither transcript and calls no bot' );
+$followup = $run( 'chat', $answer_thread + array( 'message' => 'One more thing @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+$assert( array( $posted['session_id'], 'Reply from bot-a' ), array( $followup['session_id'], $followup['reply'] ), 'a follow-up is answered in the same thread' );
+$quiet = $run( 'chat', $main_chat + array( 'message' => 'Lunch?' ) );
+$quiet_message = $run( 'get-conversation-session', $main_chat )['session']['messages'][1];
+$assert( array( $replacement, array(), 'Lunch?', false ), array( $quiet['session_id'], $quiet['responders'], $quiet_message['content'], isset( $quiet_message['thread'] ) ), 'a message to nobody stays in main without a thread' );
+$streamed = array();
+AgentsAPI\AI\Connectors\agents_chat_jsonrpc_stream_turn( 1, array( 'agent' => 'bot-a', 'run_id' => 'main-stream' ) + $ask, static function ( array $frame ) use ( &$streamed ): void {
+	$streamed = $frame;
+}, '1.0' );
+$stream_thread = $run( 'get-conversation-session', $main_chat )['session']['messages'][2]['thread']['session_id'];
+$assert( array( $stream_thread, $replacement ), array( $streamed['result']['statusUpdate']['contextId'], $streamed['result']['statusUpdate']['metadata']['message_session_id'] ), 'streaming reports the thread as the run context and main as the posting session' );
+
+update_option( 'agents_api_default_threads', 'existing-only' );
+$parent_setting = $run( 'create-channel', array( 'name' => 'Reply settings parent', 'threads' => 'none' ) )['channel'];
+$child_setting = $run( 'create-channel', array( 'name' => 'Reply settings child', 'parent_id' => $parent_setting['id'], 'threads' => 'per-message' ) )['channel'];
+$child_input = array( 'id' => $child_setting['id'] );
+$assert( array( 'per-message', 'per-message' ), array( $child_setting['threads'], $child_setting['effective_threads'] ), 'a channel setting overrides the parent and site' );
+$assert( 'none', $run( 'update-channel', $child_input + array( 'threads' => null ) )['channel']['effective_threads'], 'clearing the channel setting inherits the parent before the site' );
+$run( 'update-channel', array( 'id' => $parent_setting['id'], 'threads' => null ) );
+$assert( 'existing-only', $run( 'get-channel', $child_input )['channel']['effective_threads'], 'with neither channel set, the site setting applies' );
+$silent = $run( 'chat', array( 'run_id' => 'main-existing-only' ) + $ask );
+$in_thread = $run( 'chat', $answer_thread + array( 'message' => 'Still here @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+$assert( array( $replacement, array(), 'Reply from bot-a' ), array( $silent['session_id'], $silent['responders'], $in_thread['reply'] ), 'existing-only answers in an existing thread but not in main' );
+delete_option( 'agents_api_default_threads' );
+
+$judge_channel = $run( 'create-channel', array( 'name' => 'Judged replies' ) )['channel'];
+$judge_main = $run( 'create-conversation-session', array( 'main' => true, 'session_owner' => array( 'type' => 'channel', 'key' => (string) $judge_channel['id'] ) ) )['session']['session_id'];
+foreach ( array( 'bot-a', 'bot-b' ) as $slug ) {
+	$run( 'update-member', $member_scope( 'channel', $judge_channel['id'] ) + array( 'member' => 'agent:' . $slug, 'operation' => 'set', 'policy' => array( 'respond' => 'always', 'continue' => 'judge' ) ) );
+}
+$declined = $run( 'chat', array( 'session_id' => $judge_main, 'message' => 'Nothing to add' ) );
+$declined_post = $run( 'get-conversation-session', array( 'session_id' => $judge_main ) )['session']['messages'][0];
+$assert( array( $judge_main, array( true, true ), false ), array( $declined['session_id'], array_column( $declined['responders'], 'declined' ), isset( $declined_post['thread'] ) ), 'when all bots decline the main message, no empty thread remains' );
+
+$queue = true;
+$background = $run( 'chat', array( 'run_id' => 'main-background' ) + $ask );
+$background_thread = array( 'session_id' => $background['session_id'] );
+$assert( array( $background['session_id'], $replacement ), array( $claim['session_id'], $background['message_session_id'] ), 'a background run holds the thread, not the main conversation' );
+$waiting = $run( 'chat', $background_thread + array( 'message' => 'A queued follow-up', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+$assert( true, $waiting['queued'] ?? false, 'a follow-up queues on the active thread' );
+$queue = false;
+$status( $claim, 'completed' );
+$assert( array( $ask['message'], 'A queued follow-up', 'Reply from bot-a' ), array_column( $run( 'get-conversation-session', $background_thread )['session']['messages'], 'content' ), 'the queued follow-up runs in the thread without duplicating either message' );
 
 $people_chat = array( 'session_id' => $people_thread['session_id'] );
 $GLOBALS['channel_smoke_user'] = 2;
