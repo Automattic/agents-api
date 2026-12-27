@@ -17,6 +17,15 @@ defined( 'ABSPATH' ) || define( 'ABSPATH', __DIR__ . '/' );
 $failures = array();
 $passes   = 0;
 
+defined( 'MINUTE_IN_SECONDS' ) || define( 'MINUTE_IN_SECONDS', 60 );
+defined( 'HOUR_IN_SECONDS' ) || define( 'HOUR_IN_SECONDS', 3600 );
+require_once __DIR__ . '/fixtures/load-cron-expression.php';
+
+$GLOBALS['smoke_timezone'] = 'UTC';
+function wp_timezone_string(): string {
+	return $GLOBALS['smoke_timezone'];
+}
+
 echo "routines-durability-smoke\n";
 
 function durable_assert( $expected, $actual, string $name ) {
@@ -310,7 +319,7 @@ class ActionScheduler_Store {
 			throw new RuntimeException( 'unknown action' );
 		}
 
-		$schedule = new ActionScheduler_Schedule( $row['timestamp'], $row['interval'], $row['cron'] );
+		$schedule = new ActionScheduler_Schedule( $row['async'] ? null : $row['timestamp'], $row['interval'], $row['cron'] );
 		$action   = new ActionScheduler_Action( $row['hook'], $row['args'], $schedule, $row['group'] );
 		return apply_filters( 'action_scheduler_stored_action_instance', $action, $row['hook'], $row['args'], $schedule, $row['group'], 10 );
 	}
@@ -332,7 +341,7 @@ class ActionScheduler_Store {
 /**
  * @param array<array-key,mixed> $args
  */
-function smoke_as_save( string $hook, array $args, string $group, int $timestamp, int $interval = 0, string $cron = '' ): int {
+function smoke_as_save( string $hook, array $args, string $group, int $timestamp, int $interval = 0, string $cron = '', bool $async = false ): int {
 	$id                         = ++$GLOBALS['smoke_as_next_id'];
 	$GLOBALS['smoke_as'][ $id ] = array(
 		'hook'      => $hook,
@@ -341,6 +350,7 @@ function smoke_as_save( string $hook, array $args, string $group, int $timestamp
 		'timestamp' => $timestamp,
 		'interval'  => $interval,
 		'cron'      => $cron,
+		'async'     => $async,
 		'status'    => ActionScheduler_Store::STATUS_PENDING,
 	);
 	do_action( 'action_scheduler_stored_action', $id );
@@ -358,7 +368,16 @@ function smoke_as_run( int $action_id ): bool {
 		do_action( 'action_scheduler_execution_ignored', $action_id, 'smoke' );
 		return false;
 	}
-	ActionScheduler_Store::instance()->fetch_action( $action_id )->execute();
+	$action                                      = ActionScheduler_Store::instance()->fetch_action( $action_id );
+	$GLOBALS['smoke_as'][ $action_id ]['status'] = ActionScheduler_Store::STATUS_RUNNING;
+	try {
+		$action->execute();
+		do_action( 'action_scheduler_after_execute', $action_id, $action, 'smoke' );
+		$GLOBALS['smoke_as'][ $action_id ]['status'] = 'complete';
+	} catch ( RuntimeException $error ) {
+		$GLOBALS['smoke_as'][ $action_id ]['status'] = 'failed';
+		do_action( 'action_scheduler_failed_execution', $action_id, $error, 'smoke' );
+	}
 	return true;
 }
 
@@ -373,8 +392,13 @@ function as_schedule_cron_action( int $timestamp, string $schedule, string $hook
 }
 
 /** @param array<array-key,mixed> $args */
+function as_schedule_single_action( int $timestamp, string $hook, array $args = array(), string $group = '' ): int {
+	return smoke_as_save( $hook, $args, $group, $timestamp );
+}
+
+/** @param array<array-key,mixed> $args */
 function as_enqueue_async_action( string $hook, array $args = array(), string $group = '' ): int {
-	return smoke_as_save( $hook, $args, $group, time() );
+	return smoke_as_save( $hook, $args, $group, time(), 0, '', true );
 }
 
 /** @param array<array-key,mixed> $args @return int|false */
@@ -412,6 +436,9 @@ function as_get_scheduled_actions( array $query = array(), string $return_format
 			continue;
 		}
 		if ( isset( $query['status'] ) && $row['status'] !== $query['status'] ) {
+			continue;
+		}
+		if ( isset( $query['args'] ) && $row['args'] !== $query['args'] ) {
 			continue;
 		}
 		$ids[] = $id;
@@ -577,6 +604,7 @@ $GLOBALS['wpdb'] = new wpdb();
 // ---------------------------------------------------------------------------
 
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine.php';
+require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-cron.php';
 require_once __DIR__ . '/../src/Routines/interface-wp-agent-routine-backend.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-option-lock.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-registry.php';
@@ -1312,6 +1340,99 @@ durable_assert(
 	WP_Agent_Routine_Registry::backend()->next_runs( array( 'next-alpha', 'next-beta', 'next-missing' ) ),
 	'next_runs: pending routines resolve to their next wake; unscheduled and unknown ones to null'
 );
+
+// ---------------------------------------------------------------------------
+// Expression routines: one single action at a time, in the routine's timezone.
+// ---------------------------------------------------------------------------
+
+/** @return list<string> Pending wakes of routine `clock`, as local weekday and time, or `now` for run_now. */
+function smoke_clock_wakes( string $timezone = 'America/New_York' ): array {
+	return array_values(
+		array_map(
+			static fn( array $row ): string => $row['async'] ? 'now' : ( new DateTime( '@' . $row['timestamp'] ) )->setTimezone( new DateTimeZone( $timezone ) )->format( 'D H:i' ),
+			smoke_pending_rows()
+		)
+	);
+}
+
+/** Forget everything a new PHP request would, then declare `clock` again. */
+function smoke_declare_clock( array $args = array() ): void {
+	WP_Agent_Routine_Registry::reset();
+	WP_Agent_Routine_Action_Scheduler_Bridge::instance()->reset_pending_cache_for_tests();
+	WP_Agent_Routine_Registry::register( 'clock', $args + array( 'agent' => 'commander', 'expression' => '0 9 * * 1' ) );
+}
+
+smoke_reset_state();
+$GLOBALS['smoke_timezone'] = 'America/New_York';
+smoke_declare_clock();
+durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes(), "expression: the site's timezone is the default" );
+
+// The site moves; the next declaration notices.
+$GLOBALS['smoke_timezone'] = 'Asia/Kolkata';
+smoke_declare_clock();
+durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes( 'Asia/Kolkata' ), 'expression: a changed site timezone replaces the wake' );
+smoke_declare_clock( array( 'timezone' => 'America/New_York' ) );
+durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes(), "expression: a routine's own timezone wins over the site's" );
+
+// A finished wake schedules the next, keeps a run_now queued meanwhile, and a
+// second repair adds nothing.
+WP_Agent_Routine_Registry::run_now( 'clock' );
+$clock_id = (int) array_key_first( smoke_pending_rows() );
+durable_assert( true, smoke_as_run( $clock_id ), 'expression: the wake runs' );
+WP_Agent_Routine_Registry::reconcile();
+durable_assert( array( 'now', 'Mon 09:00' ), smoke_clock_wakes(), 'expression: a wake schedules one next wake and keeps a pending run_now' );
+durable_assert( 1, count( $GLOBALS['smoke_chat_ability']->calls ), 'expression: the wake was dispatched once' );
+
+// The queued run_now is a wake too, and leaves the scheduled one alone.
+smoke_as_run( (int) array_key_first( smoke_pending_rows() ) );
+durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes(), 'expression: run_now adds no second scheduled wake' );
+
+// A wake that throws still schedules the next.
+$throw = static function (): void {
+	throw new RuntimeException( 'wake failed' );
+};
+add_action( 'wp_agent_routine_run_scheduled', $throw, 20 );
+smoke_as_run( (int) array_key_first( smoke_pending_rows() ) );
+remove_filter( 'wp_agent_routine_run_scheduled', $throw, 20 );
+durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes(), 'expression: a failed wake schedules the next' );
+
+// A wake whose process died leaves nothing; reconcile restores it.
+$GLOBALS['smoke_as'][ (int) array_key_first( smoke_pending_rows() ) ]['status'] = ActionScheduler_Store::STATUS_RUNNING;
+WP_Agent_Routine_Registry::reconcile();
+durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes(), 'expression: reconcile restores the wake a dead process never scheduled' );
+
+// Paused during its own run, it stays paused; resuming schedules it.
+$pause = static function (): void {
+	WP_Agent_Routine_Registry::pause( 'clock' );
+};
+add_action( 'wp_agent_routine_run_scheduled', $pause, 20 );
+smoke_as_run( (int) array_key_first( smoke_pending_rows() ) );
+remove_filter( 'wp_agent_routine_run_scheduled', $pause, 20 );
+durable_assert( array(), smoke_clock_wakes(), 'expression: a routine paused during its run is not rescheduled' );
+WP_Agent_Routine_Registry::resume( 'clock' );
+durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes(), 'expression: resume schedules the next wake' );
+
+// Its plugin is missing when the wake fires, then comes back.
+WP_Agent_Routine_Registry::reset();
+smoke_as_run( (int) array_key_first( smoke_pending_rows() ) );
+durable_assert( array(), smoke_clock_wakes(), 'expression: an undeclared routine is not rescheduled' );
+smoke_declare_clock( array( 'timezone' => 'America/New_York' ) );
+durable_assert( array( 'Mon 09:00' ), smoke_clock_wakes(), 'expression: declaring it again schedules it straight away' );
+
+// An overdue wake is kept, not skipped, and duplicates collapse to it.
+$clock_id = (int) array_key_first( smoke_pending_rows() );
+$GLOBALS['smoke_as'][ $clock_id ]['timestamp'] = ( new DateTime( 'last monday 09:00', new DateTimeZone( 'America/New_York' ) ) )->getTimestamp();
+smoke_as_save( 'wp_agent_routine_run_scheduled', array( 'routine_id' => 'clock' ), 'agents-api', ( new DateTime( '+1 day' ) )->getTimestamp() );
+WP_Agent_Routine_Registry::reconcile();
+durable_assert( array( $clock_id ), array_keys( smoke_pending_rows() ), 'expression: an overdue wake is kept and a duplicate cancelled' );
+
+// What earlier versions left behind: a recurring cron action in UTC.
+smoke_reset_state();
+$old_id = as_schedule_cron_action( time(), '0 9 * * 1', 'wp_agent_routine_run_scheduled', array( 'routine_id' => 'clock' ), 'agents-api' );
+update_option( 'agents_routine_schedules', array( 'clock' => array( 'signature' => 'expression:0 9 * * 1', 'action_id' => $old_id ) ) );
+smoke_declare_clock( array( 'timezone' => 'America/New_York' ) );
+durable_assert( array( 'Mon 09:00', false ), array( ...smoke_clock_wakes(), isset( smoke_pending_rows()[ $old_id ] ) ), 'expression: the UTC recurring action is replaced' );
+$GLOBALS['smoke_timezone'] = 'UTC';
 
 // ---------------------------------------------------------------------------
 

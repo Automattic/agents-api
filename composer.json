@@ -176,6 +176,7 @@
       "php tests/workflow-lifecycle-smoke.php",
       "php tests/agents-workflow-ability-smoke.php",
       "php tests/routine-smoke.php",
+      "php tests/routine-cron-smoke.php",
       "php tests/routines-durability-smoke.php",
       "php tests/routine-ability-target-smoke.php",
       "php tests/routines-backend-contract-smoke.php",
@@ -190,6 +191,7 @@
   },
   "require-dev": {
     "phpstan/phpstan": "^2.0",
-    "szepeviktor/phpstan-wordpress": "^2.0"
+    "szepeviktor/phpstan-wordpress": "^2.0",
+    "woocommerce/action-scheduler": "^4.0"
   }
 }

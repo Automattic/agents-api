@@ -150,6 +150,18 @@ function register_routine_generation_fence(): void {
 		},
 		0
 	);
+	// Every way a wake can end. Expression routines have one action at a time,
+	// so the next is scheduled here.
+	foreach ( array( 'action_scheduler_after_execute', 'action_scheduler_failed_execution', 'action_scheduler_failed_action', 'action_scheduler_unexpected_shutdown' ) as $hook ) {
+		add_action(
+			$hook,
+			static function ( $action_id ): void {
+				if ( is_int( $action_id ) || is_string( $action_id ) ) {
+					WP_Agent_Routine_Action_Scheduler_Bridge::schedule_next_wake( $action_id );
+				}
+			}
+		);
+	}
 	add_action(
 		'init',
 		static function (): void {

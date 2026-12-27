@@ -116,6 +116,39 @@ abstract class ActionScheduler_Schedule {
 	public function get_recurrence() {
 		return null;
 	}
+
+	/** Null for an async action, which has no date. */
+	public function get_date(): ?DateTime {
+		return null;
+	}
+}
+
+/**
+ * The cron parser Action Scheduler bundles.
+ */
+class CronExpression {
+	/**
+	 * @param string $expression Cron expression.
+	 * @throws InvalidArgumentException When a field can't be read.
+	 */
+	public static function factory( $expression ): CronExpression {
+		throw new \InvalidArgumentException( $expression );
+	}
+
+	/** @param int|null $part Field position. */
+	public function getExpression( $part = null ): ?string {
+		return null;
+	}
+
+	/**
+	 * @param string|DateTime $current_time       Relative calculation date.
+	 * @param int             $nth                Matches to skip.
+	 * @param bool            $allow_current_date Whether the date itself may match.
+	 * @throws RuntimeException When nothing matches.
+	 */
+	public function getNextRunDate( $current_time = 'now', $nth = 0, $allow_current_date = false ): DateTime {
+		throw new \RuntimeException( 'stub' );
+	}
 }
 
 class ActionScheduler_Action {

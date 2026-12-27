@@ -50,6 +50,7 @@ return array(
 	'agentsapi\\ai\\routines\\wp_agent_routine' => 'src/Routines/class-wp-agent-routine.php',
 	'agentsapi\\ai\\routines\\wp_agent_routine_action_scheduler_bridge' => 'src/Routines/class-wp-agent-routine-action-scheduler-bridge.php',
 	'agentsapi\\ai\\routines\\wp_agent_routine_backend' => 'src/Routines/interface-wp-agent-routine-backend.php',
+	'agentsapi\\ai\\routines\\wp_agent_routine_cron' => 'src/Routines/class-wp-agent-routine-cron.php',
 	'agentsapi\\ai\\routines\\wp_agent_routine_option_lock' => 'src/Routines/class-wp-agent-routine-option-lock.php',
 	'agentsapi\\ai\\routines\\wp_agent_routine_registry' => 'src/Routines/class-wp-agent-routine-registry.php',
 	'agentsapi\\ai\\tasks\\wp_agent_task_run_control' => 'src/Tasks/class-wp-agent-task-run-control.php',
