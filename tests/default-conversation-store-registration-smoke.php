@@ -91,8 +91,9 @@ class wpdb {
 		return array();
 	}
 	public function get_results( string $query, string $format ): array {
-		unset( $query, $format );
-		return array();
+		unset( $format );
+		// dbDelta() above installs every column.
+		return str_contains( $query, 'SHOW COLUMNS' ) ? array( array( 'Field' => 'main_session_id' ) ) : array();
 	}
 	public function get_charset_collate(): string {
 		return 'DEFAULT CHARACTER SET utf8mb4';
