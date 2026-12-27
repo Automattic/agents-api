@@ -136,11 +136,24 @@ any. To change one field, send the `overrides` back with that field changed, so
 the others keep inheriting. `can_update` says whether the caller can use
 `agents/update-member` here.
 
-The list follows conversation read access; recorded connector participants do
-not become members automatically.
+For sessions and channels, the list follows conversation read access; recorded
+connector participants do not become members automatically.
+
+To list the site team and bots, pass `scope: {type: "site"}` with no `id`.
+Only signed-in team members can read this list. Belonging to a channel is not
+enough, and agent tokens cannot read it. The team includes people who can read
+the site and either can edit posts or have been given the team capability.
+An explicit denial of the team capability keeps a person off the list.
+
+People are sorted by display name, then bots by label. Only bots you can chat
+with are listed. Entries use the same `member`, `name`, and `avatar_url` fields,
+but have no `policy` or `overrides`. `pause` is `null` and `can_update` is
+`false`. Use `limit` (default 50, maximum 100) and `offset` (default 0) to page
+through the list. If `has_more` is true, add the number of entries returned to
+`offset` for the next page.
 
 Conversation owners and site managers (`manage_options`) can call
-`agents/update-member` with the same scope, a `member` (`agent:<slug>` or
+`agents/update-member` with a session or channel scope, a `member` (`agent:<slug>` or
 `user:<id>`) and an `operation`. `set` adds the member or replaces its local
 policy overrides without changing its position; omit `policy` to inherit every
 field. `remove` deletes the local row. User entries have no response policy;

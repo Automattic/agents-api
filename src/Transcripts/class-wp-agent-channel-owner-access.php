@@ -116,6 +116,37 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 	}
 
 	/**
+	 * Find team members on this site in bounded batches. The capability query finds
+	 * candidates; user_can() applies role overrides and the edit_posts fallback.
+	 *
+	 * @return \Generator<int,int>
+	 */
+	public static function team_user_ids(): \Generator {
+		$batch_size = 100;
+		for ( $offset = 0; ; $offset += $batch_size ) {
+			$ids = get_users( array(
+				'capability__in' => array( 'edit_posts', self::TEAM_CAPABILITY ),
+				'fields'         => 'ID',
+				'orderby'        => array(
+					'display_name' => 'ASC',
+					'ID'           => 'ASC',
+				),
+				'number'         => $batch_size,
+				'offset'         => $offset,
+			) );
+			foreach ( $ids as $id ) {
+				$id = agents_conversation_sessions_int_value( $id );
+				if ( $id > 0 && user_can( $id, 'read' ) && user_can( $id, self::TEAM_CAPABILITY ) ) {
+					yield $id;
+				}
+			}
+			if ( count( $ids ) < $batch_size ) {
+				return;
+			}
+		}
+	}
+
+	/**
 	 * People who can edit posts are on the team unless the capability is set for them explicitly.
 	 *
 	 * @param array<string,bool> $allcaps Capabilities the user has.
