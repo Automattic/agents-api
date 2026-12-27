@@ -15,7 +15,7 @@ if ( ! extension_loaded( 'pdo_sqlite' ) ) {
 
 require_once __DIR__ . '/fixtures/conversation-sqlite.php';
 
-function get_userdata( int $id ): object { return (object) array( 'ID' => $id, 'display_name' => 'Person ' . $id ); }
+function get_userdata( int $id ): object { return (object) array( 'ID' => $id, 'display_name' => 2 === $id ? 'Bob' : 'Person ' . $id ); }
 function get_avatar_url( int $id ): string { return 'https://avatars.test/' . $id; }
 function current_user_can( string $cap ): bool {
 	return ( 'read' === $cap && get_current_user_id() > 0 ) || ( 1 === get_current_user_id() && 'manage_options' === $cap );
@@ -59,8 +59,8 @@ use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks;
 $GLOBALS['wpdb'] = new wpdb();
 $GLOBALS['channel_smoke_user'] = 0;
 add_action( 'wp_agents_api_init', static function (): void {
-	wp_register_agent( 'bot-a', array( 'label' => 'Bot A', 'icon_url' => 'https://avatars.test/bot-a' ) );
 	wp_register_agent( 'bot-b', array( 'label' => 'Bot B' ) );
+	wp_register_agent( 'bot-a', array( 'label' => 'Bot A', 'icon_url' => 'https://avatars.test/bot-a' ) );
 	wp_register_agent( 'bot-c', array( 'label' => 'Bot C' ) );
 } );
 add_filter( 'agents_api_enable_default_conversation_store', static fn () => 'table' );
@@ -605,11 +605,24 @@ function wp_html_excerpt( string $text, int $length ): string {
 	return mb_substr( $text, 0, $length );
 }
 function get_users( array $args ): array {
+	if ( array( 'edit_posts', 'agents_team_member' ) === ( $args['capability__in'] ?? null ) ) {
+		if ( empty( $args['number'] ) || 'ID' !== $args['fields'] || array( 'display_name' => 'ASC', 'ID' => 'ASC' ) !== $args['orderby'] ) {
+			throw new RuntimeException( 'Expected a bounded, ordered candidate query.' );
+		}
+		return array_slice( array( '2', '1', '3', '4', '5' ), $args['offset'], $args['number'] );
+	}
 	return array( '1', '3' ); // User 3 can decide but has no conversation access.
 }
 function user_can( int $id, string $capability ): bool {
-	return ( 'read' === $capability && in_array( $id, array( 1, 2, 3 ), true ) ) || ( 'manage_options' === $capability && in_array( $id, array( 1, 3 ), true ) ) || ( 'edit_posts' === $capability && in_array( $id, array( 1, 2 ), true ) )
-		|| ( 'agents_team_member' === $capability && in_array( $id, $GLOBALS['channel_smoke_team'] ?? array(), true ) );
+	$caps = array(
+		'read'           => in_array( $id, array( 1, 2, 3, 5, 6 ), true ),
+		'manage_options' => in_array( $id, array( 1, 3 ), true ),
+		'edit_posts'     => in_array( $id, array( 1, 2, 5 ), true ),
+	);
+	if ( in_array( $id, $GLOBALS['channel_smoke_team'] ?? array(), true ) || 5 === $id ) {
+		$caps['agents_team_member'] = 5 !== $id;
+	}
+	return apply_filters( 'user_has_cap', $caps )[ $capability ] ?? false;
 }
 
 // Native channel lifecycle: Alice (1) creates #team with bot-a, Bob (2) joins and starts a thread, Carol (3) stays outside.
@@ -918,5 +931,25 @@ $GLOBALS['channel_smoke_team'] = array( 3, 4 );
 $assert( $all, $native_access( 3 ), 'someone on the team finds, reads and searches a site channel' );
 $assert( $none, $native_access( 4 ), 'a user without read on this site cannot see a site channel' );
 
+// A site roster is read-only and independent of conversation membership.
+$site_scope = array( 'scope' => array( 'type' => 'site' ) );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $team_scope + array( 'operation' => 'set', 'member' => 'user:6' ) );
+$GLOBALS['channel_smoke_user'] = 6;
+$assert( true, is_array( $run( 'list-members', $team_scope ) ), 'subscriber can read the channel they joined' );
+$assert( 'permission_denied', $run( 'list-members', $site_scope ), 'channel membership does not let a subscriber read the site roster' );
+$GLOBALS['channel_smoke_user'] = 2;
+$site_roster = $run( 'list-members', $site_scope );
+$assert( array( 'user:2', 'user:1', 'user:3', 'agent:bot-a', 'agent:bot-b' ), array_column( $site_roster['members'], 'member' ), 'editors and explicit team members see only the team and bots they can chat with' );
+$assert( array( 'member' => 'agent:bot-a', 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a' ), $site_roster['members'][3], 'site agents have names and avatars but no policy' );
+$assert( array( null, false, false ), array( $site_roster['pause'], $site_roster['can_update'], $site_roster['has_more'] ), 'site roster is unpaused, read-only, and complete by default for this team' );
+$page = $run( 'list-members', $site_scope + array( 'limit' => 2, 'offset' => 2 ) );
+$assert( array( array( 'user:3', 'agent:bot-a' ), true ), array( array_column( $page['members'], 'member' ), $page['has_more'] ), 'site roster pages across people and bots' );
+$page = $run( 'list-members', $site_scope + array( 'limit' => 2, 'offset' => 4 ) );
+$assert( array( array( 'agent:bot-b' ), false ), array( array_column( $page['members'], 'member' ), $page['has_more'] ), 'last site roster page has no more entries' );
+$assert( 'permission_denied', $run( 'list-members', $site_scope + array( 'principal' => WP_Agent_Execution_Principal::agent_token( 2, 'bot-a', 11 ) ) ), 'agent tokens cannot read the site roster' );
+foreach ( array( 'update-member', 'pause-conversation', 'resume-conversation' ) as $write_ability ) {
+	$assert( 'permission_denied', $run( $write_ability, $site_scope + $set_a ), "$write_ability does not accept the site scope" );
+}
 
 exit( array() === $failures ? 0 : 1 );

@@ -8,6 +8,7 @@
 namespace AgentsAPI\Core\Database\Chat;
 
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use function AgentsAPI\AI\Connectors\agents_chat_permission;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -45,14 +46,44 @@ add_action(
 		);
 		$abilities = array(
 			'agents/list-members'  => array(
-				'label'            => 'List Conversation Members',
-				'description'      => 'List the ordered members of a session or channel with their names and avatars, each agent\'s effective response policy and the overrides set at this scope, the pause that applies, and whether the caller can update members.',
-				'input_schema'     => agents_channel_object_schema( $base, array( 'scope' ) ),
+				'label'            => 'List Members',
+				'description'      => 'List conversation members and their response policies, or page through the site team and agents the caller can chat with.',
+				'input_schema'     => agents_channel_object_schema(
+					array(
+						'scope'  => array(
+							'oneOf' => array(
+								$scope,
+								agents_channel_object_schema(
+									array(
+										'type' => array(
+											'type' => 'string',
+											'enum' => array( 'site' ),
+										),
+									),
+									array( 'type' )
+								),
+							),
+						),
+						'limit'  => array(
+							'type'        => 'integer',
+							'description' => 'Site roster page size, from 1 to 100 (default 50).',
+						),
+						'offset' => array(
+							'type'        => 'integer',
+							'description' => 'Site roster entries to skip (default 0).',
+						),
+					) + $base,
+					array( 'scope' )
+				),
 				'output_schema'    => agents_channel_object_schema(
 					array(
 						'members'    => $list,
 						'pause'      => agents_pause_schema(),
 						'can_update' => array( 'type' => 'boolean' ),
+						'has_more'   => array(
+							'type'        => 'boolean',
+							'description' => 'Whether another site roster page is available.',
+						),
 					),
 					array( 'members', 'pause', 'can_update' )
 				),
@@ -121,7 +152,7 @@ function agents_member_scope_schema(): array {
 
 /** @param array<string,mixed> $input Ability input. */
 function agents_member_read_permission( array $input ): bool {
-	return ! is_wp_error( agents_member_scope( $input, false ) );
+	return ! is_wp_error( agents_member_scope( $input, false, true ) );
 }
 
 /** @param array<string,mixed> $input Ability input. */
@@ -134,12 +165,31 @@ function agents_member_write_permission( array $input ): bool {
  *
  * @param array<string,mixed> $input Ability input.
  * @param bool                $write Require ownership or site management capability.
+ * @param bool                $allow_site Allow the read-only site roster.
  * @return array{scope:array{type:string,id:string},session:?array<string,mixed>,owner:array{type:string,key:string}}|\WP_Error
  */
-function agents_member_scope( array $input, bool $write ): array|\WP_Error {
+function agents_member_scope( array $input, bool $write, bool $allow_site = false ): array|\WP_Error {
 	$scope_input = agents_conversation_sessions_array_value( $input['scope'] ?? null );
 	$type        = agents_conversation_sessions_string_value( $scope_input['type'] ?? '' );
 	$id          = agents_conversation_sessions_string_value( $scope_input['id'] ?? '' );
+	if ( 'site' === $type && $allow_site && ! $write ) {
+		$principal = agents_conversation_sessions_principal( $input );
+		// The chat permission check uses the current WordPress user.
+		if ( null === $principal || get_current_user_id() !== $principal->acting_user_id || ! WP_Agent_Channel_Owner_Access::is_team_member( $principal ) ) {
+			return new \WP_Error( 'agents_site_roster_forbidden', 'Only site team members can read the site roster.', array( 'status' => 403 ) );
+		}
+		return array(
+			'scope'   => array(
+				'type' => 'site',
+				'id'   => '',
+			),
+			'session' => null,
+			'owner'   => array(
+				'type' => 'site',
+				'key'  => '',
+			),
+		);
+	}
 	if ( ! WP_Agent_Conversation_Member_Store::valid_scope( $type, $id ) ) {
 		return new \WP_Error( 'agents_member_invalid_scope', 'A valid conversation scope is required.', array( 'status' => 400 ) );
 	}
@@ -211,9 +261,12 @@ function agents_member_scope( array $input, bool $write ): array|\WP_Error {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_list_members( array $input ): array|\WP_Error {
-	$context = agents_member_scope( $input, false );
+	$context = agents_member_scope( $input, false, true );
 	if ( is_wp_error( $context ) ) {
 		return $context;
+	}
+	if ( 'site' === $context['scope']['type'] ) {
+		return agents_list_site_members( $input );
 	}
 	// Without the opt-in store, no conversation has local members; resolution still yields the 1:1 default.
 	$store = new WP_Agent_Conversation_Member_Store();
@@ -249,6 +302,56 @@ function agents_list_members( array $input ): array|\WP_Error {
 		'pause'      => $pause,
 		'can_update' => WP_Agent_Conversation_Member_Store::enabled() && agents_member_write_permission( $input ),
 	);
+}
+
+/**
+ * Page through the site roster, using one extra eligible member to detect another page.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @return array{members:list<array<string,string>>,pause:null,can_update:false,has_more:bool}
+ */
+function agents_list_site_members( array $input ): array {
+	$limit    = max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 50 ) ) );
+	$offset   = max( 0, agents_conversation_sessions_int_value( $input['offset'] ?? 0 ) );
+	$members  = array();
+	$has_more = false;
+	foreach ( agents_site_member_keys() as $member ) {
+		if ( $offset > 0 ) {
+			--$offset;
+			continue;
+		}
+		if ( count( $members ) === $limit ) {
+			$has_more = true;
+			break;
+		}
+		$entry     = array_filter( array(
+			'member'     => $member,
+			'name'       => agents_member_name( $member ),
+			'avatar_url' => agents_member_avatar_url( $member ),
+		), static fn( string $value ): bool => '' !== $value );
+		$members[] = $entry;
+	}
+	return array(
+		'members'    => $members,
+		'pause'      => null,
+		'can_update' => false,
+		'has_more'   => $has_more,
+	);
+}
+
+/** @return \Generator<int,string> People by display name, then chat-accessible agents by label. */
+function agents_site_member_keys(): \Generator {
+	foreach ( WP_Agent_Channel_Owner_Access::team_user_ids() as $id ) {
+		yield 'user:' . $id;
+	}
+	$agents = wp_get_agents();
+	ksort( $agents, SORT_STRING );
+	uasort( $agents, static fn( \WP_Agent $a, \WP_Agent $b ): int => strcasecmp( $a->get_label(), $b->get_label() ) );
+	foreach ( $agents as $slug => $agent ) {
+		if ( agents_chat_permission( array( 'agent' => $slug ) ) ) {
+			yield 'agent:' . $slug;
+		}
+	}
 }
 
 /** The name people see for a member, or an empty string when the site doesn't know it. */
