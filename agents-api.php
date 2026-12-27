@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Agents API
  * Description: WordPress-shaped agent runtime substrate.
- * Version: 0.70.0
+ * Version: 0.71.0
  * Requires at least: 7.0
  * Tested up to: 7.0
  * Requires PHP: 8.3
