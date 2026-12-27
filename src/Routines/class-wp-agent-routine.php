@@ -141,6 +141,7 @@ final class WP_Agent_Routine {
 			try {
 				new \DateTimeZone( $this->timezone );
 			} catch ( \Exception $error ) {
+				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The message is escaped; the original exception is kept as its cause.
 				throw new \InvalidArgumentException( esc_html( sprintf( 'Routine "%1$s" `timezone` "%2$s" is not a known timezone.', $id, $this->timezone ) ), 0, $error );
 			}
 			if ( ! WP_Agent_Routine_Cron::is_valid( $this->expression ) ) {

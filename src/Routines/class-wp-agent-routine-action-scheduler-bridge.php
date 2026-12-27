@@ -415,8 +415,8 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 			if ( $after_wake && ( $this->is_paused( $routine_id ) || ( null !== $recorded && $signature !== $recorded ) ) ) {
 				return false; // Paused or rescheduled while the wake ran.
 			}
-			$pending   = $after_wake ? $this->fetch_pending_map( $routine_id ) : $this->pending_map();
-			$existing  = $pending[ $routine_id ] ?? array();
+			$pending  = $after_wake ? $this->fetch_pending_map( $routine_id ) : $this->pending_map();
+			$existing = $pending[ $routine_id ] ?? array();
 
 			$matching = array();
 			foreach ( $existing as $action_id => $action ) {
