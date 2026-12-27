@@ -184,6 +184,18 @@ $assert( array( 'rejected' ), $get( 'publish-bobs', BOB )['allowed_decisions'], 
 $answer( ALICE, 'publish-here', 'rejected' );
 $assert( array(), $get( 'publish-here', ALICE )['allowed_decisions'], 'and nothing is left to decide afterwards' );
 
+// The decision joins the conversation as a message from whoever made it.
+$said = static fn(): array => array_map( static fn( array $message ): array => array( $message['content'], $message['metadata']['author_id'] ), $sessions->get_session( $room )['messages'] );
+$in_room( 'later', array( 'session_id' => $room ) );
+$token = $sessions->acquire_session_lock( $room );
+$answer( ADMIN, 'publish-later' );
+$declined = array( 'Declined: Publish a post', (string) ALICE );
+$assert( array( $declined ), $said(), 'a decision is recorded, but not while an agent is answering' );
+$sessions->release_session_lock( $room, $token );
+do_action( 'agents_api_record_pending_action_decision', 'publish-later', 2 );
+do_action( 'agents_api_record_pending_action_decision', 'publish-later', 3 );
+$assert( array( $declined, array( 'Approved: Publish a post', (string) ADMIN ) ), $said(), 'it is recorded once the agent is done, and only once' );
+
 // Announcements. Each saved change fires one, and a callback that throws changes nothing.
 $store = apply_filters( 'wp_agent_pending_action_store', null );
 $heard = array();

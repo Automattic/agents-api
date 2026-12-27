@@ -676,6 +676,8 @@ An action whose kind has no handler returns `agents_pending_action_no_handler` a
 
 **In a conversation.** An action keeps the `session_id` of the conversation it was raised in, or null. A call held during a conversation loop gets it from the loop. A host whose runtime calls abilities outside the loop returns a session it has verified from the `agents_api_current_session_id` filter, or sets `session_id` on the action. To show requests where people are talking, list them with the `session_id` filter: anyone who may read that conversation gets all of its actions, in every status, including `apply_input`. Reading a conversation doesn't allow deciding. Each action returned by `agents/list-pending-actions` and `agents/get-pending-action` has `allowed_decisions`: `accepted`, `rejected`, both or none, for the person asking. Offer only those.
 
+When a person decides, the conversation gets a message from them saying what was approved or declined, and why an approved action failed. Its metadata has `pending_action_id`. It starts no turn; the agent reads it on its next one. If an agent is answering at that moment, the message is saved once it is done.
+
 To allow another authenticated actor, such as an agent, a system task or a person who followed a signed link, or to refuse someone, use `agents_pending_action_can_resolve`:
 
 ```php

@@ -35,6 +35,7 @@ require_once $agents_api_root . 'src/Workspace/register-safe-execution-workspace
 require_once $agents_api_root . 'src/Transcripts/register-default-conversation-store.php';
 require_once $agents_api_root . 'src/Approvals/register-default-pending-action-store.php';
 require_once $agents_api_root . 'src/Approvals/register-pending-action-abilities.php';
+require_once $agents_api_root . 'src/Approvals/register-pending-action-conversation-record.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-conversation-session-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-channel-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-member-abilities.php';
