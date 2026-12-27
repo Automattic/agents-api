@@ -141,6 +141,27 @@ hits with `is_main: true`.
 Posting, membership, response policy, and pausing work as in other channel sessions.
 For now, a bot that responds to a message in the main conversation replies there.
 
+#### Start a thread from a message
+
+`agents/create-conversation-session` takes the main conversation’s ID as
+`parent_session_id` and the message’s `id` as `origin_item_id`. Anyone who can post
+in the channel can start the thread, even on someone else’s message. Messages in
+other threads or in connector channels can’t start threads. An optional `title`
+sets the new thread’s display title; otherwise it starts untitled like other
+sessions.
+
+The thread belongs to the same channel and starts with a copy of the message,
+including its author, attachments, and time. The original stays in the main
+conversation. Copying it doesn’t run a bot or send another notification. Each
+message has at most one thread: repeated or overlapping requests return the
+same thread, and a new request can recreate it after deletion.
+
+`agents/get-conversation-session` adds a `thread` summary to each message on the
+main conversation’s page that has a thread. The summary has `session_id`,
+`title`, `message_count`, and `last_activity_at`. Reading or listing a thread
+returns `parent_session_id` and `origin_item_id` so the original message can be
+found again.
+
 ### Conversation members (#641)
 
 `agents/list-members` takes `scope: {type: "session" | "channel", id}` and

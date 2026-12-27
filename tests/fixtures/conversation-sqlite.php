@@ -140,7 +140,8 @@ function dbDelta( string $sql ): void {
 	foreach ( explode( "\n", $parts[2] ) as $line ) {
 		$line = rtrim( trim( $line ), ',' );
 		if ( preg_match( '/^(UNIQUE )?KEY (\w+) (\(.+\))$/', $line, $key ) ) {
-			$indexes[] = "CREATE {$key[1]}INDEX IF NOT EXISTS {$table}_{$key[2]} ON $table {$key[3]}";
+			$index_columns = preg_replace( '/\b(\w+)\(\d+\)/', '$1', $key[3] ); // SQLite indexes the full text column.
+			$indexes[] = "CREATE {$key[1]}INDEX IF NOT EXISTS {$table}_{$key[2]} ON $table {$index_columns}";
 		} elseif ( ! str_starts_with( $line, 'PRIMARY KEY' ) ) {
 			$columns[] = str_replace( array( 'bigint(20) unsigned NOT NULL AUTO_INCREMENT', 'bigint(20) unsigned', ' BINARY' ), array( 'INTEGER PRIMARY KEY AUTOINCREMENT', 'INTEGER', '' ), $line );
 		}

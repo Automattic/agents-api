@@ -38,7 +38,7 @@ final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversa
 
 	public const MESSAGES_TABLE_SUFFIX = 'agents_api_session_messages';
 
-	public const SCHEMA_VERSION = '4';
+	public const SCHEMA_VERSION = '5';
 
 	private const CONTENT_INDEX = 'message_content';
 
@@ -51,7 +51,7 @@ final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversa
 
 	private const ROW_MIGRATION_LEASE = 'agents_api_session_messages_migration_lease';
 
-	private const SESSION_COLUMNS = 'id, session_id, source_post_id, owner_scope, workspace_type, workspace_id, owner_type, owner_key, agent_slug, context, title, scope, parent_session_id, message_count, last_activity_gmt, metadata, provider, model, provider_response_id, token_id, lock_token, lock_expires_at, last_read_at, expires_at, created_gmt, updated_gmt';
+	private const SESSION_COLUMNS = 'id, session_id, source_post_id, owner_scope, workspace_type, workspace_id, owner_type, owner_key, agent_slug, context, title, scope, parent_session_id, origin_item_id, message_count, last_activity_gmt, metadata, provider, model, provider_response_id, token_id, lock_token, lock_expires_at, last_read_at, expires_at, created_gmt, updated_gmt';
 
 	public const SCHEMA_VERSION_OPTION = 'agents_api_sessions_schema_version';
 
@@ -108,6 +108,8 @@ context varchar(191) NOT NULL DEFAULT 'chat',
 title text NOT NULL,
 scope varchar(191) NOT NULL DEFAULT '',
 parent_session_id varchar(191) DEFAULT NULL,
+origin_item_id text,
+origin_item_key char(64) DEFAULT NULL,
 message_count bigint(20) unsigned DEFAULT 0,
 last_activity_gmt datetime DEFAULT NULL,
 metadata longtext NOT NULL,
@@ -128,7 +130,8 @@ KEY owner_scope_created (owner_scope,created_gmt),
 KEY owner_scope_updated (owner_scope,updated_gmt,id),
 KEY agent_scope_updated (agent_slug,scope,updated_gmt,id),
 KEY owner_agent_scope_updated (owner_scope,agent_slug,scope,updated_gmt,id),
-KEY parent_session_id (parent_session_id)
+KEY parent_session_id (parent_session_id),
+UNIQUE KEY parent_origin_item (parent_session_id,origin_item_key)
 ) {$collate};";
 	}
 
@@ -153,7 +156,8 @@ metadata longtext NOT NULL,
 envelope longtext NOT NULL,
 created_gmt datetime NOT NULL,
 PRIMARY KEY  (row_id),
-UNIQUE KEY session_sequence (session_id,sequence)
+UNIQUE KEY session_sequence (session_id,sequence),
+KEY session_item (session_id,item_id(191))
 ) {$collate};";
 	}
 
@@ -532,7 +536,7 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		return $this->transaction(
 			function () use ( $session_id, $owner, $expected_owner, $record_authors ): bool {
 				$row = $this->lock_transcript_row( $session_id );
-				if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time()
+				if ( null === $row || null !== $row['origin_item_id'] || self::int_value( $row['lock_expires_at'] ) > time()
 					|| ( null !== $expected_owner && ( $row['owner_type'] !== $expected_owner['type'] || $row['owner_key'] !== $expected_owner['key'] ) ) ) {
 					return false;
 				}
@@ -591,6 +595,98 @@ UNIQUE KEY session_sequence (session_id,sequence)
 		// A failed claim rolls back the empty insert. Read the winner after rollback.
 		$session_id = $claimed ? $candidate : $channels->main_session_id( $channel_id );
 		return null !== $session_id ? $this->get_session( $session_id, false ) : null;
+	}
+
+	/**
+	 * Copy an authorized main conversation item into a new thread, or return its thread.
+	 *
+	 * @param array{type:string,key:string} $owner Channel owner.
+	 * @return array<string,mixed>|\WP_Error
+	 */
+	public function get_or_create_message_thread( WP_Agent_Workspace_Scope $workspace, array $owner, string $parent_id, string $item_id, string $title ): array|\WP_Error {
+		$db     = $this->db();
+		$parent = $this->find_row( $parent_id );
+		$source = null === $parent ? null : $this->fetch_row( $db->prepare( 'SELECT row_id FROM %i WHERE session_id = %d AND item_id = %s AND HEX(item_id) = HEX(%s) ORDER BY sequence LIMIT 1', $this->messages_table_name(), self::int_value( $parent['id'] ), $item_id, $item_id ) );
+		if ( null === $source ) {
+			return new \WP_Error( 'agents_channel_thread_message_not_found', 'Message not found in the main conversation.', array( 'status' => 404 ) );
+		}
+
+		// Message IDs are opaque text. Index a fixed-width, byte-sensitive key without truncating the ID.
+		$key      = hash( 'sha256', $item_id );
+		$lookup   = $db->prepare( 'SELECT session_id FROM %i WHERE parent_session_id = %s AND origin_item_key = %s', $this->table_name(), $parent_id, $key );
+		$existing = self::string_value( $this->fetch_row( $lookup )['session_id'] ?? null );
+		if ( '' !== $existing ) {
+			$thread = $this->get_session( $existing );
+			if ( null !== $thread ) {
+				return $thread;
+			}
+		}
+
+		$candidate = '';
+		$claimed   = $this->transaction(
+			function () use ( $db, $workspace, $owner, $parent_id, $item_id, $key, $title, $source, &$candidate ): bool {
+				$parent = $this->lock_transcript_row( $parent_id );
+				if ( null === $parent || ! agents_conversation_sessions_session_matches_workspace( $parent, $workspace ) || ! agents_conversation_sessions_session_matches_owner( $parent, $owner ) ) {
+					return false;
+				}
+				$candidate = $this->create_session_for_owner( $workspace, $owner, parent_session_id: $parent_id );
+				if ( '' === $candidate ) {
+					return false;
+				}
+				// A duplicate key is an expected lost claim, not a database error to display.
+				$suppressed = $db->suppress_errors( true );
+				try {
+					$claim = $this->execute( $db->prepare( 'UPDATE %i SET origin_item_id = %s, origin_item_key = %s, title = %s, message_count = 1, last_activity_gmt = %s WHERE session_id = %s', $this->table_name(), $item_id, $key, $title, self::now(), $candidate ) );
+				} finally {
+					$db->suppress_errors( $suppressed );
+				}
+				return 1 === $claim && 1 === $this->execute( $db->prepare( 'INSERT INTO %i (session_id, sequence, item_id, role, type, content, payload, metadata, envelope, created_gmt) SELECT thread.id, 1, source.item_id, source.role, source.type, source.content, source.payload, source.metadata, source.envelope, source.created_gmt FROM %i AS thread CROSS JOIN %i AS source WHERE thread.session_id = %s AND source.row_id = %d', $this->messages_table_name(), $this->table_name(), $this->messages_table_name(), $candidate, self::int_value( $source['row_id'] ) ) );
+			}
+		);
+		// Read the committed winner only after rolling back a losing candidate.
+		$session_id = $claimed ? $candidate : self::string_value( $this->fetch_row( $lookup )['session_id'] ?? null );
+		return $this->get_session( $session_id ) ?? new \WP_Error( 'agents_conversation_session_create_failed', 'The message thread could not be created.' );
+	}
+
+	/**
+	 * Attach thread summaries to a page from a main conversation without changing its stored messages.
+	 *
+	 * @param list<mixed> $messages Page of messages.
+	 * @return list<mixed>
+	 */
+	public function with_message_threads( string $parent_id, array $messages ): array {
+		$keys = array();
+		foreach ( $messages as $message ) {
+			if ( is_array( $message ) && is_string( $message['id'] ?? null ) ) {
+				$keys[] = hash( 'sha256', $message['id'] );
+			}
+		}
+		if ( array() === $keys ) {
+			return $messages;
+		}
+
+		$placeholders = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the placeholders are generated.
+		$sql     = $this->db()->prepare( "SELECT session_id, origin_item_id, title, message_count, last_activity_gmt FROM %i WHERE parent_session_id = %s AND origin_item_key IN ({$placeholders})", $this->table_name(), $parent_id, ...$keys );
+		$threads = array();
+		foreach ( $this->fetch_rows( $sql ) as $row ) {
+			$threads[ self::string_value( $row['origin_item_id'] ) ] = array(
+				'session_id'       => self::string_value( $row['session_id'] ),
+				'title'            => self::string_value( $row['title'] ),
+				'message_count'    => self::int_value( $row['message_count'] ),
+				'last_activity_at' => self::nullable_string( $row['last_activity_gmt'] ),
+			);
+		}
+		foreach ( $messages as &$message ) {
+			if ( is_array( $message ) ) {
+				unset( $message['thread'] );
+				$item_id = $message['id'] ?? null;
+				if ( is_string( $item_id ) && isset( $threads[ $item_id ] ) ) {
+					$message['thread'] = $threads[ $item_id ];
+				}
+			}
+		}
+		return $messages;
 	}
 
 	/** @inheritdoc */
@@ -1584,6 +1680,11 @@ UNIQUE KEY session_sequence (session_id,sequence)
 			'last_read_at'         => self::nullable_string( $row['last_read_at'] ?? null ),
 			'expires_at'           => self::nullable_string( $row['expires_at'] ?? null ),
 		);
+
+		$origin_item_id = self::nullable_string( $row['origin_item_id'] ?? null );
+		if ( null !== $origin_item_id ) {
+			$session['origin_item_id'] = $origin_item_id;
+		}
 
 		if ( ! $include_messages ) {
 			return $session;
