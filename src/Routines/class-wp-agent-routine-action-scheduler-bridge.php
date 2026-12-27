@@ -4,9 +4,16 @@
  *
  * The default {@see WP_Agent_Routine_Backend} implementation: agents-api
  * does not require Action Scheduler. When AS is available we register one
- * recurring (or cron-expression) action per routine with a stable logical
- * args array so the listener can resolve the routine on wake. The registry
- * resolves this backend through `WP_Agent_Routine_Registry::backend()`.
+ * recurring action per interval routine, and one single action at a time per
+ * cron-expression routine, with a stable logical args array so the listener
+ * can resolve the routine on wake. The registry resolves this backend
+ * through `WP_Agent_Routine_Registry::backend()`.
+ *
+ * Action Scheduler's own cron actions always read their expression in UTC,
+ * so an expression routine isn't one of them: its single action is scheduled
+ * for the next occurrence in the routine's timezone, and
+ * {@see schedule_next_wake()} schedules the following one after each run. A
+ * run whose process dies leaves none, and the hourly reconcile restores it.
  *
  * Deprecated statics: the pre-0.11.0 static facade for the interface
  * methods (register/unregister/pause/resume/run_now/is_available/
@@ -25,8 +32,8 @@
  *    so the bridge keeps ONE persisted record of what it last scheduled:
  *    a single non-autoloaded map option (`agents_routine_schedules`,
  *    routine id → `['signature' => string, 'action_id' => int]`, where the
- *    signature is exactly what {@see recurrence_matches()} compares —
- *    trigger type plus interval seconds or cron expression). An unchanged
+ *    signature is exactly what {@see schedule_matches()} compares —
+ *    trigger type plus interval seconds, or cron expression and timezone). An unchanged
  *    declaration matches its record and returns before touching Action
  *    Scheduler: reading the record costs one `get_option()` per request
  *    (object-cache/alloptions-backed), independent of routine count —
@@ -103,7 +110,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	 * One non-autoloaded option holding the bridge's persisted record of
 	 * what it last scheduled per routine:
 	 * `routine_id => ['signature' => string, 'action_id' => int]`. The
-	 * signature is exactly what {@see recurrence_matches()} compares, so a
+	 * signature is exactly what {@see schedule_matches()} compares, so a
 	 * record match implies a matching pending action without consulting
 	 * Action Scheduler at all — the fast path that makes re-declaring
 	 * hundreds of routines on every request cost zero scheduler queries.
@@ -183,7 +190,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 
 	public function is_available(): bool {
 		return function_exists( 'as_schedule_recurring_action' )
-			&& function_exists( 'as_schedule_cron_action' )
+			&& function_exists( 'as_schedule_single_action' )
 			&& function_exists( 'as_unschedule_all_actions' );
 	}
 
@@ -250,7 +257,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	 * Idempotent and cheap to call on every plugin boot, even for hundreds
 	 * of persisted routines: when the persisted schedule record's signature
 	 * (trigger type plus interval seconds or cron expression — exactly what
-	 * {@see recurrence_matches()} compares) matches the routine's current
+	 * {@see schedule_matches()} compares) matches the routine's current
 	 * trigger, this returns before touching Action Scheduler at all — zero
 	 * `as_get_scheduled_actions()` queries, zero `fetch_action()` calls.
 	 * Reading the record costs one `get_option()` per request, independent
@@ -315,7 +322,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	 * map (which reconcile's authoritative bulk read refreshes), then:
 	 *
 	 * - a live matching chain exists → adopt it, cancel every other pending
-	 *   recurring action for the routine by id (duplicate matching chains
+	 *   scheduled action for the routine by id (duplicate matching chains
 	 *   and stale-recurrence chains alike), and record the signature. Pending
 	 *   one-shot `run_now` enqueues are left alone — the schedule did not
 	 *   change.
@@ -328,6 +335,65 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	 * @return bool True when a live schedule is in place after the call.
 	 */
 	public function repair( WP_Agent_Routine $routine ): bool {
+		return $this->ensure_scheduled( $routine, false );
+	}
+
+	/**
+	 * Schedule an expression routine's next wake after one has run, whether it
+	 * succeeded or failed, as Action Scheduler does for recurring actions. A
+	 * wake that outlasts Action Scheduler's failure period (five minutes) counts
+	 * as failed there while it still runs, so the next one can overlap it.
+	 *
+	 * @param int|string $action_id Action that ran.
+	 */
+	public static function schedule_next_wake( $action_id ): void {
+		if ( ! is_numeric( $action_id ) || ! class_exists( '\ActionScheduler_Store' ) ) {
+			return;
+		}
+		$routine_id = self::routine_id_for_action( (int) $action_id );
+		if ( '' === $routine_id ) {
+			return;
+		}
+
+		$bridge = self::instance();
+		if ( WP_Agent_Routine_Registry::backend() !== $bridge ) {
+			return; // Another backend schedules now, and this action was left behind.
+		}
+		$bridge->forget_pending_action( (int) $action_id );
+
+		$routine = WP_Agent_Routine_Registry::find( $routine_id );
+		if ( null === $routine ) {
+			// Not declared in this process. Drop the record so the next
+			// declaration schedules it instead of trusting a finished wake.
+			$bridge->refresh_state( $routine_id );
+			$bridge->forget_schedule_record( $routine_id );
+			return;
+		}
+		if ( WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() ) {
+			$bridge->ensure_scheduled( $routine, true );
+		}
+	}
+
+	/**
+	 * Read a routine's state from the database again. A wake can run for
+	 * minutes, and another request may have changed or paused it meanwhile.
+	 */
+	private function refresh_state( string $routine_id ): void {
+		$this->schedules_cache = null;
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			foreach ( array( self::SCHEDULES_OPTION, self::PAUSED_OPTION, self::generation_option_name( $routine_id ), 'notoptions' ) as $key ) {
+				wp_cache_delete( $key, 'options' );
+			}
+		}
+	}
+
+	/**
+	 * @param bool $after_wake Whether this continues a chain whose wake just
+	 *                         ran: read the routine's pending actions fresh,
+	 *                         and keep the chain's watermark and any pending
+	 *                         `run_now`, because the schedule didn't change.
+	 */
+	private function ensure_scheduled( WP_Agent_Routine $routine, bool $after_wake ): bool {
 		if ( ! $this->is_available() ) {
 			return false;
 		}
@@ -342,11 +408,19 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 
 		try {
 			$signature = self::schedule_signature( $routine );
-			$existing  = $this->pending_map()[ $routine_id ] ?? array();
+			if ( $after_wake ) {
+				$this->refresh_state( $routine_id );
+			}
+			$recorded = $this->schedule_record( $routine_id )['signature'] ?? null;
+			if ( $after_wake && ( $this->is_paused( $routine_id ) || ( null !== $recorded && $signature !== $recorded ) ) ) {
+				return false; // Paused or rescheduled while the wake ran.
+			}
+			$pending   = $after_wake ? $this->fetch_pending_map( $routine_id ) : $this->pending_map();
+			$existing  = $pending[ $routine_id ] ?? array();
 
 			$matching = array();
 			foreach ( $existing as $action_id => $action ) {
-				if ( self::recurrence_matches( $action, $routine ) ) {
+				if ( self::schedule_matches( $action, $routine ) ) {
 					$matching[ (int) $action_id ] = $action;
 				}
 			}
@@ -361,9 +435,15 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 			}
 
 			if ( WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() ) {
-				$new_id = as_schedule_cron_action(
-					time(),
-					$routine->get_expression(),
+				$next = WP_Agent_Routine_Cron::next( $routine->get_expression(), $routine->get_timezone(), time() );
+				if ( null === $next ) {
+					// Such as February 31. Recorded, so that declarations don't search again.
+					$this->cancel_superseded( 0, $existing, false );
+					$this->record_schedule( $routine_id, $signature, 0 );
+					return false;
+				}
+				$new_id = as_schedule_single_action(
+					$next,
 					self::SCHEDULED_HOOK,
 					array( 'routine_id' => $routine_id ),
 					self::GROUP
@@ -382,6 +462,17 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 				return false;
 			}
 			$new_id = (int) $new_id;
+
+			if ( $after_wake || ( $signature === $recorded && WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() ) ) {
+				// The next wake of an unchanged schedule, also when reconcile adds it
+				// because the last one is still running or died.
+				$this->cancel_superseded( $new_id, $existing, true );
+				$this->remember_pending_action( $routine_id, $new_id );
+				if ( $signature !== $recorded ) {
+					$this->record_schedule( $routine_id, $signature, $new_id );
+				}
+				return true;
+			}
 
 			// Advance the watermark to the new chain's first action id before
 			// tearing down the superseded chain: every id in the new chain
@@ -638,22 +729,24 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	}
 
 	/**
+	 * @param string|null $routine_id Read only this routine's actions.
 	 * @return array<string, array<int,\ActionScheduler_Action>>
 	 */
-	private function fetch_pending_map(): array {
+	private function fetch_pending_map( ?string $routine_id = null ): array {
 		if ( ! function_exists( 'as_get_scheduled_actions' ) || ! class_exists( '\ActionScheduler_Store' ) ) {
 			return array();
 		}
 
-		$ids = as_get_scheduled_actions(
-			array(
-				'hook'     => self::SCHEDULED_HOOK,
-				'group'    => self::GROUP,
-				'status'   => \ActionScheduler_Store::STATUS_PENDING,
-				'per_page' => -1,
-			),
-			'ids'
+		$query = array(
+			'hook'     => self::SCHEDULED_HOOK,
+			'group'    => self::GROUP,
+			'status'   => \ActionScheduler_Store::STATUS_PENDING,
+			'per_page' => -1,
 		);
+		if ( null !== $routine_id ) {
+			$query['args'] = array( 'routine_id' => $routine_id );
+		}
+		$ids = as_get_scheduled_actions( $query, 'ids' );
 		if ( ! is_array( $ids ) ) {
 			return array();
 		}
@@ -731,14 +824,14 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 
 	/**
 	 * The schedule signature a routine's record must carry: exactly what
-	 * {@see recurrence_matches()} compares, minus the action being tested —
+	 * {@see schedule_matches()} compares, minus the action being tested —
 	 * trigger type plus interval seconds, or trigger type plus cron
-	 * expression. Two routines with equal signatures are interchangeable as
+	 * expression and timezone. Two routines with equal signatures are interchangeable as
 	 * far as the scheduled recurrence is concerned.
 	 */
 	private static function schedule_signature( WP_Agent_Routine $routine ): string {
 		if ( WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() ) {
-			return 'expression:' . $routine->get_expression();
+			return 'expression:' . $routine->get_expression() . '@' . $routine->get_timezone();
 		}
 		return 'interval:' . $routine->get_interval_seconds();
 	}
@@ -782,7 +875,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 
 		$signature = is_string( $record['signature'] ?? null ) ? $record['signature'] : '';
 		$action_id = is_numeric( $record['action_id'] ?? null ) ? (int) $record['action_id'] : 0;
-		if ( '' === $signature || $action_id <= 0 ) {
+		if ( '' === $signature || $action_id < 0 ) {
 			return null;
 		}
 
@@ -881,7 +974,7 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	/**
 	 * Cancel every pending action for the routine other than $keep_id.
 	 *
-	 * With `$recurring_only` the sweep leaves non-recurring actions (pending
+	 * With `$scheduled_only` the sweep leaves actions without a date (pending
 	 * one-shot `run_now` enqueues) alone — used when the schedule itself did
 	 * not change and a requested one-shot wake must still fire. Without it
 	 * (a genuine schedule change) every other pending action is superseded:
@@ -894,13 +987,13 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	 *
 	 * @param array<int, \ActionScheduler_Action> $existing Pending actions by id.
 	 */
-	private function cancel_superseded( int $keep_id, array $existing, bool $recurring_only ): void {
+	private function cancel_superseded( int $keep_id, array $existing, bool $scheduled_only ): void {
 		foreach ( $existing as $action_id => $action ) {
 			$action_id = (int) $action_id;
 			if ( $action_id === $keep_id ) {
 				continue;
 			}
-			if ( $recurring_only && ! $action->get_schedule()->is_recurring() ) {
+			if ( $scheduled_only && null === self::scheduled_time( $action ) ) {
 				continue;
 			}
 			$this->cancel( $action_id );
@@ -931,24 +1024,40 @@ final class WP_Agent_Routine_Action_Scheduler_Bridge implements WP_Agent_Routine
 	}
 
 	/**
-	 * Whether a pending action's own Action Scheduler schedule already
-	 * matches the routine's trigger. Deliberately ignores the first-run
-	 * timestamp (and therefore the stagger offset) — only the recurrence
-	 * itself (interval seconds, or cron expression) is schedule-significant
-	 * for idempotency.
+	 * Whether a pending action already carries the routine's schedule.
+	 *
+	 * An interval matches on the recurrence alone, ignoring the first-run
+	 * timestamp (and therefore the stagger offset). An expression matches a
+	 * single action set for its next occurrence, or for an earlier one that is
+	 * due and waiting for the queue.
 	 */
-	private static function recurrence_matches( \ActionScheduler_Action $action, WP_Agent_Routine $routine ): bool {
+	private static function schedule_matches( \ActionScheduler_Action $action, WP_Agent_Routine $routine ): bool {
 		$schedule = $action->get_schedule();
+
+		if ( WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() ) {
+			$time = self::scheduled_time( $action );
+			if ( null === $time || $schedule->is_recurring() ) {
+				return false;
+			}
+			$now = time();
+			return $time <= $now
+				? WP_Agent_Routine_Cron::is_occurrence( $routine->get_expression(), $routine->get_timezone(), $time )
+				: WP_Agent_Routine_Cron::next( $routine->get_expression(), $routine->get_timezone(), $now ) === $time;
+		}
+
 		if ( ! $schedule->is_recurring() ) {
 			return false;
 		}
 		$recurrence = $schedule->get_recurrence();
-
-		if ( WP_Agent_Routine::TRIGGER_EXPRESSION === $routine->get_trigger_type() ) {
-			return is_string( $recurrence ) && hash_equals( $routine->get_expression(), $recurrence );
-		}
-
 		return is_numeric( $recurrence ) && (int) $recurrence === $routine->get_interval_seconds();
+	}
+
+	/**
+	 * When an action is scheduled for, or null for one queued to run as soon
+	 * as possible (`run_now`).
+	 */
+	private static function scheduled_time( \ActionScheduler_Action $action ): ?int {
+		return $action->get_schedule()->get_date()?->getTimestamp();
 	}
 
 	/**
