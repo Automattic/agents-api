@@ -212,7 +212,7 @@ integration_assert( $store->table_exists(), 'table exists after install' );
 integration_assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION === get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'schema version option recorded' );
 $indexes = array_unique( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW INDEX FROM %i', $table ), 2 ) );
 sort( $indexes );
-integration_assert( array( 'PRIMARY', 'agent_scope_updated', 'owner_agent_scope_updated', 'owner_scope_created', 'owner_scope_updated', 'parent_session_id', 'session_id', 'source_post_id' ) === array_values( $indexes ), 'session summary and lookup indexes exist' );
+integration_assert( array( 'PRIMARY', 'agent_scope_updated', 'owner_agent_scope_updated', 'owner_scope_created', 'owner_scope_updated', 'parent_origin_item', 'parent_session_id', 'session_id', 'source_post_id' ) === array_values( $indexes ), 'session summary and lookup indexes exist' );
 $redelta = dbDelta( $store->schema_sql() );
 integration_assert( array() === $redelta, 'a second dbDelta pass is a no-op' );
 $index = $wpdb->get_row( $wpdb->prepare( 'SHOW INDEX FROM %i WHERE Key_name = %s', $store->messages_table_name(), 'message_content' ) );
@@ -366,6 +366,19 @@ $expired_race = integration_pair(
 	}
 );
 integration_assert( 1 === count( array_filter( array_column( $expired_race, 'token' ) ) ), 'two connections racing to reclaim an expired lock: exactly one wins' );
+
+$thread_owner = array( 'type' => 'channel', 'key' => '7' );
+$thread_main  = $store->create_session_for_owner( $workspace, $thread_owner );
+integration_assert( $store->append_messages( $thread_main, array( array( 'id' => 'start', 'role' => 'user', 'content' => 'Start here' ) ) ), 'seed a message to start a thread from' );
+$thread_race = integration_pair(
+	static function ( int $index ) use ( $workspace, $thread_owner, $thread_main ): array {
+		$thread = ( new WP_Agent_Table_Conversation_Store( integration_connection() ) )->get_or_create_message_thread( $workspace, $thread_owner, $thread_main, 'start', 'Title ' . $index );
+		return array( 'id' => is_wp_error( $thread ) ? $thread->get_error_message() : $thread['session_id'], 'messages' => is_wp_error( $thread ) ? 0 : count( $thread['messages'] ) );
+	}
+);
+$linked = $store->with_message_threads( $thread_main, $store->get_session( $thread_main )['messages'] )[0]['thread']['session_id'];
+integration_assert( array_fill( 0, 2, array( 'id' => $linked, 'messages' => 1 ) ) === $thread_race, 'two connections starting a thread from one message get the same thread' );
+integration_assert( '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE parent_session_id = %s', $table, $thread_main ) ), 'the losing connection leaves no thread behind' );
 
 echo "\n[7] Parity with the CPT store's return shapes:\n";
 WP_Agent_Cpt_Conversation_Store::register_post_type();

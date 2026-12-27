@@ -516,6 +516,34 @@ function agents_create_channel_main_session( array $input, WP_Agent_Conversation
 }
 
 /**
+ * Start a thread from a message in an authorized main conversation.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @param array<string,mixed> $main_session Authorized parent session.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_create_channel_message_thread( array $input, WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $workspace, array $main_session, WP_Agent_Execution_Principal $principal ): array|\WP_Error {
+	$owner     = agents_conversation_sessions_row_owner( $main_session );
+	$parent_id = agents_conversation_sessions_string_value( $main_session['session_id'] ?? '' );
+	$main_id   = WP_Agent_Channel_Owner_Access::OWNER_TYPE === ( $owner['type'] ?? null ) ? WP_Agent_Channel_Owner_Access::store()?->main_session_id( (int) $owner['key'] ) : null;
+	if ( null === $owner || $main_id !== $parent_id ) {
+		return new \WP_Error( 'agents_channel_thread_requires_main', 'A message thread requires the main conversation of a native channel.', array( 'status' => 400 ) );
+	}
+	if ( ! agents_conversation_session_owner_allowed( $principal, $owner, 'append' ) ) {
+		return agents_conversation_session_owner_forbidden( $owner['type'] );
+	}
+	if ( ! $store instanceof WP_Agent_Table_Conversation_Store ) {
+		return agents_channel_store_unavailable();
+	}
+	$item_id = agents_conversation_sessions_string_value( $input['origin_item_id'] ?? '' );
+	if ( '' === $item_id ) {
+		return new \WP_Error( 'agents_channel_thread_invalid_input', 'A message thread requires a non-empty message ID.', array( 'status' => 400 ) );
+	}
+	$thread = $store->get_or_create_message_thread( $workspace, $owner, $parent_id, $item_id, trim( agents_conversation_sessions_string_value( $input['title'] ?? '' ) ) );
+	return is_wp_error( $thread ) ? $thread : array( 'session' => agents_conversation_session_full( $thread ) );
+}
+
+/**
  * @param array<string,mixed> $input Ability input.
  * @return array<string,mixed>|\WP_Error
  */

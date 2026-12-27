@@ -58,6 +58,21 @@ use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks;
 
 $GLOBALS['wpdb'] = new class() extends wpdb {
 	public ?Closure $after_main_read = null;
+	public ?Closure $after_thread_read = null;
+
+	public function suppress_errors( bool $suppress = true ): bool {
+		return false;
+	}
+
+	public function get_results( string $sql, string $format ): array {
+		$rows = parent::get_results( $sql, $format );
+		if ( null !== $this->after_thread_read && str_contains( $sql, 'AND origin_item_key =' ) ) {
+			$compete = $this->after_thread_read;
+			$this->after_thread_read = null;
+			$compete();
+		}
+		return $rows;
+	}
 
 	public function get_var( string $sql ): ?string {
 		$value = parent::get_var( $sql );
@@ -716,8 +731,54 @@ $assert( array( true, 'Reply from bot-a' ), array( $main_read['is_main'], $main_
 $hit = $run( 'search-conversation-sessions', $people_owner + array( 'query' => 'Main conversation check' ) )['hits'][0];
 $assert( array( $main_id, true ), array( $hit['session_id'], $hit['is_main'] ), 'search finds and marks messages in the main conversation' );
 $assert( false, $transcripts->set_session_owner( $main_id, $team_owner['session_owner'] ), 'the main conversation cannot move to another owner' );
+
+$main_input = array( 'session_id' => $main_id );
+$source = $main_read['messages'][0];
+$thread_request = array( 'parent_session_id' => $main_id, 'origin_item_id' => $source['id'], 'title' => 'Main check' );
+$thread_saves = 0;
+add_action( 'agents_api_conversation_messages_saved', static function () use ( &$thread_saves ): void {
+	++$thread_saves;
+} );
+// Alice starts a thread from Bob’s message after Bob has observed an empty claim.
+$winner = null;
+$GLOBALS['wpdb']->after_thread_read = static function () use ( $run, $thread_request, &$winner ): void {
+	$GLOBALS['channel_smoke_user'] = 1;
+	$winner = $run( 'create-conversation-session', $thread_request );
+	$GLOBALS['channel_smoke_user'] = 2;
+};
+$GLOBALS['wpdb']->writes = array();
+$called = array();
+$created = $run( 'create-conversation-session', $thread_request );
+$assert( array( $winner, $winner ), array( $created, $run( 'create-conversation-session', $thread_request ) ), 'overlapping and repeated thread requests return the same session' );
+$assert( true, in_array( 'ROLLBACK', $GLOBALS['wpdb']->writes, true ), 'the losing thread claim rolls back its candidate' );
+$from_message = $created['session'];
+$linked_id = $from_message['session_id'];
+$assert( array( $source['id'], $main_id, $source, '2' ), array( $from_message['origin_item_id'], $from_message['parent_session_id'], $from_message['messages'][0], (string) $from_message['messages'][0]['metadata']['author_id'] ), 'the thread starts with the stored message and its original author' );
+$assert( array( array(), 0 ), array( $called, $thread_saves ), 'copying a mention runs no bot and publishes no message event' );
+$assert( $source['id'], $run( 'get-conversation-session', array( 'session_id' => $linked_id ) )['session']['origin_item_id'], 'reading the thread returns the origin ID' );
+$listed_threads = $run( 'list-conversation-sessions', $people_owner )['sessions'];
+$assert( array( 2, array( $source['id'] ) ), array( count( $listed_threads ), array_column( $listed_threads, 'origin_item_id' ) ), 'listing returns the origin and no losing candidate' );
+$GLOBALS['wpdb']->reads = array();
+$linked = $run( 'get-conversation-session', $main_input )['session']['messages'];
+$thread_queries = array_filter( $GLOBALS['wpdb']->reads, static fn ( string $sql ): bool => str_contains( $sql, 'origin_item_key IN' ) );
+$assert( array( 1, array( $linked_id, 'Main check', 1, $from_message['last_activity_at'] ), false ), array( count( $thread_queries ), array_values( $linked[0]['thread'] ), isset( $linked[1]['thread'] ) ), 'the main page includes only matching thread summaries from one lookup' );
+$assert( 'agents_channel_thread_requires_main', $run( 'create-conversation-session', array( 'parent_session_id' => $linked_id ) + $thread_request ), 'a message in a thread cannot start another thread' );
+$assert( 'agents_channel_thread_message_not_found', $run( 'create-conversation-session', array( 'origin_item_id' => 'missing' ) + $thread_request ), 'the origin must identify a message in the parent' );
+$assert( 'agents_channel_thread_requires_main', $run( 'create-conversation-session', array( 'parent_session_id' => $session['session_id'] ) + $thread_request + $bot_a ), 'connector conversations cannot start message threads' );
+$transcripts->delete_session( $linked_id );
+$assert( false, isset( $run( 'get-conversation-session', $main_input )['session']['messages'][0]['thread'] ), 'deleting a thread clears the message’s link' );
+$reopened = $run( 'create-conversation-session', array_diff_key( $thread_request, array( 'title' => true ) ) )['session'];
+$assert( array( true, '' ), array( $reopened['session_id'] !== $linked_id, $reopened['title'] ), 'starting again makes a new thread with the normal default title' );
+$transcripts->delete_session( $reopened['session_id'] );
+$attachment = array( 'type' => 'file', 'url' => 'https://example.test/notes.txt' );
+$run( 'append-conversation-session', $main_input + array( 'messages' => array( array( 'id' => 'notes', 'role' => 'user', 'content' => 'Notes', 'attachments' => array( $attachment ), 'created_at' => '2026-01-01T01:02:03Z' ) ) ) );
+$notes_thread = $run( 'create-conversation-session', array( 'origin_item_id' => 'notes' ) + $thread_request )['session'];
+$notes = $run( 'get-conversation-session', $main_input + array( 'cursor' => 2, 'limit' => 1 ) )['session']['messages'][0];
+$assert( array( array( $attachment ), '2026-01-01T01:02:03Z', $notes_thread['session_id'] ), array( $notes_thread['messages'][0]['attachments'], $notes_thread['messages'][0]['created_at'], $notes['thread']['session_id'] ), 'the copy keeps attachments and time, and the next page links to it' );
+$transcripts->delete_session( $notes_thread['session_id'] );
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( 'agents_conversation_session_owner_forbidden', $run( 'create-conversation-session', $main_request ), 'a nonmember cannot get or create the main conversation' );
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'create-conversation-session', $thread_request ), 'a nonmember cannot start a message thread' );
 $assert( 'agents_channel_main_requires_native', $run( 'create-conversation-session', $owner + $bot_a + array( 'main' => true ) ), 'connector channels reject a main conversation' );
 $GLOBALS['channel_smoke_user'] = 1;
 $transcripts->delete_session( $main_id );

@@ -175,7 +175,7 @@ add_action(
 			),
 			AGENTS_GET_CONVERSATION_SESSION_ABILITY     => array(
 				'label'            => 'Get Conversation Session',
-				'description'      => 'Read one conversation session owned by the current principal.',
+				'description'      => 'Read a page of messages from an accessible conversation session, including thread summaries on messages in a channel’s main conversation.',
 				'input_schema'     => agents_conversation_session_page_input_schema(),
 				'output_schema'    => agents_conversation_session_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_get_conversation_session',
@@ -191,7 +191,7 @@ add_action(
 			),
 			AGENTS_CREATE_CONVERSATION_SESSION_ABILITY  => array(
 				'label'            => 'Create Conversation Session',
-				'description'      => 'Create an empty conversation session in a workspace. With main set to true and a native channel owner, return its main conversation, creating it if needed.',
+				'description'      => 'Create an empty session in a workspace. With main set to true, return or create the native channel’s main conversation. With parent_session_id and origin_item_id, return or create the thread for a message in that main conversation.',
 				'input_schema'     => agents_conversation_sessions_create_input_schema(),
 				'output_schema'    => agents_conversation_session_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_create_conversation_session',
@@ -582,6 +582,9 @@ function agents_get_conversation_session( array $input ) {
 		$main_id = WP_Agent_Channel_Owner_Access::store()?->main_session_id( (int) $owner['key'] );
 		if ( null !== $main_id && ( $session['session_id'] ?? null ) === $main_id ) {
 			$session['is_main'] = true;
+			if ( $context['store'] instanceof WP_Agent_Table_Conversation_Store ) {
+				$page['messages'] = $context['store']->with_message_threads( $main_id, $page['messages'] );
+			}
 		}
 	}
 	return array( 'session' => agents_conversation_session_full( $page + $session ) );
@@ -658,6 +661,14 @@ function agents_create_conversation_session( array $input ) {
 	$workspace = agents_conversation_sessions_workspace( $input );
 	if ( is_wp_error( $workspace ) ) {
 		return $workspace;
+	}
+
+	if ( isset( $input['origin_item_id'] ) ) {
+		if ( true === ( $input['main'] ?? false ) || isset( $input['session_id'] ) ) {
+			return new \WP_Error( 'agents_channel_thread_invalid_input', 'A message thread has a generated ID and is not a main conversation.', array( 'status' => 400 ) );
+		}
+		$parent = agents_conversation_sessions_owned_session( agents_conversation_sessions_string_value( $input['parent_session_id'] ?? '' ), $context );
+		return is_wp_error( $parent ) ? $parent : agents_create_channel_message_thread( $input, $context['store'], $workspace, $parent, $context['principal'] );
 	}
 
 	if ( true === ( $input['main'] ?? false ) ) {
@@ -1304,16 +1315,25 @@ function agents_conversation_sessions_create_input_schema(): array {
 	$schema = agents_conversation_sessions_list_input_schema();
 	if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) ) {
 		unset( $schema['properties']['include_main'] );
-		$schema['properties']['main']       = array(
+		$schema['properties']['main']           = array(
 			'type'        => 'boolean',
 			'description' => 'Return the native channel’s main conversation. Its ID is generated and it has no assigned agent or parent.',
 		);
-		$schema['properties']['metadata']   = array(
+		$schema['properties']['metadata']       = array(
 			'type'                 => 'object',
 			'description'          => 'Optional JSON-serializable session metadata. Product-specific fields should live under namespaced keys so the generic session schema remains runtime-neutral.',
 			'additionalProperties' => true,
 		);
-		$schema['properties']['session_id'] = array(
+		$schema['properties']['origin_item_id'] = array(
+			'type'        => 'string',
+			'minLength'   => 1,
+			'description' => 'ID of the message in parent_session_id from which to start a thread.',
+		);
+		$schema['properties']['title']          = array(
+			'type'        => 'string',
+			'description' => 'Optional display title for a new message thread.',
+		);
+		$schema['properties']['session_id']     = array(
 			'type'        => 'string',
 			'pattern'     => '^[A-Za-z0-9_.:-]{1,128}$',
 			'description' => 'ID to create the session under. Fails when it is taken. Generated when left out.',
@@ -1426,6 +1446,7 @@ function agents_conversation_session_row_schema(): array {
 			'next_cursor'          => array( 'type' => array( 'integer', 'null' ) ),
 			'scope'                => array( 'type' => 'string' ),
 			'parent_session_id'    => array( 'type' => array( 'string', 'null' ) ),
+			'origin_item_id'       => array( 'type' => 'string' ),
 			'is_main'              => array( 'type' => 'boolean' ),
 			'message_count'        => array( 'type' => array( 'integer', 'null' ) ),
 			'last_activity_at'     => array( 'type' => array( 'string', 'null' ) ),

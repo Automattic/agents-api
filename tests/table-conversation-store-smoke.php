@@ -30,7 +30,7 @@ $space     = WP_Agent_Workspace_Scope::from_parts( 'site', '1' );
 $assert( array( 'remaining' => 0, 'legacy_column' => false ), $store->legacy_transcript_status(), 'inspection works before schema installation' );
 $assert( false, $store->table_exists(), 'inspection does not install the sessions table' );
 $assert( true, $store->maybe_install_schema(), 'install session and message schemas' );
-$assert( '4', get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'SQLite records v4 without FULLTEXT' );
+$assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION, get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'SQLite records the schema version without FULLTEXT' );
 $parent    = $store->create_session( $space, 1, 'agent', array(), 'chat', 'group:23' );
 $child     = $store->create_session( $space, 1, 'agent', array(), 'chat', 'group:23', $parent );
 $store->create_session( $space, 1, 'agent', array(), 'chat', 'group:24', $parent );
