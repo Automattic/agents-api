@@ -12,7 +12,8 @@ namespace AgentsAPI\Core\Database\Chat;
 final class WP_Agent_Channel_Store {
 	public const TABLE_SUFFIX              = 'agents_api_channels';
 	public const PARTICIPANTS_TABLE_SUFFIX = 'agents_api_channel_participants';
-	public const SCHEMA_VERSION            = '5';
+	public const SCHEMA_VERSION            = '6';
+	public const THREAD_MODES              = array( 'per-message', 'none', 'existing-only' );
 	public const VISIBILITY_MEMBERS        = 'members';
 	public const VISIBILITY_SITE           = 'site';
 	public const SCHEMA_VERSION_OPTION     = 'agents_api_channels_schema_version';
@@ -37,16 +38,17 @@ final class WP_Agent_Channel_Store {
 	 * @param int|null $parent_id  Native parent channel ID.
 	 * @param string   $visibility VISIBILITY_MEMBERS or VISIBILITY_SITE.
 	 * @param int      $created_by WordPress user ID of the creator.
+	 * @param string|null $threads Bot reply mode, or null to inherit.
 	 * @return array<string,mixed>|null
 	 */
-	public function create_native_channel( string $name, string $kind, ?int $parent_id, string $visibility, int $created_by ): ?array {
+	public function create_native_channel( string $name, string $kind, ?int $parent_id, string $visibility, int $created_by, ?string $threads = null ): ?array {
 		$channel = $this->upsert_channel( '', '', $name, $kind, $parent_id );
 		if ( null === $channel ) {
 			return null;
 		}
 		$id       = agents_conversation_sessions_int_value( $channel['id'] );
 		$prepared = $this->db->prepare( 'UPDATE %i SET created_by = %d WHERE id = %d', $this->table_name(), $created_by, $id );
-		if ( null === $prepared || false === $this->db->query( $prepared ) || ( self::VISIBILITY_MEMBERS !== $visibility && ! $this->set_visibility( $id, $visibility ) ) ) {
+		if ( null === $prepared || false === $this->db->query( $prepared ) || ( self::VISIBILITY_MEMBERS !== $visibility && ! $this->set_visibility( $id, $visibility ) ) || ( null !== $threads && ! $this->set_threads( $id, $threads ) ) ) {
 			return null;
 		}
 		return $this->get_channel( $id );
@@ -155,7 +157,7 @@ final class WP_Agent_Channel_Store {
 			return array();
 		}
 		$rows = array_fill_keys( $ids, null );
-		$sql  = 'SELECT id, connector, external_id, name, kind, parent_id, main_session_id FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $rows ), '%d' ) ) . ')';
+		$sql  = 'SELECT id, connector, external_id, name, kind, parent_id, main_session_id, threads FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $rows ), '%d' ) ) . ')';
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
 		foreach ( $this->db->get_results( $this->db->prepare( $sql, $this->table_name(), ...array_keys( $rows ) ), ARRAY_A ) ?? array() as $row ) {
 			$rows[ agents_conversation_sessions_int_value( $row['id'] ) ] = agents_conversation_sessions_array_value( $row );
@@ -189,6 +191,7 @@ final class WP_Agent_Channel_Store {
  external_id varchar(191) BINARY NOT NULL DEFAULT '',
  parent_id bigint(20) unsigned DEFAULT NULL,
  main_session_id varchar(191) DEFAULT NULL,
+ threads varchar(13) NOT NULL DEFAULT '',
  kind varchar(20) NOT NULL DEFAULT 'channel',
  visibility varchar(10) NOT NULL DEFAULT 'members',
  created_by bigint(20) unsigned NOT NULL DEFAULT 0,
@@ -218,8 +221,10 @@ final class WP_Agent_Channel_Store {
 				return false;
 			}
 		}
-		if ( ! $this->db->get_results( $this->db->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $table, 'main_session_id' ), ARRAY_A ) ) {
-			return false;
+		foreach ( array( 'main_session_id', 'threads' ) as $column ) {
+			if ( ! $this->db->get_results( $this->db->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $table, $column ), ARRAY_A ) ) {
+				return false;
+			}
 		}
 		update_option( self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION, true );
 		return true;
@@ -266,6 +271,15 @@ final class WP_Agent_Channel_Store {
 	}
 
 	/** Read the native channel's claim, including a claim whose session was deleted. */
+	public function set_threads( int $id, ?string $threads ): bool {
+		if ( null !== $threads && ! in_array( $threads, self::THREAD_MODES, true ) ) {
+			return false;
+		}
+		$prepared = $this->db->prepare( "UPDATE %i SET threads = %s, updated_gmt = %s WHERE id = %d AND connector = ''", $this->table_name(), $threads ?? '', gmdate( 'Y-m-d H:i:s' ), $id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $prepared && false !== $this->db->query( $prepared );
+	}
+
 	public function main_session_id( int $id ): ?string {
 		return $this->db->get_var( $this->db->prepare( "SELECT main_session_id FROM %i WHERE id = %d AND connector = ''", $this->table_name(), $id ) );
 	}
@@ -320,8 +334,13 @@ final class WP_Agent_Channel_Store {
 		$args[] = max( 1, min( 101, $limit ) );
 		$args[] = max( 0, $cursor );
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
-		$rows = $this->db->get_results( $this->db->prepare( $query, ...$args ), ARRAY_A );
-		return array_map( self::channel_row( ... ), $rows ?? array() );
+		$rows     = $this->db->get_results( $this->db->prepare( $query, ...$args ), ARRAY_A );
+		$channels = array_map( self::channel_row( ... ), $rows ?? array() );
+		$parents  = $this->channel_rows( array_values( array_unique( array_column( array_filter( $channels, static fn( array $channel ): bool => is_int( $channel['parent_id'] ) && '' === $channel['connector'] ), 'parent_id' ) ) ) );
+		foreach ( $channels as &$channel ) {
+			$channel['effective_threads'] = WP_Agent_Conversation_Member_Store::channel_threads( $channel, is_int( $channel['parent_id'] ) ? ( $parents[ $channel['parent_id'] ] ?? null ) : null );
+		}
+		return $channels;
 	}
 
 	/**
@@ -335,6 +354,7 @@ final class WP_Agent_Channel_Store {
 		$site_url               = agents_conversation_sessions_string_value( $row['site_url'] ?? '' );
 		$row['site_url']        = '' === $site_url ? null : $site_url;
 		$row['main_session_id'] = $row['live_main_session_id'];
+		$row['threads']         = '' !== $row['connector'] || ! in_array( $row['threads'] ?? null, self::THREAD_MODES, true ) ? null : $row['threads'];
 		unset( $row['live_main_session_id'] );
 		$metadata        = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
 		$row['metadata'] = is_array( $metadata ) ? $metadata : array();

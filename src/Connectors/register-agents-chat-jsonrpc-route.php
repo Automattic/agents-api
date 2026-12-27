@@ -888,7 +888,7 @@ function agents_chat_jsonrpc_client_context( array $message ): array {
  */
 function agents_chat_jsonrpc_task_from_output( array $output, array $input = array() ): array {
 	$run_id     = agents_chat_optional_string( $input['run_id'] ?? $output['run_id'] ?? null ) ?? WP_Agent_Chat_Run_Control::generate_run_id();
-	$context_id = agents_chat_optional_string( $input['session_id'] ?? $output['session_id'] ?? null ) ?? $run_id;
+	$context_id = agents_chat_optional_string( isset( $output['message_session_id'] ) ? ( $output['session_id'] ?? null ) : ( $input['session_id'] ?? $output['session_id'] ?? null ) ) ?? $run_id;
 	$outcome    = \AgentsAPI\AI\WP_Agent_Run_Outcome::normalize( $output['run_outcome'] ?? null, $output );
 	$state      = 'incomplete' === $outcome['status'] ? 'input-required' : agents_a2a_state( \AgentsAPI\AI\WP_Agent_Run_Outcome::run_control_status( $output ) );
 	$task       = agents_chat_jsonrpc_task( $run_id, $context_id, ( $output['queued'] ?? false ) === true ? 'submitted' : $state );
@@ -944,8 +944,9 @@ function agents_chat_jsonrpc_routing_metadata( array $output ): array {
 		'message_appended' => $output['message_appended'] ?? false,
 	) + array_filter(
 		array(
-			'queued' => true === ( $output['queued'] ?? false ),
-			'paused' => true === ( $output['paused'] ?? false ),
+			'queued'             => true === ( $output['queued'] ?? false ),
+			'paused'             => true === ( $output['paused'] ?? false ),
+			'message_session_id' => $output['message_session_id'] ?? null,
 		)
 	);
 }

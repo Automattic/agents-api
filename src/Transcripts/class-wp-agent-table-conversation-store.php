@@ -601,12 +601,14 @@ KEY session_item (session_id,item_id(191))
 	 * Copy an authorized main conversation item into a new thread, or return its thread.
 	 *
 	 * @param array{type:string,key:string} $owner Channel owner.
+	 * @param-out bool $created Whether this call created the thread.
 	 * @return array<string,mixed>|\WP_Error
 	 */
-	public function get_or_create_message_thread( WP_Agent_Workspace_Scope $workspace, array $owner, string $parent_id, string $item_id, string $title ): array|\WP_Error {
-		$db     = $this->db();
-		$parent = $this->find_row( $parent_id );
-		$source = null === $parent ? null : $this->fetch_row( $db->prepare( 'SELECT row_id FROM %i WHERE session_id = %d AND item_id = %s AND HEX(item_id) = HEX(%s) ORDER BY sequence LIMIT 1', $this->messages_table_name(), self::int_value( $parent['id'] ), $item_id, $item_id ) );
+	public function get_or_create_message_thread( WP_Agent_Workspace_Scope $workspace, array $owner, string $parent_id, string $item_id, string $title, ?bool &$created = null ): array|\WP_Error {
+		$created = false;
+		$db      = $this->db();
+		$parent  = $this->find_row( $parent_id );
+		$source  = null === $parent ? null : $this->fetch_row( $db->prepare( 'SELECT row_id FROM %i WHERE session_id = %d AND item_id = %s AND HEX(item_id) = HEX(%s) ORDER BY sequence LIMIT 1', $this->messages_table_name(), self::int_value( $parent['id'] ), $item_id, $item_id ) );
 		if ( null === $source ) {
 			return new \WP_Error( 'agents_channel_thread_message_not_found', 'Message not found in the main conversation.', array( 'status' => 404 ) );
 		}
@@ -644,8 +646,25 @@ KEY session_item (session_id,item_id(191))
 			}
 		);
 		// Read the committed winner only after rolling back a losing candidate.
+		$created    = $claimed;
 		$session_id = $claimed ? $candidate : self::string_value( $this->fetch_row( $lookup )['session_id'] ?? null );
 		return $this->get_session( $session_id ) ?? new \WP_Error( 'agents_conversation_session_create_failed', 'The message thread could not be created.' );
+	}
+
+	/** Delete an unanswered automatic thread only if nobody has added to it. */
+	public function discard_unanswered_thread( string $session_id, string $parent_id, string $origin_id ): bool {
+		return $this->transaction(
+			function () use ( $session_id, $parent_id, $origin_id ): bool {
+				$row = $this->lock_transcript_row( $session_id );
+				if ( null === $row || $parent_id !== $row['parent_session_id'] || $origin_id !== $row['origin_item_id'] || 1 !== self::int_value( $row['message_count'] ) || self::int_value( $row['lock_expires_at'] ) > time() ) {
+					return false;
+				}
+				$db = $this->db();
+				$id = self::int_value( $row['id'] );
+				return 1 === $this->execute( $db->prepare( 'DELETE FROM %i WHERE id = %d', $this->table_name(), $id ) )
+					&& false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->messages_table_name(), $id ) );
+			}
+		);
 	}
 
 	/**
