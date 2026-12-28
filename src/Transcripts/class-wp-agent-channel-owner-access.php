@@ -30,6 +30,18 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		if ( null === $channel ) {
 			return false;
 		}
+		$pair = WP_Agent_Channel_Store::direct_pair( $channel );
+		if ( array() !== $pair ) {
+			if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+				return in_array( 'agent:' . self::principal_agent_slug( $principal ), $pair, true );
+			}
+			$member = 'user:' . $principal->acting_user_id;
+			if ( ! in_array( $member, $pair, true ) || ! self::is_site_user( $principal ) ) {
+				return false;
+			}
+			$members = new WP_Agent_Conversation_Member_Store();
+			return isset( $members->local_members( 'channel', $owner['key'] )[ $member ] );
+		}
 		if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 			$slug = self::principal_agent_slug( $principal );
 			return null !== $slug && ( null === $session || in_array( $slug, WP_Agent_Conversation_Sessions::participating_agents( $session ), true ) );
@@ -52,7 +64,7 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		$store   = self::store();
 		$id      = (int) $owner['key'];
 		$channel = $id > 0 && (string) $id === $owner['key'] ? $store?->get_channel( $id ) : null;
-		return null !== $store && null !== $channel && self::is_participant( $store, $channel, $id, $principal );
+		return null !== $store && null !== $channel && array() === WP_Agent_Channel_Store::direct_pair( $channel ) && self::is_participant( $store, $channel, $id, $principal );
 	}
 
 	/**
@@ -76,7 +88,16 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 			$member     = $members->channel_ids_for_member( 'user:' . $principal->acting_user_id );
 			$candidates = array_diff( array_unique( array_merge( $member, $store->child_channel_ids( $member ) ) ), $ids );
 			$access     = new self();
+			$rows       = $store->channel_rows_with_parents( array_values( $candidates ) );
+			$site_user  = self::is_site_user( $principal );
 			foreach ( $candidates as $id ) {
+				$pair = WP_Agent_Channel_Store::direct_pair( $rows[ $id ] ?? null );
+				if ( array() !== $pair ) {
+					if ( $site_user && in_array( $id, $member, true ) && in_array( 'user:' . $principal->acting_user_id, $pair, true ) ) {
+						$ids[] = $id;
+					}
+					continue;
+				}
 				$owner = array(
 					'type' => self::OWNER_TYPE,
 					'key'  => (string) $id,
@@ -169,6 +190,14 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 			return null !== $slug && ( $session['agent_slug'] ?? null ) === $slug && $this->can_read( $principal, $owner );
 		}
 		return $this->can_read( $principal, $owner, $session );
+	}
+
+	/**
+	 * @param array{type:string,key:string} $owner Canonical owner.
+	 * @return list<string>
+	 */
+	public static function direct_pair_for_owner( array $owner ): array {
+		return self::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Store::direct_pair( self::store()?->get_channel( (int) $owner['key'] ) ) : array();
 	}
 
 	public static function store(): ?WP_Agent_Channel_Store {

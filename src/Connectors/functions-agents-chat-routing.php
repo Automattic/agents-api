@@ -12,6 +12,7 @@ use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\AI\WP_Agent_Run_Outcome;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Pause_Store;
@@ -123,7 +124,7 @@ function agents_chat_can_post_in_channel( array $input ): bool {
  *
  * @param array<mixed> $input Chat input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @return array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,paused:bool,threads:?string}|\WP_Error|null Null runs the addressed agent alone.
+ * @return array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,paused:bool,threads:?string,direct:list<string>,main:bool}|\WP_Error|null Null runs the addressed agent alone.
  */
 function agents_chat_routing_context( array $input, array $context ) {
 	$id    = agents_chat_optional_string( $input['session_id'] ?? null );
@@ -144,14 +145,27 @@ function agents_chat_routing_context( array $input, array $context ) {
 	$scope    = null;
 	$scopes   = WP_Agent_Conversation_Member_Store::scopes( $owner, $id );
 	$channels = $store instanceof WP_Agent_Table_Conversation_Store && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Owner_Access::store() : null;
-	$channel  = null !== $channels && $id === $channels->main_session_id( (int) $owner['key'] ) ? $channels->get_channel( (int) $owner['key'] ) : null;
-	$threads  = 'direct' !== ( $channel['kind'] ?? null ) ? agents_chat_optional_string( $channel['effective_threads'] ?? null ) : null;
+	$channel  = $channels?->get_channel( (int) $owner['key'] );
+	$pair     = WP_Agent_Channel_Store::direct_pair( $channel );
+	$is_main  = ( $channel['main_session_id'] ?? null ) === $id;
+	$threads  = $is_main && 'direct' !== ( $channel['kind'] ?? null ) ? agents_chat_optional_string( $channel['effective_threads'] ?? null ) : null;
+	if ( array() !== $pair ) {
+		$threads = 'none';
+	}
 	if ( 'per-message' === $threads && ! empty( $input['input_messages'] ) ) {
 		$threads = 'none'; // Keep tool continuations with their existing transcript.
 	}
 
 	$roster_scopes = 'per-message' === $threads ? array_slice( $scopes, 1 ) : $scopes;
-	$roster        = $members->resolve( $roster_scopes, agents_chat_optional_string( $session['agent_slug'] ?? null ) ?? '', $scope );
+	$roster        = array() !== $pair
+		? array_map(
+			static function ( string $member ): array {
+				$entry = array( 'member' => $member );
+				return str_starts_with( $member, 'agent:' ) ? $entry + array( 'policy' => array( 'respond' => 'always' ) ) : $entry;
+			},
+			$pair
+		)
+		: $members->resolve( $roster_scopes, agents_chat_optional_string( $session['agent_slug'] ?? null ) ?? '', $scope );
 	if ( null === $roster ) {
 		return agents_member_store_unavailable();
 	}
@@ -176,6 +190,8 @@ function agents_chat_routing_context( array $input, array $context ) {
 		'messages' => $session['messages'],
 		'paused'   => null !== $pause,
 		'threads'  => $threads,
+		'direct'   => $pair,
+		'main'     => $is_main,
 	);
 }
 
@@ -203,17 +219,21 @@ function agents_chat_transcript_authors( array $messages ): array {
  * Decide which registered and authorized agents may answer a message.
  *
  * @param array<mixed> $input Original chat input.
- * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,messages:array<mixed>,paused:bool,threads:?string} $routing Resolved roster and transcript.
+ * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,messages:array<mixed>,paused:bool,threads:?string,direct?:list<string>,main?:bool} $routing Resolved roster and transcript.
  * @param array{author:string,mentions:list<array{type:string,id:string}>,roles?:list<string>,is_owner?:bool,hops?:int,hop_limit?:int} $facts Trusted message facts.
  * @param int $depth Agent-triggered hops since the user message.
  * @return array{turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int}>,add:list<array{member:string,policy:array{respond:string}}>}
  */
 function agents_chat_response_plan( array $input, array $routing, array $facts, int $depth ): array {
-	if ( $routing['paused'] || 'existing-only' === $routing['threads'] ) {
+	$pair = $routing['direct'] ?? array();
+	if ( $routing['paused'] || 'existing-only' === $routing['threads'] || ( array() !== $pair && empty( $routing['main'] ) ) ) {
 		return array(
 			'turns' => array(),
 			'add'   => array(),
 		);
+	}
+	if ( array() !== $pair ) {
+		$facts['mentions'] = array_values( array_filter( $facts['mentions'], static fn( array $mention ): bool => 'agent' === $mention['type'] && in_array( 'agent:' . $mention['id'], $pair, true ) ) );
 	}
 	$messages = 'per-message' === $routing['threads'] ? array() : $routing['messages'];
 	$authors  = agents_chat_transcript_authors( $messages );
@@ -245,7 +265,7 @@ function agents_chat_response_plan( array $input, array $routing, array $facts, 
  *
  * @param array<mixed> $input Chat input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,paused:bool,threads:?string} $routing Resolved routing context.
+ * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,scope:array{type:string,id:string},members:WP_Agent_Conversation_Member_Store,messages:array<mixed>,paused:bool,threads:?string,direct?:list<string>,main?:bool} $routing Resolved routing context.
  * @return array<string,mixed>|\WP_Error
  */
 function agents_chat_route_message( array $input, array $context, array $routing ) {

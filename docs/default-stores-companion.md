@@ -153,9 +153,19 @@ setting, then the site option `agents_api_default_threads`. Channel reads return
 the local `threads` value and the `effective_threads` value. Existing threads,
 direct chats, and connector channels keep their usual routing.
 
+`agents/open-direct-channel` takes `member` (`user:<id>` or `agent:<slug>`).
+Signed-in team members can open a private channel with another teammate or an
+agent they can chat with. Opening from either side reuses the same channel. Its
+pair, name, and visibility are fixed, and its agent answers in the main
+conversation. Mentions cannot add other agents or make them answer. Open, get,
+and list results include the other member as `direct_member` (`member`, `name`,
+`avatar_url`), or `null` for channels not opened this way.
+
 `agents/delete-channel` takes the native channel’s local `id` and returns
-`{ "deleted": true }`. The creator or a site manager can delete it; agent tokens
-cannot. Delete sub-channels first. Bridged channels are managed on their platform
+`{ "deleted": true }`. The creator or a site manager can delete an ordinary
+native channel; agent tokens cannot. Neither member can delete a fixed direct
+channel between people. A person can delete their direct channel with an agent.
+Delete sub-channels first. Bridged channels are managed on their platform
 and are refused with `agents_channel_bridged`.
 
 Deletion removes the main conversation, threads, messages, follows, members,

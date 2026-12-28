@@ -167,7 +167,7 @@ function agents_member_write_permission( array $input ): bool {
  * @param array<string,mixed> $input Ability input.
  * @param bool                $write Require ownership or site management capability.
  * @param bool                $allow_site Allow the read-only site roster.
- * @return array{scope:array{type:string,id:string},session:?array<string,mixed>,owner:array{type:string,key:string}}|\WP_Error
+ * @return array{scope:array{type:string,id:string},session:?array<string,mixed>,owner:array{type:string,key:string},direct?:list<string>}|\WP_Error
  */
 function agents_member_scope( array $input, bool $write, bool $allow_site = false ): array|\WP_Error {
 	$scope_input = agents_conversation_sessions_array_value( $input['scope'] ?? null );
@@ -236,7 +236,10 @@ function agents_member_scope( array $input, bool $write, bool $allow_site = fals
 		}
 	}
 
-	if ( $write ) {
+	$pair = WP_Agent_Channel_Owner_Access::direct_pair_for_owner( $owner );
+	if ( $write && array() !== $pair ) {
+		$allowed = WP_Agent_Channel_Owner_Access::is_site_user( $principal ) && agents_conversation_session_owner_allowed( $principal, $owner, 'read', $session );
+	} elseif ( $write ) {
 		$principal_owner = $principal->conversation_owner();
 		$can_manage      = WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN !== $principal->auth_source
 			&& $principal->acting_user_id > 0 && get_current_user_id() === $principal->acting_user_id
@@ -253,6 +256,7 @@ function agents_member_scope( array $input, bool $write, bool $allow_site = fals
 			),
 			'session' => $session,
 			'owner'   => $owner,
+			'direct'  => $pair,
 		)
 		: agents_conversation_session_owner_forbidden( $owner['type'] );
 }
@@ -302,7 +306,7 @@ function agents_list_members( array $input ): array|\WP_Error {
 	return false === $pause ? agents_pause_store_unavailable() : array(
 		'members'    => $members,
 		'pause'      => $pause,
-		'can_update' => WP_Agent_Conversation_Member_Store::enabled() && agents_member_write_permission( $input ),
+		'can_update' => WP_Agent_Conversation_Member_Store::enabled() && empty( $context['direct'] ) && agents_member_write_permission( $input ),
 	);
 }
 
@@ -398,6 +402,9 @@ function agents_update_member( array $input ): array|\WP_Error {
 	$context = agents_member_scope( $input, true );
 	if ( is_wp_error( $context ) ) {
 		return $context;
+	}
+	if ( ! empty( $context['direct'] ) ) {
+		return new \WP_Error( 'agents_direct_channel_fixed_members', 'The members of a direct channel and its conversations cannot change.', array( 'status' => 400 ) );
 	}
 	$member    = agents_conversation_sessions_string_value( $input['member'] ?? '' );
 	$operation = $input['operation'] ?? null;

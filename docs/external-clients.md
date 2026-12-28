@@ -155,9 +155,25 @@ is meant, and nobody gains access to it. `agents/update-channel` changes the
 `name`, `visibility` or `site_url` later (`null` clears the site), for people who
 can manage the channel. To permanently delete a native channel and its conversations,
 call `agents/delete-channel` with its local `id`; success returns `{ "deleted": true }`.
-Only the creator or a site manager can delete it, and sub-channels must be deleted
-first. Agent tokens cannot delete channels, and bridged channels must be managed
-on their platform.
+For ordinary native channels, only the creator or a site manager can delete it,
+and sub-channels must be deleted first. Agent tokens cannot delete channels,
+and bridged channels must be managed on their platform.
+
+To start a private conversation, call `agents/open-direct-channel` with
+`member: "user:<id>"` for another person on the site team or
+`member: "agent:<slug>"` for an agent you can chat with. Only signed-in team
+members can open one. Both people get the same channel regardless of who opens
+it first. The channel is private to the pair, even from site administrators.
+Neither person can delete a people-only direct channel; a person can delete
+one they share with an agent. The name, visibility, and members are fixed.
+
+Open its main conversation with `agents/create-conversation-session` and
+`main: true`. The paired agent answers there, not in a new thread, and mentions
+cannot bring in other agents. `agents/open-direct-channel`, `agents/get-channel`,
+and `agents/list-channels` return `direct_member` as `{ member, name, avatar_url }`
+for the other member. A deleted person or unregistered agent still has a member
+key but no name. For other channels, including channels created with
+`kind: "direct"` in another way, `direct_member` is `null`.
 
 Start a thread in a channel with `agents/create-conversation-session`
 and `session_owner` `{ "type": "channel", "key": "<channel id>" }`, then chat in

@@ -16,6 +16,8 @@ if ( ! extension_loaded( 'pdo_sqlite' ) ) {
 require_once __DIR__ . '/fixtures/conversation-sqlite.php';
 
 function get_userdata( int $id ): object { return (object) array( 'ID' => $id, 'display_name' => 2 === $id ? 'Bob' : 'Person ' . $id ); }
+function cache_users( array $ids ): void {}
+function update_meta_cache( string $type, array $ids ): void {}
 function get_avatar_url( int $id ): string { return 'https://avatars.test/' . $id; }
 function current_user_can( string $cap ): bool {
 	return ( 'read' === $cap && get_current_user_id() > 0 ) || ( 1 === get_current_user_id() && 'manage_options' === $cap );
@@ -633,6 +635,9 @@ function wp_html_excerpt( string $text, int $length ): string {
 	return mb_substr( $text, 0, $length );
 }
 function get_users( array $args ): array {
+	if ( isset( $args['include'] ) ) {
+		return array_values( array_diff( $args['include'], $GLOBALS['channel_smoke_deleted_users'] ?? array() ) );
+	}
 	if ( array( 'edit_posts', 'agents_team_member' ) === ( $args['capability__in'] ?? null ) ) {
 		if ( empty( $args['number'] ) || 'ID' !== $args['fields'] || array( 'display_name' => 'ASC', 'ID' => 'ASC' ) !== $args['orderby'] ) {
 			throw new RuntimeException( 'Expected a bounded, ordered candidate query.' );
@@ -1250,5 +1255,63 @@ $GLOBALS['channel_smoke_user'] = 2;
 $own = $run( 'create-channel', array( 'name' => 'creator can delete' ) )['channel'];
 $assert( array( 'deleted' => true ), $run( 'delete-channel', array( 'id' => $own['id'] ) ), 'a creator can delete without site manager privileges' );
 $assert( array( 'show_in_rest' => true, 'annotations' => array( 'destructive' => true, 'idempotent' => false ) ), $GLOBALS['channel_smoke_abilities']['agents/delete-channel']['meta'], 'deletion has REST exposure and destructive write annotations' );
+
+// Fixed direct channels use the real channel, member and conversation stores.
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( 'agents_direct_channel_invalid_member', $run( 'open-direct-channel', array( 'member' => 'user:1' ) ), 'a person cannot open a direct channel with themselves' );
+$assert( 'permission_denied', $run( 'open-direct-channel', array( 'member' => 'user:2' ) + $bot_a ), 'an agent token cannot open a direct channel' );
+$between_people = $run( 'open-direct-channel', array( 'member' => 'user:2' ) )['channel'];
+$direct_input   = array( 'id' => $between_people['id'] );
+$bob_display    = array( 'member' => 'user:2', 'name' => 'Bob', 'avatar_url' => 'https://avatars.test/2' );
+$alice_display  = array( 'member' => 'user:1', 'name' => 'Person 1', 'avatar_url' => 'https://avatars.test/1' );
+$listed = array_column( $run( 'list-channels' )['channels'], null, 'id' );
+$assert( array( $bob_display, $bob_display, $bob_display ), array( $between_people['direct_member'], $listed[ $between_people['id'] ]['direct_member'], $run( 'get-channel', $direct_input )['channel']['direct_member'] ), 'the opener sees the other person in all results' );
+$assert( 'agents_direct_channel_delete_forbidden', $run( 'delete-channel', $direct_input ), 'the opener cannot delete a direct channel between people' );
+$direct_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $between_people['id'] ) );
+$direct_main  = $run( 'create-conversation-session', $direct_owner + array( 'main' => true ) )['session']['session_id'];
+$GLOBALS['channel_smoke_user'] = 2;
+$reverse = $run( 'open-direct-channel', array( 'member' => 'user:1' ) )['channel'];
+$listed  = array_column( $run( 'list-channels' )['channels'], null, 'id' );
+$assert( array( $between_people['id'], $alice_display, $alice_display, $alice_display ), array( $reverse['id'], $reverse['direct_member'], $listed[ $reverse['id'] ]['direct_member'], $run( 'get-channel', $direct_input )['channel']['direct_member'] ), 'the other person opens the same channel and sees the opener in all results' );
+$assert( 'agents_direct_channel_delete_forbidden', $run( 'delete-channel', $direct_input ), 'the other person cannot delete a direct channel between people' );
+foreach ( array( $member_scope( 'channel', $between_people['id'] ), $member_scope( 'session', $direct_main ) ) as $scope ) {
+	$assert( 'agents_direct_channel_fixed_members', $run( 'update-member', $scope + array( 'operation' => 'set', 'member' => 'user:3' ) ), 'the direct pair cannot be expanded at ' . $scope['scope']['type'] . ' scope' );
+	$assert( 'agents_direct_channel_fixed_members', $run( 'update-member', $scope + array( 'operation' => 'remove', 'member' => 'user:1' ) ), 'the direct pair cannot be reduced at ' . $scope['scope']['type'] . ' scope' );
+}
+foreach ( array( 'name' => 'New name', 'visibility' => 'site' ) as $field => $value ) {
+	$assert( 'agents_direct_channel_fixed_settings', $run( 'update-channel', $direct_input + array( $field => $value ) ), 'direct channel cannot change ' . $field );
+}
+foreach ( array( 6 => 'third person', 3 => 'administrator' ) as $user => $label ) {
+	$GLOBALS['channel_smoke_user'] = $user;
+	$assert( 'agents_conversation_session_owner_forbidden', $run( 'get-channel', $direct_input ), "$label cannot read the direct channel" );
+	$assert( true, is_wp_error( $run( 'get-conversation-session', array( 'session_id' => $direct_main ) ) ), "$label cannot read its conversation" );
+	$assert( false, in_array( $between_people['id'], array_column( $run( 'list-channels' )['channels'], 'id' ), true ), "$label cannot list the direct channel" );
+}
+$GLOBALS['channel_smoke_user'] = 6;
+$assert( 'permission_denied', $run( 'open-direct-channel', array( 'member' => 'user:2' ) ), 'a signed-in person outside the site team cannot open a direct channel' );
+$GLOBALS['channel_smoke_user'] = 2;
+$with_agent = $run( 'open-direct-channel', array( 'member' => 'agent:bot-a' ) )['channel'];
+$assert( array( 'member' => 'agent:bot-a', 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a' ), $with_agent['direct_member'], 'the person sees the paired agent' );
+$agent_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $with_agent['id'] ) );
+$agent_main  = $run( 'create-conversation-session', $agent_owner + array( 'main' => true ) )['session']['session_id'];
+$called      = array();
+$reply       = $run( 'chat', array( 'session_id' => $agent_main, 'message' => 'Hello @bot-b', 'mentions' => array( $mention( 'bot-b' ) ) ) );
+$members     = $run( 'list-members', $member_scope( 'session', $agent_main ) )['members'];
+$assert( array( $agent_main, array( 'bot-a' ), array( 'agent:bot-a', 'user:2' ), 'always' ), array( $reply['session_id'], $called, array_column( $members, 'member' ), $members[0]['policy']['respond'] ), 'only the paired agent answers in place, without adding the mentioned agent' );
+$agent_channels = array_column( $run( 'list-channels', $bot_a )['channels'], null, 'id' );
+$assert( $bob_display, $agent_channels[ $with_agent['id'] ]['direct_member'], 'the paired agent sees the person' );
+wp_unregister_agent( 'bot-a' );
+$assert( array( 'member' => 'agent:bot-a', 'name' => '', 'avatar_url' => '' ), $run( 'get-channel', array( 'id' => $with_agent['id'] ) )['channel']['direct_member'], 'an unregistered agent remains in the channel display' );
+$assert( array( 'deleted' => true ), $run( 'delete-channel', array( 'id' => $with_agent['id'] ) ), 'a person can delete their direct channel with an agent' );
+$legacy_direct = $run( 'create-channel', array( 'kind' => 'direct', 'name' => 'Old-style direct' ) )['channel'];
+$assert( null, $run( 'get-channel', array( 'id' => $legacy_direct['id'] ) )['channel']['direct_member'], 'direct channels made another way are not fixed pairs' );
+
+$roster_store = new AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store();
+$roster_store->update( 'channel', (string) $between_people['id'], 'user:2', null );
+$assert( $between_people['id'], $run( 'open-direct-channel', array( 'member' => 'user:1' ) )['channel']['id'], 'retry repairs a missing roster on the same channel' );
+$assert( array( 'user:1', 'user:2' ), array_column( $run( 'list-members', $member_scope( 'channel', $between_people['id'] ) )['members'], 'member' ), 'both roster rows are present after repair' );
+$GLOBALS['channel_smoke_deleted_users'] = array( 1 );
+do_action( 'deleted_user', 1 );
+$assert( array( 'member' => 'user:1', 'name' => '', 'avatar_url' => '' ), $run( 'get-channel', $direct_input )['channel']['direct_member'], 'the other member remains in the channel display after account deletion' );
 
 exit( array() === $failures ? 0 : 1 );

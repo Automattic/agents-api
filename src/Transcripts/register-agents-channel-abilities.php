@@ -49,6 +49,7 @@ add_action(
 			'enum'        => array_merge( WP_Agent_Channel_Store::THREAD_MODES, array( null ) ),
 			'description' => 'Where bots answer main-conversation messages: per-message in a new thread, none in place, existing-only in existing threads only. Null inherits.',
 		);
+		$member   = $string + array( 'pattern' => WP_Agent_Response_Policy::MEMBER_PATTERN );
 		$channel  = agents_channel_object_schema(
 			array(
 				'id'                => $id,
@@ -66,6 +67,17 @@ add_action(
 				'site_url'          => $site_url,
 				'threads'           => $threads,
 				'effective_threads' => array_replace( $threads, array( 'description' => 'Effective bot reply setting after inheritance, or null for connector channels.' ) ),
+				'direct_member'     => array_replace(
+					agents_channel_object_schema(
+						array(
+							'member'     => $member,
+							'name'       => $string,
+							'avatar_url' => $string,
+						),
+						array( 'member', 'name', 'avatar_url' )
+					),
+					array( 'type' => array( 'object', 'null' ) )
+				),
 				'metadata'          => $metadata,
 				'last_activity_gmt' => array( 'type' => array( 'string', 'null' ) ),
 			)
@@ -144,6 +156,16 @@ add_action(
 				'callback'      => 'agents_create_channel',
 				'write'         => true,
 				'permission'    => 'agents_create_channel_permission',
+			),
+			'agents/open-direct-channel'       => array(
+				'label'         => 'Open Direct Channel',
+				'description'   => 'Open or reuse a private channel between you and one site team member or agent you can chat with.',
+				'input_schema'  => agents_channel_object_schema( array( 'member' => $member ), array( 'member' ) ),
+				'output_schema' => $output,
+				'callback'      => 'agents_open_direct_channel',
+				'write'         => true,
+				'permission'    => 'agents_open_direct_channel_permission',
+				'annotations'   => array( 'idempotent' => true ),
 			),
 			'agents/update-channel'            => array(
 				'label'         => 'Update Channel',
@@ -355,6 +377,46 @@ function agents_create_channel( array $input ) {
 	return array( 'channel' => $channel );
 }
 
+/** @param array<string,mixed> $input Ability input. */
+function agents_open_direct_channel_permission( array $input ): bool {
+	$principal = agents_conversation_sessions_principal( $input );
+	return null !== $principal && get_current_user_id() === $principal->acting_user_id && WP_Agent_Channel_Owner_Access::is_team_member( $principal );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array{channel:array<string,mixed>}|\WP_Error
+ */
+function agents_open_direct_channel( array $input ): array|\WP_Error {
+	if ( ! agents_open_direct_channel_permission( $input ) ) {
+		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
+	}
+	$self   = 'user:' . get_current_user_id();
+	$member = agents_conversation_sessions_string_value( $input['member'] ?? '' );
+	if ( ! WP_Agent_Response_Policy::is_member( $member ) || $member === $self ) {
+		return new \WP_Error( 'agents_direct_channel_invalid_member', 'Choose a person or agent other than yourself.', array( 'status' => 400 ) );
+	}
+	if ( str_starts_with( $member, 'user:' ) ) {
+		$id = (int) substr( $member, 5 );
+		if ( 'user:' . $id !== $member || ! user_can( $id, 'read' ) || ! user_can( $id, WP_Agent_Channel_Owner_Access::TEAM_CAPABILITY ) ) {
+			return new \WP_Error( 'agents_direct_channel_unknown_member', 'The other person must be on the site team.', array( 'status' => 400 ) );
+		}
+	} else {
+		$slug = substr( $member, 6 );
+		if ( ! isset( wp_get_agents()[ $slug ] ) || ! \AgentsAPI\AI\Connectors\agents_chat_permission( array( 'agent' => $slug ) ) ) {
+			return new \WP_Error( 'agents_channel_agent_forbidden', 'You can only open a direct channel with an agent you can chat with.', array( 'status' => 403 ) );
+		}
+	}
+	$store = WP_Agent_Channel_Owner_Access::store();
+	if ( null === $store ) {
+		return agents_channel_store_unavailable();
+	}
+	$channel = $store->open_direct_channel( $self, $member );
+	return null === $channel
+		? new \WP_Error( 'agents_channel_record_failed', 'The direct channel and its members could not be saved.' )
+		: array( 'channel' => agents_channel_display_rows( array( $channel ), $self )[0] );
+}
+
 /**
  * People who can manage a channel's members can update it. Agent tokens can't.
  *
@@ -392,6 +454,9 @@ function agents_update_channel( array $input ): array|\WP_Error {
 	$id      = agents_conversation_sessions_int_value( $input['id'] );
 	$channel = $store->get_channel( $id );
 	$name    = isset( $input['name'] ) ? trim( agents_conversation_sessions_string_value( $input['name'] ) ) : null;
+	if ( array() !== WP_Agent_Channel_Store::direct_pair( $channel ) && ( null !== $name || isset( $input['visibility'] ) || array_key_exists( 'threads', $input ) ) ) {
+		return new \WP_Error( 'agents_direct_channel_fixed_settings', 'A direct channel cannot change its name, visibility, or reply setting.', array( 'status' => 400 ) );
+	}
 	if ( '' === $name ) {
 		return new \WP_Error( 'agents_channel_invalid_name', 'A channel needs a name.', array( 'status' => 400 ) );
 	}
@@ -421,7 +486,8 @@ function agents_update_channel( array $input ): array|\WP_Error {
  * @return array{deleted:true}|\WP_Error
  */
 function agents_delete_channel( array $input ): array|\WP_Error {
-	if ( null === WP_Agent_Channel_Owner_Access::store() ) {
+	$store = WP_Agent_Channel_Owner_Access::store();
+	if ( null === $store ) {
 		return agents_channel_store_unavailable();
 	}
 	if ( ! agents_update_channel_permission( $input ) ) {
@@ -466,6 +532,9 @@ function agents_record_channel( array $input ) {
 	$connector = agents_conversation_sessions_string_value( $input['connector'] ?? '' );
 	$external  = agents_conversation_sessions_string_value( $input['external_id'] ?? '' );
 	$parent    = agents_conversation_sessions_array_value( $input['parent'] ?? null );
+	if ( '' === $connector && ( str_starts_with( $external, WP_Agent_Channel_Store::DIRECT_PREFIX ) || str_starts_with( agents_conversation_sessions_string_value( $parent['external_id'] ?? '' ), WP_Agent_Channel_Store::DIRECT_PREFIX ) ) ) {
+		return new \WP_Error( 'agents_channel_reserved_id', 'This identifier is reserved for direct channels.', array( 'status' => 400 ) );
+	}
 	$parent_id = null;
 	if ( isset( $parent['external_id'] ) ) {
 		$parent_external = agents_conversation_sessions_string_value( $parent['external_id'] );
@@ -511,7 +580,7 @@ function agents_list_channels( array $input ) {
 	$limit  = max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 50 ) ) );
 	$rows   = $store->list_channels( $ids, $cursor, $limit + 1, $slug );
 	return array(
-		'channels'    => array_slice( $rows, 0, $limit ),
+		'channels'    => agents_channel_display_rows( array_slice( $rows, 0, $limit ), null === $slug ? 'user:' . $principal->acting_user_id : 'agent:' . $slug ),
 		'next_cursor' => count( $rows ) > $limit ? $cursor + $limit : null,
 	);
 }
@@ -530,7 +599,59 @@ function agents_get_channel( array $input ) {
 		return agents_conversation_session_owner_forbidden( $owner['type'] );
 	}
 	$channel = WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $owner['key'] );
-	return null === $channel ? new \WP_Error( 'agents_channel_not_found', 'Channel not found.', array( 'status' => 404 ) ) : array( 'channel' => $channel );
+	$slug    = WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
+	return null === $channel ? new \WP_Error( 'agents_channel_not_found', 'Channel not found.', array( 'status' => 404 ) ) : array(
+		'channel' => agents_channel_display_rows( array( $channel ), null === $slug ? 'user:' . $principal->acting_user_id : 'agent:' . $slug )[0],
+	);
+}
+
+/**
+ * Add viewer-specific display details, loading user records in a batch for a page.
+ *
+ * @param list<array<string,mixed>> $rows Readable channels.
+ * @param string                    $viewer Member identity of the caller.
+ * @return list<array<string,mixed>>
+ */
+function agents_channel_display_rows( array $rows, string $viewer ): array {
+	$others   = array();
+	$user_ids = array();
+	foreach ( $rows as $index => $row ) {
+		$pair = WP_Agent_Channel_Store::direct_pair( $row );
+		if ( ! in_array( $viewer, $pair, true ) ) {
+			continue;
+		}
+		$other            = $pair[0] === $viewer ? $pair[1] : $pair[0];
+		$others[ $index ] = $other;
+		if ( str_starts_with( $other, 'user:' ) ) {
+			$user_ids[] = (int) substr( $other, 5 );
+		}
+	}
+	$known_users = array();
+	if ( array() !== $user_ids ) {
+		// Unlike cache_users(), the IDs query also tells us which accounts no longer exist.
+		$existing_ids = get_users(
+			array(
+				'blog_id' => 0,
+				'include' => array_unique( $user_ids ),
+				'fields'  => 'ID',
+			)
+		);
+		$known_users  = array_fill_keys( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $existing_ids ), true );
+		if ( array() !== $known_users ) {
+			cache_users( array_keys( $known_users ) );
+			update_meta_cache( 'user', array_keys( $known_users ) );
+		}
+	}
+	foreach ( $others as $index => $other ) {
+		$known = ! str_starts_with( $other, 'user:' ) || isset( $known_users[ (int) substr( $other, 5 ) ] );
+
+		$rows[ $index ]['direct_member'] = array(
+			'member'     => $other,
+			'name'       => $known ? agents_member_name( $other ) : '',
+			'avatar_url' => $known ? agents_member_avatar_url( $other ) : '',
+		);
+	}
+	return $rows;
 }
 
 /**
@@ -615,9 +736,13 @@ function agents_move_conversation_session( array $input ) {
 	if ( ! $store instanceof WP_Agent_Table_Conversation_Store || null === $channels ) {
 		return agents_channel_store_unavailable();
 	}
-	$channel_id = agents_conversation_sessions_int_value( $input['channel_id'] ?? 0 );
-	if ( $channel_id <= 0 || null === $channels->get_channel( $channel_id ) ) {
+	$channel_id  = agents_conversation_sessions_int_value( $input['channel_id'] ?? 0 );
+	$destination = $channels->get_channel( $channel_id );
+	if ( $channel_id <= 0 || null === $destination ) {
 		return new \WP_Error( 'agents_channel_not_found', 'Destination channel not found.', array( 'status' => 404 ) );
+	}
+	if ( array() !== WP_Agent_Channel_Store::direct_pair( $destination ) ) {
+		return new \WP_Error( 'agents_direct_channel_move_forbidden', 'A conversation cannot be moved into a direct channel.', array( 'status' => 400 ) );
 	}
 	$session_id = agents_conversation_sessions_string_value( $input['session_id'] ?? '' );
 	if ( '' === trim( $session_id ) ) {
@@ -628,7 +753,7 @@ function agents_move_conversation_session( array $input ) {
 		return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found.', array( 'status' => 404 ) );
 	}
 	$previous_owner = agents_conversation_sessions_row_owner( $session );
-	if ( ( $session['agent_slug'] ?? null ) !== $slug || null === $previous_owner ) {
+	if ( ( $session['agent_slug'] ?? null ) !== $slug || null === $previous_owner || array() !== WP_Agent_Channel_Owner_Access::direct_pair_for_owner( $previous_owner ) ) {
 		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
 	}
 
