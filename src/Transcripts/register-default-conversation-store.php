@@ -212,4 +212,5 @@ if ( function_exists( 'add_filter' ) ) {
 if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( '\WP_CLI' ) ) {
 	\WP_CLI::add_command( 'agents sessions', WP_Agent_Sessions_CLI_Command::class );
 	\WP_CLI::add_command( 'agents channels', WP_Agent_Channels_CLI_Command::class );
+	\WP_CLI::add_command( 'agents members', WP_Agent_Members_CLI_Command::class );
 }

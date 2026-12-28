@@ -50,6 +50,15 @@ function sanitize_key( string $key ): string {
 	return preg_replace( '/[^a-z0-9_-]/', '', strtolower( $key ) );
 }
 
+define( 'WP_CLI', true );
+class WP_CLI {
+	public static array $commands = array();
+	public static string $output = '';
+	public static function add_command( string $name, string $class ): void { self::$commands[ $name ] = $class; }
+	public static function log( string $message ): void { self::$output = $message; }
+	public static function error( string $message ): never { throw new RuntimeException( $message ); }
+}
+
 agents_api_smoke_require_module();
 
 use AgentsAPI\AI\Tools\WP_Agent_Ability_Tool_Executor;
@@ -1318,6 +1327,33 @@ $assert( 'members', $native['visibility'], 'native channels default to members-o
 $assert( $all, $native_access( 2 ), 'a member who never posted finds, reads and searches the channel' );
 $assert( $none, $native_access( 3 ), 'a site user who is not a member cannot see a members-only channel' );
 $GLOBALS['channel_smoke_user'] = 2;
+// Exercise the registered CLI commands as an admin and as a read-only channel member.
+$members_cli = new ( WP_CLI::$commands['agents members'] )();
+$context_cli = new ( WP_CLI::$commands['agents chat-context'] )();
+$cli_scope = array( 'session' => $native_session );
+$cli_context = array( 'session-id' => $native_session );
+$cli_update = $cli_scope + array( 'member' => 'agent:bot-a', 'policy' => '{"respond":"mention","start":"mention","continue":"eligible","criteria":""}' );
+$GLOBALS['channel_smoke_user'] = 1;
+$members_cli->update( array(), $cli_update );
+$assert( array( 'success' => true ), json_decode( WP_CLI::$output, true ), 'member update prints JSON success' );
+$members_cli->list( array(), $cli_scope );
+$listed = array_column( json_decode( WP_CLI::$output, true )['members'], 'overrides', 'member' );
+$assert( json_decode( $cli_update['policy'], true ), $listed['agent:bot-a'] ?? null, 'member list shows the saved thread override' );
+$context_cli( array(), $cli_context );
+$cli_text = json_decode( WP_CLI::$output, true )['text'];
+$assert( true, str_contains( $cli_text, 'Response settings for agent:bot-a here: ' . $cli_update['policy'] ) && str_contains( $cli_text, "wp --user=1 agents members update --session=$native_session --member=agent:bot-a" ) && str_contains( $cli_text, "--channel={$native['id']} --member=agent:bot-a" ), 'CLI context shows the resolved policy and both update scopes to the admin' );
+$assert( false, str_contains( $run( 'compose-chat-context', array( 'session_id' => $native_session ) )['text'], 'Response settings for' ), 'calling the ability outside the command does not advertise CLI settings' );
+$GLOBALS['channel_smoke_user'] = 2;
+$cli_error = '';
+try {
+	$members_cli->update( array(), $cli_update );
+} catch ( RuntimeException $error ) {
+	$cli_error = $error->getMessage();
+}
+$assert( 'Ability permission denied.', $cli_error, 'denied CLI update reports the ability error' );
+$context_cli( array(), $cli_context );
+$assert( false, str_contains( json_decode( WP_CLI::$output, true )['text'], 'Response settings for' ), 'a read-only member does not see the settings section' );
+
 $leave = $native_scope + array( 'operation' => 'remove', 'member' => 'user:2' );
 $member_execute = $GLOBALS['channel_smoke_abilities']['agents/update-member']['execute_callback'];
 $remove_other = $native_scope + array( 'operation' => 'remove', 'member' => 'user:1' );

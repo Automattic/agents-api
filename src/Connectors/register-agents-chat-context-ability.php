@@ -96,7 +96,8 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 				'session_id'     => '' === $session_id ? null : $session_id,
 				'client_context' => agents_chat_strip_runtime_tool_declaration_fields( agents_chat_string_keyed_array( $client_context ) ),
 			),
-			$session
+			$session,
+			(bool) apply_filters( 'agents_api_chat_context_from_cli', false )
 		),
 	);
 }

@@ -51,8 +51,15 @@ final class WP_Agent_Chat_Context_CLI_Command {
 			$input['client_context'] = $client_context;
 		}
 
-		$ability = wp_get_ability( AGENTS_COMPOSE_CHAT_CONTEXT_ABILITY );
-		$result  = $ability ? $ability->execute( $input ) : new \WP_Error( 'agents_compose_chat_context_unavailable', 'The chat context ability is not registered.' );
+		// CLI capability is set by the command, not by caller-provided client hints.
+		$ability  = wp_get_ability( AGENTS_COMPOSE_CHAT_CONTEXT_ABILITY );
+		$from_cli = static fn (): bool => true;
+		add_filter( 'agents_api_chat_context_from_cli', $from_cli );
+		try {
+			$result = $ability ? $ability->execute( $input ) : new \WP_Error( 'agents_compose_chat_context_unavailable', 'The chat context ability is not registered.' );
+		} finally {
+			remove_filter( 'agents_api_chat_context_from_cli', $from_cli );
+		}
 		if ( is_wp_error( $result ) ) {
 			\WP_CLI::error( $result->get_error_message() );
 		}
