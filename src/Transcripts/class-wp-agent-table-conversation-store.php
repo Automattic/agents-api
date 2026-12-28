@@ -1121,11 +1121,11 @@ KEY user_id (user_id,following)
 	 * Keep the threads a reader can open. A person who reads the whole channel reads them all.
 	 * An agent, or a person added to single conversations, is checked thread by thread.
 	 *
-	 * @param list<array<string,mixed>> $rows Threads of one main conversation.
+	 * @param array<array<string,mixed>>      $rows Threads of one main conversation.
 	 * @return array<array<string,mixed>>
 	 */
 	private function readable_threads( array $rows, WP_Agent_Execution_Principal $principal ): array {
-		$owner = array() === $rows ? null : agents_conversation_sessions_row_owner( $rows[0] );
+		$owner = array() === $rows ? null : agents_conversation_sessions_row_owner( reset( $rows ) );
 		if ( null === $owner ) {
 			return array();
 		}
