@@ -30,25 +30,39 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		if ( null === $channel ) {
 			return false;
 		}
+		return self::can_read_channel(
+			$principal,
+			$channel,
+			$session,
+			static fn (): bool => self::is_participant( $store, $channel, $id, $principal ),
+			static fn (): bool => WP_Agent_Conversation_Sessions::has_user_member( $principal, $owner, agents_conversation_sessions_string_value( $session['session_id'] ?? '' ) ),
+			static fn (): bool => isset( ( new WP_Agent_Conversation_Member_Store() )->local_members( 'channel', $owner['key'] )[ 'user:' . $principal->acting_user_id ] )
+		);
+	}
+
+	/**
+	 * Apply the same read rules with either lazy lookups or batch-loaded data.
+	 *
+	 * @param array<string,mixed> $channel Channel row.
+	 * @param array<string,mixed>|null $session Session summary.
+	 * @param callable():bool $participant Observed participant lookup.
+	 * @param callable():bool $member Resolved membership lookup.
+	 * @param callable():bool $direct_member Local direct-channel membership lookup.
+	 */
+	public static function can_read_channel( WP_Agent_Execution_Principal $principal, array $channel, ?array $session, callable $participant, callable $member, callable $direct_member ): bool {
 		$pair = WP_Agent_Channel_Store::direct_pair( $channel );
 		if ( array() !== $pair ) {
 			if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 				return in_array( 'agent:' . self::principal_agent_slug( $principal ), $pair, true );
 			}
-			$member = 'user:' . $principal->acting_user_id;
-			if ( ! in_array( $member, $pair, true ) || ! self::is_site_user( $principal ) ) {
-				return false;
-			}
-			$members = new WP_Agent_Conversation_Member_Store();
-			return isset( $members->local_members( 'channel', $owner['key'] )[ $member ] );
+			return in_array( 'user:' . $principal->acting_user_id, $pair, true ) && self::is_site_user( $principal ) && $direct_member();
 		}
 		if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 			$slug = self::principal_agent_slug( $principal );
 			return null !== $slug && ( null === $session || in_array( $slug, WP_Agent_Conversation_Sessions::participating_agents( $session ), true ) );
 		}
 		return ( WP_Agent_Channel_Store::VISIBILITY_SITE === ( $channel['visibility'] ?? null ) && '' === ( $channel['connector'] ?? null ) && self::is_team_member( $principal ) )
-			|| self::is_participant( $store, $channel, $id, $principal )
-			|| WP_Agent_Conversation_Sessions::has_user_member( $principal, $owner, agents_conversation_sessions_string_value( $session['session_id'] ?? '' ) );
+			|| $participant() || $member();
 	}
 
 	/**

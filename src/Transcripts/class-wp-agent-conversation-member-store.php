@@ -117,9 +117,10 @@ final class WP_Agent_Conversation_Member_Store {
 	 *
 	 * @param array{type:string,key:string} $owner Canonical conversation owner.
 	 * @param string                      $session_id Session identifier, if applicable.
+	 * @param array<int,array<string,mixed>|null>|null $channels Preloaded channel rows.
 	 * @return list<array{type:string,id:string}>
 	 */
-	public static function scopes( array $owner, string $session_id = '' ): array {
+	public static function scopes( array $owner, string $session_id = '', ?array $channels = null ): array {
 		$scopes = '' === $session_id ? array() : array(
 			array(
 				'type' => 'session',
@@ -132,7 +133,7 @@ final class WP_Agent_Conversation_Member_Store {
 				'type' => 'channel',
 				'id'   => $id,
 			);
-			$channel  = WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $id );
+			$channel  = null === $channels ? WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $id ) : ( $channels[ (int) $id ] ?? null );
 			$parent   = agents_conversation_sessions_int_value( $channel['parent_id'] ?? 0 );
 			if ( $parent > 0 && (string) $parent !== $id ) {
 				$scopes[] = array(
@@ -194,8 +195,42 @@ final class WP_Agent_Conversation_Member_Store {
 		if ( '' !== $this->db->last_error ) {
 			return null;
 		}
-		$members = array();
+		return self::decode_members( $rows ?? array() );
+	}
+
+	/**
+	 * Load local rosters for a batch of scopes, preserving local member order.
+	 *
+	 * @param list<string> $ids Scope IDs.
+	 * @return array<int|string,array<string,array<string,mixed>>|null> Null rosters failed to load.
+	 */
+	public function local_members_batch( string $type, array $ids ): array {
+		if ( array() === $ids ) {
+			return array();
+		}
+		$grouped = array_fill_keys( $ids, array() );
+		$sql     = 'SELECT scope_id, member, policy FROM %i WHERE scope_type = %s AND scope_id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%s' ) ) . ') ORDER BY id ASC';
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
+		$rows = $this->db->get_results( $this->db->prepare( $sql, $this->table_name(), $type, ...$ids ), ARRAY_A );
+		if ( '' !== $this->db->last_error ) {
+			return array_fill_keys( $ids, null );
+		}
 		foreach ( $rows ?? array() as $row ) {
+			$id = agents_conversation_sessions_string_value( $row['scope_id'] );
+			if ( isset( $grouped[ $id ] ) ) {
+				$grouped[ $id ][] = $row;
+			}
+		}
+		return array_map( self::decode_members( ... ), $grouped );
+	}
+
+	/**
+	 * @param list<array<mixed>> $rows Stored member rows.
+	 * @return array<string,array<string,mixed>>|null
+	 */
+	private static function decode_members( array $rows ): ?array {
+		$members = array();
+		foreach ( $rows as $row ) {
 			$policy = json_decode( agents_conversation_sessions_string_value( $row['policy'] ), true );
 			if ( ! is_array( $policy ) || ! WP_Agent_Response_Policy::is_valid( $policy ) ) {
 				return null;
@@ -231,14 +266,15 @@ final class WP_Agent_Conversation_Member_Store {
 	 * @param list<array{type:string,id:string}> $scopes Most specific first (session, thread, channel as applicable).
 	 * @param string                             $starter Agent the session was started with. It is always a member, and answers every message unless a policy says otherwise.
 	 * @param array{type:string,id:string}|null $roster_scope Receives the closest scope with explicit members.
+	 * @param array<string,array<int|string,array<string,array<string,mixed>>|null>>|null $rosters Preloaded local rosters by scope type and ID.
 	 * @return list<array{member:string,policy?:array<string,mixed>}>|null Null on read failure.
 	 */
-	public function resolve( array $scopes, string $starter = '', ?array &$roster_scope = null ): ?array {
+	public function resolve( array $scopes, string $starter = '', ?array &$roster_scope = null, ?array $rosters = null ): ?array {
 		$channel = array();
 		$thread  = array();
 		$layers  = array();
 		foreach ( $scopes as $scope ) {
-			$local = $this->local_members( $scope['type'], $scope['id'] );
+			$local = null === $rosters ? $this->local_members( $scope['type'], $scope['id'] ) : ( $rosters[ $scope['type'] ][ $scope['id'] ] ?? null );
 			if ( null === $local ) {
 				return null;
 			}

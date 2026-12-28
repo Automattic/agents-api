@@ -59,6 +59,12 @@ if ( ! function_exists( 'sanitize_key' ) ) {
 	}
 }
 
+if ( ! function_exists( 'user_can' ) ) {
+	function user_can( int $id, string $cap ): bool {
+		return $id === get_current_user_id() && current_user_can( $cap );
+	}
+}
+
 $GLOBALS['__smoke_filters']    = array();
 $GLOBALS['__smoke_abilities']  = array();
 $GLOBALS['__smoke_categories'] = array();
@@ -473,6 +479,19 @@ $GLOBALS['__smoke_current_user_id'] = 0;
 
 do_action( 'wp_abilities_api_categories_init' );
 do_action( 'wp_abilities_api_init' );
+
+$mentions_schema = smoke_ability_input_schema( 'agents/list-mentions' );
+smoke_assert( array( 'after_gmt', 'limit' ), array_keys( $mentions_schema['properties'] ?? array() ), 'list-mentions exposes no person selector', $failures, $passes );
+smoke_assert( true, $GLOBALS['__smoke_abilities']['agents/list-mentions']['meta']['annotations']['readonly'] ?? null, 'list-mentions is read-only', $failures, $passes );
+$mentions_permission = $GLOBALS['__smoke_abilities']['agents/list-mentions']['permission_callback'];
+$mentions_execute    = $GLOBALS['__smoke_abilities']['agents/list-mentions']['execute_callback'];
+smoke_assert( false, $mentions_permission(), 'list-mentions denies a signed-out caller', $failures, $passes );
+$GLOBALS['__smoke_caps']            = array( 'read' );
+$GLOBALS['__smoke_current_user_id'] = 99;
+smoke_assert( true, $mentions_permission(), 'list-mentions allows a signed-in person', $failures, $passes );
+smoke_assert( array( 'mentions' => array() ), $mentions_execute( array() ), 'list-mentions returns an empty page on a host store', $failures, $passes );
+$GLOBALS['__smoke_caps']            = array();
+$GLOBALS['__smoke_current_user_id'] = 0;
 
 $search_schema = smoke_ability_input_schema( AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY );
 smoke_assert( 'string', $search_schema['properties']['query']['type'] ?? null, 'search is discoverable by its query input', $failures, $passes );

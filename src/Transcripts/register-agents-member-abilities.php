@@ -17,6 +17,7 @@ defined( 'ABSPATH' ) || exit;
 $agents_api_delete_user_channels = static function ( int $user_id ): void {
 	( new WP_Agent_Conversation_Member_Store() )->delete_user( $user_id );
 	( new WP_Agent_Channel_Store() )->delete_user( $user_id );
+	( new WP_Agent_Table_Conversation_Store() )->delete_user_mentions( $user_id );
 };
 add_action( 'deleted_user', $agents_api_delete_user_channels );
 // WordPress switches to the site before this action.

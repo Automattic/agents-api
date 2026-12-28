@@ -201,6 +201,17 @@ identity is available. An app can compare `session.viewer` with `user:` followed
 by a native message's `metadata.author_id` to mark the reader's own messages.
 Bridged author IDs belong to the external platform, not necessarily WordPress.
 
+Poll `agents/list-mentions` as a signed-in WordPress user to get mentions of
+that user, newest first. Pass `limit` (default 20, maximum 100) and optionally
+`after_gmt` (`Y-m-d H:i:s`, UTC) to return only mentions strictly newer than that
+second. The ability returns `mentions` with `session_id`, `session_title`,
+`channel` (the same as ListTasks' `metadata.channel`, or `null`), `message_id`,
+`author` (the message's author metadata), `preview` (up to 140 plain-text
+characters), and `created_gmt`. Each result requires current read access to its
+conversation. The built-in table store records new mentions only, without
+backfilling older messages or tracking whether a mention has been seen. Other
+conversation stores return an empty list.
+
 For a signed-in person, use `added_only: true` without an owner to find threads
 shared directly with them outside channels they can already read. To leave a
 readable native channel or conversation where you are a direct member, call

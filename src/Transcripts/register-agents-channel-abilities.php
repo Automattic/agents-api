@@ -9,6 +9,7 @@ namespace AgentsAPI\Core\Database\Chat;
 
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+use function AgentsAPI\AI\Connectors\agents_a2a_task_channel;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -224,6 +225,24 @@ add_action(
 				'callback'      => 'agents_list_channels',
 				'write'         => false,
 			),
+			'agents/list-mentions'             => array(
+				'label'         => 'List Mentions',
+				'description'   => 'List mentions of the signed-in person in conversations they can currently read.',
+				'input_schema'  => agents_channel_object_schema(
+					array(
+						'after_gmt' => array( 'type' => 'string' ),
+						'limit'     => $id + array(
+							'default' => 20,
+							'maximum' => 100,
+						),
+					)
+				) + array( 'additionalProperties' => false ),
+				'output_schema' => agents_mentions_output_schema(),
+				'callback'      => 'agents_list_mentions',
+				'permission'    => 'agents_list_mentions_permission',
+				'annotations'   => array( 'readonly' => true ),
+				'write'         => false,
+			),
 			'agents/get-channel'               => array(
 				'label'         => 'Get Channel',
 				'description'   => 'Read one conversation channel by its local ID.',
@@ -283,6 +302,128 @@ function agents_channel_read_permission( array $input ): bool {
 	return null !== $principal && ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source
 		? null !== WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal )
 		: $principal->acting_user_id > 0 );
+}
+
+/** @param array<string,mixed>|null $input Ability input. */
+function agents_list_mentions_permission( ?array $input = null ): bool {
+	return null !== agents_mentions_principal( $input ?? array() );
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_mentions_principal( array $input ): ?WP_Agent_Execution_Principal {
+	$user_id   = get_current_user_id();
+	$principal = agents_conversation_sessions_principal( array_intersect_key( $input, array( 'principal' => true ) ) );
+	return null !== $principal && $user_id === $principal->acting_user_id && WP_Agent_Channel_Owner_Access::is_site_user( $principal ) ? $principal : null;
+}
+
+/** @return array<string,mixed> */
+function agents_mentions_output_schema(): array {
+	$fields            = array_fill_keys( array( 'session_id', 'session_title', 'message_id', 'preview', 'created_gmt' ), array( 'type' => 'string' ) );
+	$fields['channel'] = array( 'type' => array( 'object', 'null' ) );
+	$fields['author']  = array( 'type' => 'object' );
+	return agents_channel_object_schema( array(
+		'mentions' => array(
+			'type'  => 'array',
+			'items' => agents_channel_object_schema( $fields, array_keys( $fields ) ),
+		),
+	), array( 'mentions' ) );
+}
+
+/**
+ * @param array<string,mixed>|null $input Ability input.
+ * @return array{mentions:list<array<string,mixed>>}|\WP_Error
+ */
+function agents_list_mentions( ?array $input = null ): array|\WP_Error {
+	$principal = agents_mentions_principal( $input ?? array() );
+	if ( null === $principal ) {
+		return new \WP_Error( 'agents_mentions_unauthenticated', 'Sign in as a WordPress user to list mentions.', array( 'status' => 401 ) );
+	}
+
+	$store = WP_Agent_Conversation_Sessions::get_store( array( 'principal' => $principal ) );
+	if ( ! $store instanceof WP_Agent_Table_Conversation_Store ) {
+		return array( 'mentions' => array() );
+	}
+	$workspace = agents_conversation_sessions_workspace( array() );
+	if ( is_wp_error( $workspace ) ) {
+		return $workspace;
+	}
+	$after = '1000-01-01 00:00:00';
+	if ( isset( $input['after_gmt'] ) ) {
+		$value = agents_conversation_sessions_string_value( $input['after_gmt'] );
+		$date  = preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/D', $value ) ? \DateTimeImmutable::createFromFormat( '!Y-m-d H:i:s', $value, new \DateTimeZone( 'UTC' ) ) : false;
+		if ( false === $date || $date->format( 'Y-m-d H:i:s' ) !== $value ) {
+			return new \WP_Error( 'agents_mentions_invalid_after', 'Use a GMT timestamp in Y-m-d H:i:s format.', array( 'status' => 400 ) );
+		}
+		$after = $value;
+	}
+
+	$limit    = max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 20 ) ) );
+	$mentions = array();
+	foreach ( $store->mention_batches( $workspace, $principal->acting_user_id, $after ) as $rows ) {
+		$channel_ids = array();
+		$session_ids = array();
+		foreach ( $rows as $row ) {
+			$session_ids[] = agents_conversation_sessions_string_value( $row['session_id'] );
+			if ( 'channel' === $row['owner_type'] ) {
+				$channel_ids[] = agents_conversation_sessions_int_value( $row['owner_key'] );
+			}
+		}
+		$channel_ids   = array_values( array_unique( $channel_ids ) );
+		$session_ids   = array_values( array_unique( $session_ids ) );
+		$channel_store = WP_Agent_Channel_Owner_Access::store();
+		$channels      = $channel_store?->channel_rows_with_parents( $channel_ids ) ?? array();
+		$participants  = array_fill_keys( $channel_store?->participant_channel_ids( WP_Agent_Channel_Owner_Access::identities( $principal ), $channel_ids ) ?? array(), true );
+		$members       = new WP_Agent_Conversation_Member_Store();
+		$rosters       = WP_Agent_Conversation_Member_Store::enabled() && $members->maybe_install_schema() ? array(
+			'channel' => $members->local_members_batch( 'channel', array_map( 'strval', array_keys( $channels ) ) ),
+			'session' => $members->local_members_batch( 'session', $session_ids ),
+		) : null;
+
+		// Use the built-in read rules with preloaded data. Host owner resolvers
+		// still receive the same session summary as a direct session read.
+		$resolver = agents_conversation_session_owner_resolver( 'channel' );
+		$person   = 'user:' . $principal->acting_user_id;
+		$readable = array();
+		foreach ( $rows as $row ) {
+			$id    = agents_conversation_sessions_string_value( $row['session_id'] );
+			$owner = agents_conversation_sessions_row_owner( $row );
+			if ( null === $owner ) {
+				continue;
+			}
+			$is_member  = static function () use ( $owner, $id, $channels, $members, $rosters, $person ): bool {
+				$roster_scope = null;
+				return null !== $rosters && in_array( $person, array_column( $members->resolve( WP_Agent_Conversation_Member_Store::scopes( $owner, $id, $channels ), '', $roster_scope, $rosters ) ?? array(), 'member' ), true );
+			};
+			$channel_id = (int) $owner['key'];
+			if ( 'channel' === $owner['type'] && $resolver instanceof WP_Agent_Channel_Owner_Access ) {
+				$channel           = (string) $channel_id === $owner['key'] ? ( $channels[ $channel_id ] ?? null ) : null;
+				$readable[ $id ] ??= null !== $channel && WP_Agent_Channel_Owner_Access::can_read_channel( $principal, $channel, $row, static fn (): bool => isset( $participants[ $channel_id ] ), $is_member, static fn (): bool => isset( $rosters['channel'][ $channel_id ][ $person ] ) );
+			} elseif ( 'user' === $owner['type'] ) {
+				$readable[ $id ] ??= $owner === $principal->conversation_owner() || $is_member();
+			} else {
+				$readable[ $id ] ??= agents_conversation_session_owner_allowed( $principal, $owner, 'read', $store->mention_session( $row ) );
+			}
+			if ( ! $readable[ $id ] ) {
+				continue;
+			}
+
+			$metadata   = agents_conversation_sessions_array_value( json_decode( agents_conversation_sessions_string_value( $row['message_metadata'] ), true ) );
+			$author     = array_intersect_key( $metadata, array_flip( array( 'author_id', 'author_display_name', 'author_is_bot', 'agent_slug' ) ) );
+			$mentions[] = array(
+				'session_id'    => $id,
+				'session_title' => agents_conversation_sessions_string_value( $row['title'] ),
+				'channel'       => agents_a2a_task_channel( $row, $channels ),
+				'message_id'    => agents_conversation_sessions_string_value( $row['message_id'] ),
+				'author'        => (object) $author,
+				'preview'       => WP_Agent_Conversation_Events::preview( json_decode( agents_conversation_sessions_string_value( $row['content'] ), true ) ),
+				'created_gmt'   => agents_conversation_sessions_string_value( $row['mention_created_gmt'] ),
+			);
+			if ( count( $mentions ) >= $limit ) {
+				break 2;
+			}
+		}
+	}
+	return array( 'mentions' => $mentions );
 }
 
 /** @param array<string,mixed> $input Ability input. */

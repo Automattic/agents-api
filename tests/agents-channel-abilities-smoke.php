@@ -974,6 +974,67 @@ $assert( 0, (int) $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( 'SELECT 
 do_action( 'deleted_user', 3 );
 $assert( 0, (int) $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( 'SELECT COUNT(*) FROM %i WHERE user_id = %d', $follow_table, 3 ) ), 'deleting a user removes their follows' );
 
+// Mentions are private, survive replays, and never grant read access.
+$GLOBALS['channel_smoke_user'] = 1;
+$inbox = $run( 'create-channel', array( 'name' => 'Mention inbox', 'members' => array( 'user:2', 'user:3' ) ) )['channel'];
+$inbox_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $inbox['id'] ) );
+$inbox_main = $run( 'create-conversation-session', $inbox_owner + array( 'main' => true ) )['session']['session_id'];
+$inbox_thread = $run( 'create-conversation-session', $inbox_owner + array( 'agent' => 'bot-a' ) )['session']['session_id'];
+$inbox_ping = array( 'id' => 'inbox-main', 'role' => 'user', 'content' => '<b>Hello Bob</b>', 'metadata' => array( 'mentions' => array(
+	array( 'type' => 'user', 'id' => 2 ),
+	array( 'type' => 'user', 'id' => '2' ),
+	array( 'type' => 'user', 'id' => 1 ),
+) ) );
+$inbox_post = array( 'session_id' => $inbox_main, 'messages' => array( $inbox_ping ) );
+$assert( $inbox_main, $run( 'append-conversation-session', $inbox_post )['session']['session_id'], 'append a main conversation mention' );
+$run( 'append-conversation-session', $inbox_post );
+$bot_ping = array( 'id' => 'inbox-thread', 'role' => 'assistant', 'content' => $inbox_ping['content'], 'metadata' => array( 'agent_slug' => 'bot-a', 'mentions' => array( array( 'type' => 'user', 'id' => 2 ) ) ) );
+$assert( $inbox_thread, $run( 'append-conversation-session', $bot_a + array( 'session_id' => $inbox_thread, 'messages' => array( $bot_ping ) ) )['session']['session_id'], 'a bot can mention a person in a thread' );
+$mention_ids = static fn ( array $input = array() ): array => array_column( $run( 'list-mentions', $input )['mentions'], 'message_id' );
+$assert( array(), $mention_ids(), 'the author does not get their own mention' );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( array(), $mention_ids(), 'another member does not get Bob’s mentions' );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array( 'inbox-thread', 'inbox-main' ), $mention_ids(), 'only Bob gets both mentions, newest first, without duplicates' );
+$latest = $run( 'list-mentions', array( 'limit' => 1 ) )['mentions'][0];
+$assert( array( $inbox_thread, (string) $inbox['id'], 'bot-a', 'Hello Bob' ), array( $latest['session_id'], $latest['channel']['id'], $latest['author']->agent_slug, $latest['preview'] ), 'mentions project the session, channel, bot author and plain text' );
+$assert( '1', $run( 'list-mentions' )['mentions'][1]['author']->author_id, 'a mention by a person includes their author ID' );
+$assert( array(), $mention_ids( array( 'after_gmt' => $latest['created_gmt'] ) ), 'mentions use a strict GMT lower bound' );
+$GLOBALS['channel_smoke_user'] = 1;
+$hidden = $run( 'create-conversation-session' )['session']['session_id'];
+$hidden_posts = array();
+for ( $i = 0; $i < 100; ++$i ) {
+	$hidden_posts[] = array( 'id' => 'hidden-' . $i ) + $inbox_ping;
+}
+$run( 'append-conversation-session', array( 'session_id' => $hidden, 'messages' => $hidden_posts ) );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array( 'inbox-thread', 'inbox-main' ), $mention_ids( array( 'limit' => 2 ) ), 'a full batch of newer hidden mentions does not shorten the visible page' );
+$assert( 102, (int) $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( 'SELECT COUNT(*) FROM %i WHERE user_id = %d', $transcripts->mentions_table_name(), 2 ) ), 'mentions are also recorded outside channels, with duplicates removed' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $member_scope( 'channel', $inbox['id'] ) + array( 'operation' => 'remove', 'member' => 'user:2' ) );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array(), $mention_ids(), 'losing channel access hides both mentions' );
+$GLOBALS['channel_smoke_user'] = 1;
+$inbox_thread_scope = $member_scope( 'session', $inbox_thread );
+$run( 'update-member', $inbox_thread_scope + array( 'operation' => 'set', 'member' => 'user:2' ) );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array( 'inbox-thread' ), $mention_ids(), 'direct thread access restores only the thread mention' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $inbox_thread_scope + array( 'operation' => 'remove', 'member' => 'user:2' ) );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array(), $mention_ids(), 'losing direct thread access hides its mention' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $member_scope( 'channel', $inbox['id'] ) + array( 'operation' => 'set', 'member' => 'user:2' ) );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array( 'inbox-thread', 'inbox-main' ), $mention_ids(), 'regaining channel access restores the mentions' );
+$assert( true, $transcripts->delete_session( $inbox_thread ), 'delete the mentioned thread' );
+$assert( array( 'inbox-main' ), $mention_ids(), 'deleting the conversation removes its mention' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'delete-channel', array( 'id' => $inbox['id'] ) );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array(), $mention_ids(), 'deleting the channel removes the main conversation mention' );
+$assert( 100, (int) $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( 'SELECT COUNT(*) FROM %i WHERE user_id = %d', $transcripts->mentions_table_name(), 2 ) ), 'deleted conversations leave no mention rows' );
+
 $people_chat = array( 'session_id' => $people_thread['session_id'] );
 $GLOBALS['channel_smoke_user'] = 2;
 $called = array();
@@ -1402,5 +1463,8 @@ $assert( array( 'user:1', 'user:2' ), array_column( $run( 'list-members', $membe
 $GLOBALS['channel_smoke_deleted_users'] = array( 1 );
 do_action( 'deleted_user', 1 );
 $assert( array( 'member' => 'user:1', 'name' => '', 'avatar_url' => '' ), $run( 'get-channel', $direct_input )['channel']['direct_member'], 'the other member remains in the channel display after account deletion' );
+
+do_action( 'deleted_user', 2 );
+$assert( 0, (int) $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( 'SELECT COUNT(*) FROM %i WHERE user_id = %d', $transcripts->mentions_table_name(), 2 ) ), 'deleting the mentioned user removes even their hidden rows' );
 
 exit( array() === $failures ? 0 : 1 );
