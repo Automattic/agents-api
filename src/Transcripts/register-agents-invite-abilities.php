@@ -175,6 +175,9 @@ function agents_invite_user_id( array $input ): int {
  */
 function agents_user_can_invite( int $user_id, int $channel_id, array $agents, string $role ): bool {
 	$channel = WP_Agent_Channel_Owner_Access::store()?->get_channel( $channel_id );
+	if ( array() !== WP_Agent_Channel_Store::direct_pair( $channel ) ) {
+		return false;
+	}
 	$manager = user_can( $user_id, 'manage_options' );
 	$allowed = null !== $channel && '' === $channel['connector']
 		&& ( $manager || ( user_can( $user_id, 'read' ) && agents_conversation_sessions_int_value( $channel['created_by'] ?? 0 ) === $user_id ) )

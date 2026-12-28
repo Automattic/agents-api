@@ -575,7 +575,7 @@ function agents_search_conversation_sessions( array $input ) {
 			if ( null === $slug ) {
 				return array( 'hits' => array() );
 			}
-			$ids = $channels?->channel_ids() ?? array();
+			$ids = $channels?->channel_ids( $slug ) ?? array();
 		} elseif ( WP_Agent_Execution_Principal::OWNER_TYPE_USER === $owner['type'] ) {
 			$ids = WP_Agent_Channel_Owner_Access::readable_channel_ids( $principal );
 		}
@@ -761,6 +761,10 @@ function agents_create_conversation_session( array $input ) {
 	$agent_slug = isset( $input['agent'] ) ? agents_conversation_sessions_string_value( $input['agent'] ) : ( $slug ?? ( $in_channel ? '' : $context['principal']->effective_agent_id ) );
 	if ( null !== $slug && $slug !== $agent_slug ) {
 		return agents_conversation_session_owner_forbidden( $context['owner']['type'] );
+	}
+	$pair = WP_Agent_Channel_Owner_Access::direct_pair_for_owner( $context['owner'] );
+	if ( array() !== $pair && '' !== $agent_slug && ! in_array( 'agent:' . $agent_slug, $pair, true ) ) {
+		return new \WP_Error( 'agents_direct_channel_fixed_members', 'The members of a direct channel and its conversations cannot change.', array( 'status' => 400 ) );
 	}
 	$mode      = isset( $input['context'] ) ? agents_conversation_sessions_string_value( $input['context'] ) : WP_Agent_Execution_Principal::REQUEST_CONTEXT_CHAT;
 	$scope     = agents_conversation_sessions_string_value( $input['scope'] ?? '' );

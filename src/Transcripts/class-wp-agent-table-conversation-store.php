@@ -642,6 +642,12 @@ KEY user_id (user_id,following)
 						$error = new \WP_Error( 'agents_channel_bridged', 'A bridged channel must be deleted on its platform.', array( 'status' => 400 ) );
 						return false;
 					}
+					$pair = WP_Agent_Channel_Store::direct_pair( $channel );
+					if ( array() !== $pair && ! str_starts_with( $pair[0], 'agent:' ) ) {
+						$error = new \WP_Error( 'agents_direct_channel_delete_forbidden', 'A direct channel between two people cannot be deleted.', array( 'status' => 403 ) );
+						return false;
+					}
+
 					$children = $channels->has_children( $id );
 					if ( true === $children ) {
 						$error = new \WP_Error( 'agents_channel_has_children', 'Delete the sub-channels before deleting their parent.', array( 'status' => 409 ) );

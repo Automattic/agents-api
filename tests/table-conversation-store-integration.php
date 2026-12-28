@@ -396,6 +396,18 @@ $members  = new WP_Agent_Conversation_Member_Store();
 $pauses   = new WP_Agent_Conversation_Pause_Store();
 $invites  = new WP_Agent_Channel_Invite_Store();
 integration_assert( $channels->install_schema() && $members->install_schema() && $pauses->maybe_install_schema() && $invites->install_schema(), 'install channel-related tables' );
+$direct_race = integration_pair(
+	static function ( int $index ): array {
+		$pair  = array( 'user:71', 'user:72' );
+		$store = new WP_Agent_Channel_Store();
+		$row   = $store->open_direct_channel( $pair[ $index ], $pair[ 1 - $index ] );
+		return array( 'id' => $row['id'] ?? null, 'external_id' => $row['external_id'] ?? null );
+	}
+);
+$direct_id = $direct_race[0]['id'] ?? null;
+integration_assert( is_int( $direct_id ) && $direct_race[0] === $direct_race[1], 'two connections opening opposite sides get the same direct channel' );
+$direct_count = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE connector = '' AND external_id = %s", $channels->table_name(), $direct_race[0]['external_id'] ) );
+integration_assert( '1' === (string) $direct_count, 'the concurrent open stores only one channel row' );
 $channel = $channels->create_native_channel( 'Delete me', 'channel', null, 'members', 7 );
 $channel_id = $channel['id'];
 $delete_owner = array( 'type' => 'channel', 'key' => (string) $channel_id );
