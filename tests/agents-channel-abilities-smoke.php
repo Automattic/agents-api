@@ -847,6 +847,17 @@ foreach ( array(
 	$named = $run( 'create-conversation-session', array( 'origin_item_id' => $label, 'title' => '' ) + $thread_request );
 	$assert( $title, $named['session']['title'] ?? $named, "thread title from $label" );
 }
+foreach ( array(
+	'addressed'     => array( '@Bot A, @bot-b how much notice?', 'how much notice?' ),
+	'only a name'   => array( '@Bot A', '@Bot A' ),
+	'longer name'   => array( '@Bot Anna is out', '@Bot Anna is out' ),
+	'name in text'  => array( 'Please check @Bot A', 'Please check @Bot A' ),
+	'not mentioned' => array( '@Bot C hello', '@Bot C hello' ),
+) as $label => list( $content, $title ) ) {
+	$run( 'append-conversation-session', $main_input + array( 'messages' => array( array( 'id' => $label, 'role' => 'user', 'content' => $content, 'metadata' => array( 'mentions' => array( $mention( 'bot-a' ), $mention( 'bot-b' ) ) ) ) ) ) );
+	$named = $run( 'create-conversation-session', array( 'origin_item_id' => $label, 'title' => '' ) + $thread_request );
+	$assert( $title, $named['session']['title'] ?? $named, "thread title when the message is $label" );
+}
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( 'agents_conversation_session_owner_forbidden', $run( 'create-conversation-session', $main_request ), 'a nonmember cannot get or create the main conversation' );
 $assert( 'agents_conversation_session_owner_forbidden', $run( 'create-conversation-session', $thread_request ), 'a nonmember cannot start a message thread' );

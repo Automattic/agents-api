@@ -950,7 +950,7 @@ KEY user_id (user_id,following)
 		$created = false;
 		$db      = $this->db();
 		$parent  = $this->find_row( $parent_id );
-		$source  = null === $parent ? null : $this->fetch_row( $db->prepare( 'SELECT row_id, content FROM %i WHERE session_id = %d AND item_id = %s AND HEX(item_id) = HEX(%s) ORDER BY sequence LIMIT 1', $this->messages_table_name(), self::int_value( $parent['id'] ), $item_id, $item_id ) );
+		$source  = null === $parent ? null : $this->fetch_row( $db->prepare( 'SELECT row_id, content, metadata FROM %i WHERE session_id = %d AND item_id = %s AND HEX(item_id) = HEX(%s) ORDER BY sequence LIMIT 1', $this->messages_table_name(), self::int_value( $parent['id'] ), $item_id, $item_id ) );
 		if ( null === $source ) {
 			return new \WP_Error( 'agents_channel_thread_message_not_found', 'Message not found in the main conversation.', array( 'status' => 404 ) );
 		}
@@ -966,7 +966,7 @@ KEY user_id (user_id,following)
 			}
 		}
 
-		$title     = '' === $title ? self::message_thread_title( json_decode( self::string_value( $source['content'] ), true ) ) : $title;
+		$title     = '' === $title ? self::message_thread_title( json_decode( self::string_value( $source['content'] ), true ), json_decode( self::string_value( $source['metadata'] ), true ) ) : $title;
 		$candidate = '';
 		$claimed   = $this->transaction(
 			function () use ( $db, $workspace, $owner, $parent_id, $item_id, $key, $title, $source, $follower_id, &$candidate ): bool {
@@ -1010,11 +1010,12 @@ KEY user_id (user_id,following)
 	}
 
 	/**
-	 * Use a prefix of the source text so clients can recognize the default title.
+	 * Name a thread after its source text, without the names it opens with to address someone.
 	 *
-	 * @param mixed $content Stored message content.
+	 * @param mixed $content  Stored message content.
+	 * @param mixed $metadata Stored message metadata.
 	 */
-	private static function message_thread_title( $content ): string {
+	private static function message_thread_title( $content, $metadata ): string {
 		if ( is_array( $content ) ) {
 			$parts = array();
 			foreach ( $content as $part ) {
@@ -1026,6 +1027,22 @@ KEY user_id (user_id,following)
 			$content = implode( ' ', $parts );
 		}
 		$text = trim( preg_replace( '/\s+/u', ' ', self::string_value( $content ) ) ?? '' );
+		$names = array();
+		foreach ( agents_chat_mentions( is_array( $metadata ) ? $metadata['mentions'] ?? null : null ) as $mention ) {
+			$name = trim( preg_replace( '/\s+/u', ' ', agents_member_name( $mention['type'] . ':' . $mention['id'] ) ) ?? '' );
+			if ( '' !== $name ) {
+				$names[] = preg_quote( $name, '/' );
+			}
+			if ( 'agent' === $mention['type'] ) {
+				$names[] = preg_quote( $mention['id'], '/' );
+			}
+		}
+		if ( array() !== $names ) {
+			// The longest name first, so "@Sam Lee" isn't cut to "Lee".
+			usort( $names, static fn( string $a, string $b ): int => strlen( $b ) <=> strlen( $a ) );
+			$rest = preg_replace( '/^(?:@(?:' . implode( '|', $names ) . ')(?![\p{L}\p{N}_-])[\s,:]*)+/iu', '', $text ) ?? '';
+			$text = '' === $rest ? $text : $rest;
+		}
 		if ( mb_strlen( $text, 'UTF-8' ) <= 80 ) {
 			return $text;
 		}
