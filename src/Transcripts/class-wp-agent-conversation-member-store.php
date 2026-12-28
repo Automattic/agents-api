@@ -329,7 +329,7 @@ final class WP_Agent_Conversation_Member_Store {
 				return $mode;
 			}
 		}
-		return 'per-message';
+		return 'none';
 	}
 
 	/** @return array<string,mixed> Validated sparse defaults for this site. */

@@ -139,16 +139,17 @@ unless `include_main: true` is passed. Message searches still find it and mark i
 hits with `is_main: true`.
 
 Posting, membership, response policy, and pausing work as in other channel sessions.
-By default, when a bot answers a main-conversation message sent with `agents/chat`,
-the message stays in the main conversation and the bot runs in a thread that starts
-with a copy of that message. `session_id` is the thread and `message_session_id`
-is where the message was posted. The bot is chosen as for a new conversation, not
-based on what it answered earlier in the main conversation. If nobody answers,
-the message stays in the main conversation without a thread.
+By default, bots answer in the main conversation. When a channel's `threads` is
+`per-message`, a message sent with `agents/chat` stays in the main conversation and
+the bot runs in a thread that starts with a copy of that message. `session_id` is
+the thread and `message_session_id` is where the message was posted. The bot is
+chosen as for a new conversation, not based on what it answered earlier in the main
+conversation. If nobody answers, the message stays in the main conversation without
+a thread.
 
-`agents/create-channel` and `agents/update-channel` accept `threads`: `per-message`
-(the default), `none` (bots answer in the main conversation), or `existing-only`
-(bots only answer in threads). Set it to `null` to inherit the parent channel’s
+`agents/create-channel` and `agents/update-channel` accept `threads`: `none`
+(the default; bots answer in the main conversation), `per-message` (each answer gets
+its own thread), or `existing-only` (bots only answer in threads). Set it to `null` to inherit the parent channel’s
 setting, then the site option `agents_api_default_threads`. Channel reads return
 the local `threads` value and the `effective_threads` value. Existing threads,
 direct chats, and connector channels keep their usual routing.
