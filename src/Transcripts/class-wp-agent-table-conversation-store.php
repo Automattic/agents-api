@@ -1026,7 +1026,7 @@ KEY user_id (user_id,following)
 			}
 			$content = implode( ' ', $parts );
 		}
-		$text = trim( preg_replace( '/\s+/u', ' ', self::string_value( $content ) ) ?? '' );
+		$text  = trim( preg_replace( '/\s+/u', ' ', self::string_value( $content ) ) ?? '' );
 		$names = array();
 		foreach ( agents_chat_mentions( is_array( $metadata ) ? $metadata['mentions'] ?? null : null ) as $mention ) {
 			$name = trim( preg_replace( '/\s+/u', ' ', agents_member_name( $mention['type'] . ':' . $mention['id'] ) ) ?? '' );

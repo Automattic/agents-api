@@ -368,6 +368,26 @@ connector, channel and thread title win over the hints. Output: `{ "text" }`,
 exactly what `agents/chat` passes to its runtime as `context_sections`, and an
 empty string when nothing is known.
 
+`wp agents chat-context` also shows the turn agent's resolved response settings
+and how to change them when the selected `--user` can manage membership for the
+session. It includes a channel-wide command when the caller can manage the native
+channel. This guidance is CLI-only and is omitted where local settings do not
+apply (for example, in direct channels).
+
+To list or set members at a session or channel scope:
+
+```sh
+wp agents members list --user=alice --session='<id>'
+wp agents members update --user=alice --session='<id>' --member=agent:bot-a \
+  --policy='{"respond":"never"}'
+```
+
+Use exactly one of `--session=<id>` and `--channel=<id>`, and use `--remove`
+instead of `--policy` to remove an explicit membership. Member keys are
+`agent:<slug>` or `user:<id>`. Setting a policy replaces local overrides, so
+include any you want to keep. Both commands return JSON and use the registered
+abilities' permissions for the selected user.
+
 #### Sending a message and recovering a task
 
 POST a JSON-RPC request to the interface URL with `A2A-Version: 1.0`:

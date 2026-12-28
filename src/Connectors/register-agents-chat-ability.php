@@ -456,8 +456,9 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
  *
  * @param array<mixed>             $input   Canonical chat turn input.
  * @param array<string,mixed>|null $session Authorized session row from the store, when needed.
+ * @param bool                    $from_cli Whether wp agents chat-context composed this turn.
  */
-function agents_chat_compose_context( array $input, ?array $session ): string {
+function agents_chat_compose_context( array $input, ?array $session, bool $from_cli = false ): string {
 	return \WP_Agent_Context_Section_Registry::compose(
 		'chat',
 		array(
@@ -466,6 +467,7 @@ function agents_chat_compose_context( array $input, ?array $session ): string {
 			'session_id'     => $input['session_id'] ?? null,
 			'client_context' => $input['client_context'] ?? array(),
 			'session'        => $session,
+			'from_cli'       => $from_cli,
 		)
 	)->content;
 }
