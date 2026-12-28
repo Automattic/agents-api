@@ -139,8 +139,11 @@ read a channel; WordPress decides who can chat with each agent (an access grant,
 channel doesn't give them access to its agent. The check runs for every agent
 that would answer a message, including mentioned ones, against the person who
 sent it. When `agents/create-channel` names an agent, it also requires chat access to it.
-To find out whether the current user can chat with an agent before offering a
-composer, read `can_chat` from `agents/can-access-agent`.
+In a channel or session, `agents/list-members` includes `can_chat` on each agent
+row, using the same access check as message routing. Use it to show which agents
+the caller can address, not to predict whether a response policy will make them
+answer. Unregistered agents show `false`; people and the site roster have no such
+field. For an individual agent outside a roster, use `agents/can-access-agent`.
 
 A host that runs an agent's tools with its own access to the site, not the user's, must
 also apply `chat_tools` from the same answer.

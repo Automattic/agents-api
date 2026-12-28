@@ -346,8 +346,15 @@ $GLOBALS['channel_smoke_user'] = 2;
 $GLOBALS['channel_smoke_links'][2][] = array( 'connector' => 'discord', 'external_user_id' => $author );
 $assert( 'permission_denied', $run( 'update-member', $session_scope + $set_a ), 'linked reader cannot change membership' );
 $listed = $run( 'list-members', $session_scope );
-$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ), 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a', 'inherited' => false, 'overrides' => array( 'respond' => 'mention' ) ) ), $listed['members'], 'linked reader sees the policy merged across all four levels, and what this session sets' );
+$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ), 'can_chat' => false, 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a', 'inherited' => false, 'overrides' => array( 'respond' => 'mention' ) ) ), $listed['members'], 'linked reader sees the policy merged across all four levels, and what this session sets' );
 $assert( false, $listed['can_update'], 'linked reader is told they cannot change members' );
+$GLOBALS['channel_smoke_user'] = 0;
+$assert( false, $run( 'list-members', $session_scope + $bot_a )['members'][0]['can_chat'] ?? null, 'an agent token can read the roster without having chat access' );
+$allow_token_chat = static fn ( bool $allowed, WP_Agent_Execution_Principal $principal, array $input ): bool => $allowed || ( 11 === $principal->token_id && 'bot-a' === $input['agent'] );
+add_filter( 'agents_chat_runtime_principal_permission', $allow_token_chat, 10, 3 );
+$assert( true, $run( 'list-members', $session_scope + $bot_a )['members'][0]['can_chat'] ?? null, 'the chat permission hook can grant the token access' );
+remove_filter( 'agents_chat_runtime_principal_permission', $allow_token_chat, 10 );
+$GLOBALS['channel_smoke_user'] = 2;
 $named = array( 'agent' => 'bot-a', 'session_id' => 'client-chat-1' );
 $assert( array( 'client-chat-1', 'bot-a' ), array_values( array_intersect_key( $run( 'create-conversation-session', $named )['session'], array( 'session_id' => 1, 'agent_slug' => 1 ) ) ), 'a client can name the session it creates' );
 $GLOBALS['channel_smoke_user'] = 3;
@@ -706,6 +713,21 @@ $transcripts->update_title( (string) $thread, 'Launch plan' );
 $assert( 'Reply from bot-a', $run( 'chat', array( 'session_id' => $thread, 'agent' => 'bot-a', 'message' => 'Draft the launch plan' ) )['reply'] ?? null, 'bot-a answers Bob in the thread' );
 $GLOBALS['channel_smoke_user'] = 1;
 $assert( array( $thread ), array_column( $run( 'list-conversation-sessions', $team_owner )['sessions'], 'session_id' ), 'Alice sees Bob’s thread' );
+
+// Alice and Bob share a channel with Bot C, but only Alice can chat with it.
+$chat_access_channel = $run( 'create-channel', array( 'name' => 'Bot access', 'agent' => 'bot-c', 'members' => array( 'user:2' ) ) )['channel'];
+$chat_access_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $chat_access_channel['id'] ) );
+$chat_access_session = $run( 'create-conversation-session', $chat_access_owner + array( 'main' => true ) )['session']['session_id'];
+foreach ( array( 1 => true, 2 => false ) as $user_id => $can_chat ) {
+	$GLOBALS['channel_smoke_user'] = $user_id;
+	foreach ( array( 'channel' => $chat_access_channel['id'], 'session' => $chat_access_session ) as $type => $scope_id ) {
+		$roster = $run( 'list-members', $member_scope( $type, $scope_id ) )['members'];
+		$assert( array( 'agent:bot-c' => $can_chat ), array_column( $roster, 'can_chat', 'member' ), "user $user_id sees their chat access on agent rows only in the $type roster" );
+	}
+	$result = $run( 'chat', array( 'session_id' => $chat_access_session, 'message' => 'Hello @bot-c', 'mentions' => array( $mention( 'bot-c' ) ) ) );
+	$assert( $can_chat ? array( 'bot-c' ) : array(), array_column( $result['responders'], 'agent_slug' ), "Bot C answers user $user_id only when their roster says they can chat" );
+}
+$GLOBALS['channel_smoke_user'] = 1;
 
 // A channel without an agent: people talk, and an agent answers once mentioned.
 $people = $run( 'create-channel', array( 'name' => 'people', 'members' => array( 'user:2' ) ) )['channel'];
@@ -1367,6 +1389,7 @@ $assert( array( $agent_main, array( 'bot-a' ), array( 'agent:bot-a', 'user:2' ),
 $agent_channels = array_column( $run( 'list-channels', $bot_a )['channels'], null, 'id' );
 $assert( $bob_display, $agent_channels[ $with_agent['id'] ]['direct_member'], 'the paired agent sees the person' );
 wp_unregister_agent( 'bot-a' );
+$assert( array( 'agent:bot-a' => false ), array_column( $run( 'list-members', $member_scope( 'channel', $with_agent['id'] ) )['members'], 'can_chat', 'member' ), 'an unregistered agent cannot be chatted with' );
 $assert( array( 'member' => 'agent:bot-a', 'name' => '', 'avatar_url' => '' ), $run( 'get-channel', array( 'id' => $with_agent['id'] ) )['channel']['direct_member'], 'an unregistered agent remains in the channel display' );
 $assert( array( 'deleted' => true ), $run( 'delete-channel', array( 'id' => $with_agent['id'] ) ), 'a person can delete their direct channel with an agent' );
 $legacy_direct = $run( 'create-channel', array( 'kind' => 'direct', 'name' => 'Old-style direct' ) )['channel'];
