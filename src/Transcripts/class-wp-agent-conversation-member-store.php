@@ -151,6 +151,19 @@ final class WP_Agent_Conversation_Member_Store {
 		return null !== $query && false !== $this->db->query( $query );
 	}
 
+	/** Remove a person's direct conversation memberships within one channel. */
+	public function delete_channel_session_memberships( int $channel_id, string $member ): bool {
+		$query = $this->db->prepare(
+			"DELETE FROM %i WHERE member = %s AND scope_type = 'session' AND HEX(scope_id) IN (SELECT HEX(session_id) FROM %i WHERE owner_type = 'channel' AND HEX(owner_key) = HEX(%s))",
+			$this->table_name(),
+			$member,
+			$this->db->prefix . WP_Agent_Table_Conversation_Store::TABLE_SUFFIX,
+			(string) $channel_id
+		);
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $query && false !== $this->db->query( $query );
+	}
+
 	/**
 	 * Remove a person from every channel and conversation on this site.
 	 *

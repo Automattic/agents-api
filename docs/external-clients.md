@@ -129,6 +129,9 @@ subscriber with only an account doesn't have it. Check it with
 `current_user_can( 'agents_team_member' )`, and use `add_cap()` or `remove_cap()`
 to change it for a person or role. Native channels default to `members`. Bridged channels keep their platform's access and can't be
 opened to the site. Each ability's permission callback still decides access.
+`agents/list-channels` and `agents/get-channel` return `main_activity_gmt`, the
+GMT time of the last message in the main conversation, or `null` if it has none.
+Thread replies and channel renames don't change it.
 
 Channel membership and agent access are separate. Membership decides who can
 read a channel; WordPress decides who can chat with each agent (an access grant,
@@ -181,6 +184,10 @@ it with its `session_id`. In a channel thread, `agents/chat` doesn't need an
 `agent`: the message is saved, and the members and `mentions` decide who answers.
 With nobody to answer, `responders` is empty. List a channel's
 threads with `agents/list-conversation-sessions` and the same `session_owner`.
+When a thread starts from a message and no title is supplied, its title is a
+one-line prefix of the message text. Longer titles are shortened at a word
+boundary where possible and end in `…`, fitting within 80 characters. A message
+without text leaves the title empty.
 
 Read messages with `agents/get-conversation-session`. In native channels,
 including the main conversation, messages people post have their WordPress user
@@ -192,7 +199,13 @@ by a native message's `metadata.author_id` to mark the reader's own messages.
 Bridged author IDs belong to the external platform, not necessarily WordPress.
 
 For a signed-in person, use `added_only: true` without an owner to find threads
-shared directly with them outside channels they can already read.
+shared directly with them outside channels they can already read. To leave a
+readable native channel or conversation where you are a direct member, call
+`agents/update-member` with the channel or session scope, `operation: "remove"`,
+and `member: "user:<your ID>"`. This doesn't work for agent tokens or fixed direct
+channels. Leaving a members-only channel also removes your direct memberships
+in its conversations and any participant access from past posts. Leaving a
+thread removes it from your added-thread list.
 `agents/list-tasks` lists one agent's conversations, so it leaves these out. A2A addresses one agent per URL, so
 send these messages with `agents/chat`. The
 credential cannot authenticate other REST routes (including the abilities listing

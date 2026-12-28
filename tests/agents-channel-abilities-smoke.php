@@ -381,7 +381,9 @@ $assert( $solo_members, $run( 'list-members', $solo_scope )['members'], 'user me
 $assert( $solo['session_id'], $run( 'append-conversation-session', $post )['session']['session_id'], 'user membership grants posting access' );
 $assert( 'Hello from user 3', $run( 'get-conversation-session', $solo_id )['session']['messages'][0]['content'], 'user membership grants transcript access' );
 $GLOBALS['channel_smoke_user'] = 2;
-$assert( array( 'success' => true ), $run( 'update-member', $solo_scope + array( 'operation' => 'remove', 'member' => 'user:3' ) ), 'owner can remove a user member' );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( array( 'success' => true ), $run( 'update-member', $solo_scope + array( 'operation' => 'remove', 'member' => 'user:3' ) ), 'a person can leave a private conversation they were added to' );
+$GLOBALS['channel_smoke_user'] = 2;
 $assert( array( 'agent:bot-a' ), array_column( $run( 'list-members', $solo_scope )['members'], 'member' ), 'removed user no longer listed' );
 
 $GLOBALS['channel_smoke_user'] = 3;
@@ -715,7 +717,8 @@ $assert( '', $people_thread['agent_slug'] ?? '', 'its thread belongs to no agent
 $people_channel = array( 'id' => $people['id'] );
 $people_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $people['id'] ) );
 $main_request = $people_owner + array( 'main' => true );
-$assert( null, $run( 'get-channel', $people_channel )['channel']['main_session_id'], 'a channel starts without a main conversation' );
+$empty = $run( 'get-channel', $people_channel )['channel'];
+$assert( array( null, null ), array( $empty['main_session_id'], $empty['main_activity_gmt'] ), 'a channel starts without a main conversation or main activity' );
 // Let Alice claim the main conversation after Bob reads the empty slot. Bob then inserts and loses his claim.
 $winner = null;
 $GLOBALS['wpdb']->after_main_read = static function () use ( $run, $main_request, &$winner ): void {
@@ -736,12 +739,18 @@ $assert( array( $main_id, $people_thread['session_id'] ), array_column( $all_peo
 $assert( array( $people_thread['session_id'] ), array_column( $run( 'list-conversation-sessions', $people_owner + array( 'limit' => 1 ) )['sessions'], 'session_id' ), 'thread listing excludes main before applying the limit' );
 $assert( $main_id, $run( 'get-channel', $people_channel )['channel']['main_session_id'], 'get-channel returns the main ID' );
 $assert( $main_id, array_column( $run( 'list-channels' )['channels'], 'main_session_id', 'id' )[ $people['id'] ], 'list-channels returns the main ID' );
+$main_activity = static fn (): array => array(
+	$run( 'get-channel', $people_channel )['channel']['main_activity_gmt'],
+	array_column( $run( 'list-channels' )['channels'], 'main_activity_gmt', 'id' )[ $people['id'] ],
+);
+$assert( array( null, null ), $main_activity(), 'a main conversation with no messages has no activity' );
 $GLOBALS['channel_smoke_user'] = 1;
 $assert( 'none', $run( 'update-channel', $people_channel + array( 'threads' => 'none' ) )['channel']['effective_threads'], 'channel managers can set replies in place' );
 $GLOBALS['channel_smoke_user'] = 2;
 $run( 'chat', array( 'session_id' => $main_id, 'message' => 'Main conversation check @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) ) );
 $main_read = $run( 'get-conversation-session', array( 'session_id' => $main_id ) )['session'];
 $assert( array( true, 'Reply from bot-a' ), array( $main_read['is_main'], $main_read['messages'][1]['content'] ?? null ), 'a mentioned bot answers in the main conversation itself' );
+$assert( array_fill( 0, 2, $main_read['last_activity_at'] ), $main_activity(), 'get and list return the time of the main post' );
 $hit = $run( 'search-conversation-sessions', $people_owner + array( 'query' => 'Main conversation check' ) )['hits'][0];
 $assert( array( $main_id, true ), array( $hit['session_id'], $hit['is_main'] ), 'search finds and marks messages in the main conversation' );
 $assert( false, $transcripts->set_session_owner( $main_id, $team_owner['session_owner'] ), 'the main conversation cannot move to another owner' );
@@ -767,6 +776,7 @@ $assert( array( $winner, $winner ), array( $created, $run( 'create-conversation-
 $assert( true, in_array( 'ROLLBACK', $GLOBALS['wpdb']->writes, true ), 'the losing thread claim rolls back its candidate' );
 $from_message = $created['session'];
 $linked_id = $from_message['session_id'];
+$assert( 'Main check', $from_message['title'], 'a supplied title is kept instead of the message text' );
 $assert( array( $source['id'], $main_id, $source, '2' ), array( $from_message['origin_item_id'], $from_message['parent_session_id'], $from_message['messages'][0], (string) $from_message['messages'][0]['metadata']['author_id'] ), 'the thread starts with the stored message and its original author' );
 $assert( array( array(), 0 ), array( $called, $thread_saves ), 'copying a mention runs no bot and publishes no message event' );
 $assert( $source['id'], $run( 'get-conversation-session', array( 'session_id' => $linked_id ) )['session']['origin_item_id'], 'reading the thread returns the origin ID' );
@@ -787,7 +797,7 @@ $assert( 'agents_channel_thread_requires_main', $run( 'create-conversation-sessi
 $transcripts->delete_session( $linked_id );
 $assert( false, isset( $run( 'get-conversation-session', $main_input )['session']['messages'][0]['thread'] ), 'deleting a thread clears the message’s link' );
 $reopened = $run( 'create-conversation-session', array_diff_key( $thread_request, array( 'title' => true ) ) )['session'];
-$assert( array( true, '' ), array( $reopened['session_id'] !== $linked_id, $reopened['title'] ), 'starting again makes a new thread with the normal default title' );
+$assert( array( true, $source['content'] ), array( $reopened['session_id'] !== $linked_id, $reopened['title'] ), 'a new thread defaults to its short source text' );
 $transcripts->delete_session( $reopened['session_id'] );
 $attachment = array( 'type' => 'file', 'url' => 'https://example.test/notes.txt' );
 $GLOBALS['channel_smoke_user'] = 1;
@@ -805,6 +815,16 @@ $GLOBALS['channel_smoke_user'] = 2;
 $notes = $run( 'get-conversation-session', $main_input + array( 'cursor' => 2, 'limit' => 1 ) )['session']['messages'][0];
 $assert( array( array( $attachment ), '2026-01-01T01:02:03Z', $notes_thread['session_id'] ), array( $notes_thread['messages'][0]['attachments'], $notes_thread['messages'][0]['created_at'], $notes['thread']['session_id'] ), 'the copy keeps attachments and time, and the next page links to it' );
 $transcripts->delete_session( $notes_thread['session_id'] );
+foreach ( array(
+	'whitespace' => array( "  Line one\n\tLine two  ", 'Line one Line two' ),
+	'long words' => array( str_repeat( 'review ', 11 ) . 'checklist', rtrim( str_repeat( 'review ', 11 ) ) . '…' ),
+	'multibyte'  => array( str_repeat( 'é', 81 ), str_repeat( 'é', 79 ) . '…' ),
+	'no text'    => array( '', '' ),
+) as $label => list( $content, $title ) ) {
+	$run( 'append-conversation-session', $main_input + array( 'messages' => array( array( 'id' => $label, 'role' => 'user', 'content' => $content, 'attachments' => array( $attachment ) ) ) ) );
+	$named = $run( 'create-conversation-session', array( 'origin_item_id' => $label, 'title' => '' ) + $thread_request );
+	$assert( $title, $named['session']['title'] ?? $named, "thread title from $label" );
+}
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( 'agents_conversation_session_owner_forbidden', $run( 'create-conversation-session', $main_request ), 'a nonmember cannot get or create the main conversation' );
 $assert( 'agents_conversation_session_owner_forbidden', $run( 'create-conversation-session', $thread_request ), 'a nonmember cannot start a message thread' );
@@ -826,10 +846,17 @@ $original = $run( 'get-conversation-session', $main_chat )['session']['messages'
 $answer = $run( 'get-conversation-session', $answer_thread )['session'];
 $assert( true, in_array( $posted['session_id'], array_column( $run( 'list-conversation-sessions', $people_followed )['sessions'], 'session_id' ), true ), 'the author follows the thread started by the bot answer' );
 $assert( array( $replacement, $posted['session_id'], $original['id'], array( $ask['message'], 'Reply from bot-a' ) ), array( $posted['message_session_id'], $original['thread']['session_id'], $answer['origin_item_id'], array_column( $answer['messages'], 'content' ) ), 'a mention is posted in main and answered in its linked thread, with the mention first' );
+$assert( $ask['message'], $answer['title'], 'the automatically started thread also uses the source text' );
+// Set a distinct main timestamp so a same-second thread post cannot hide a regression.
+$main_time = '2025-01-01 00:00:00';
+$GLOBALS['wpdb']->query( $GLOBALS['wpdb']->prepare( 'UPDATE %i SET last_activity_gmt = %s WHERE session_id = %s', $transcripts->table_name(), $main_time, $replacement ) );
 $assert( 'agents_chat_run_already_started', $run( 'chat', $ask ), 'retrying a main message does not start a second turn' );
 $assert( array( array( 'bot-a' ), 1, 2 ), array( $called, count( $run( 'get-conversation-session', $main_chat )['session']['messages'] ), count( $run( 'get-conversation-session', $answer_thread )['session']['messages'] ) ), 'retry changes neither transcript and calls no bot' );
 $followup = $run( 'chat', $answer_thread + array( 'message' => 'One more thing @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) ) );
 $assert( array( $posted['session_id'], 'Reply from bot-a' ), array( $followup['session_id'], $followup['reply'] ), 'a follow-up is answered in the same thread' );
+$assert( array( $main_time, $main_time ), $main_activity(), 'new posts in a thread do not change main activity' );
+$run( 'update-channel', $people_channel + array( 'name' => 'People renamed' ) );
+$assert( array( $main_time, $main_time ), $main_activity(), 'renaming the channel does not change main activity' );
 $quiet = $run( 'chat', $main_chat + array( 'message' => 'Lunch?' ) );
 $quiet_message = $run( 'get-conversation-session', $main_chat )['session']['messages'][1];
 $assert( array( $replacement, array(), 'Lunch?', false ), array( $quiet['session_id'], $quiet['responders'], $quiet_message['content'], isset( $quiet_message['thread'] ) ), 'a message to nobody stays in main without a thread' );
@@ -972,10 +999,10 @@ $GLOBALS['channel_smoke_user'] = 2;
 $assert( false, in_array( $people_thread['session_id'], array_column( $run( 'list-conversation-sessions', $added )['sessions'], 'session_id' ), true ), 'a direct member does not see a duplicate of a thread in their readable channel' );
 $GLOBALS['channel_smoke_user'] = 6;
 $assert( array(), $run( 'list-conversation-sessions', $added )['sessions'], 'a person without a direct membership sees nothing' );
-$GLOBALS['channel_smoke_user'] = 1;
-$run( 'update-member', $added_scope + array( 'operation' => 'remove' ) + $add_carol );
 $GLOBALS['channel_smoke_user'] = 3;
-$assert( array(), $run( 'list-conversation-sessions', $added )['sessions'], 'removing a person’s thread membership removes it from discovery' );
+$assert( array( 'success' => true ), $run( 'update-member', $added_scope + array( 'operation' => 'remove' ) + $add_carol ), 'a person can leave a thread they were added to' );
+$assert( array(), $run( 'list-conversation-sessions', $added )['sessions'], 'leaving a thread removes it from added-thread discovery' );
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'get-conversation-session', $people_chat ), 'a thread-only member loses read access after leaving' );
 
 // Pausing: messages are kept, nobody answers, and the thread's own members can do it.
 $thread_pause = $member_scope( 'session', $thread );
@@ -1180,6 +1207,7 @@ $native = $store->upsert_channel( '', '', 'general' );
 $native_scope = $member_scope( 'channel', $native['id'] );
 $native_session = $transcripts->create_session_for_owner( AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope::from_parts( 'site', AgentsAPI\Core\Database\Chat\agents_conversation_sessions_default_workspace_id() ), array( 'type' => 'channel', 'key' => (string) $native['id'] ), 'bot-a' );
 $transcripts->append_messages( $native_session, array( array( 'id' => 'native-hit', 'content' => 'native roadmap' ) ) );
+$run( 'update-member', $native_scope + array( 'operation' => 'set', 'member' => 'user:1' ) );
 $run( 'update-member', $native_scope + array( 'operation' => 'set', 'member' => 'user:2' ) );
 $native_access = static function ( int $user ) use ( $run, $native, $native_session ): array {
 	$GLOBALS['channel_smoke_user'] = $user;
@@ -1195,7 +1223,29 @@ $none = array( 'listed' => false, 'readable' => false, 'searched' => false );
 $assert( 'members', $native['visibility'], 'native channels default to members-only' );
 $assert( $all, $native_access( 2 ), 'a member who never posted finds, reads and searches the channel' );
 $assert( $none, $native_access( 3 ), 'a site user who is not a member cannot see a members-only channel' );
+$GLOBALS['channel_smoke_user'] = 2;
+$leave = $native_scope + array( 'operation' => 'remove', 'member' => 'user:2' );
+$member_execute = $GLOBALS['channel_smoke_abilities']['agents/update-member']['execute_callback'];
+$remove_other = $native_scope + array( 'operation' => 'remove', 'member' => 'user:1' );
+$assert( 'permission_denied', $run( 'update-member', $remove_other ), 'Bob cannot remove another member' );
+$assert( 'permission_denied', $run( 'update-member', $leave + array( 'policy' => array( 'respond' => 'never' ) ) ), 'leaving does not allow changing a policy' );
+$assert( 'agents_conversation_session_owner_forbidden', $member_execute( $remove_other ), 'executing directly does not let Bob remove another member' );
+$token_leave = $leave + array( 'principal' => WP_Agent_Execution_Principal::agent_token( 2, 'bot-a', 11 ) );
+$assert( 'permission_denied', $run( 'update-member', $token_leave ), 'an agent token cannot leave for Bob' );
+$assert( 'agents_conversation_session_owner_forbidden', $member_execute( $token_leave ), 'executing directly does not let a token leave for Bob' );
+$native_thread_scope = $member_scope( 'session', $native_session );
+$assert( 'permission_denied', $run( 'update-member', $native_thread_scope + array( 'operation' => 'remove', 'member' => 'user:2' ) ), 'an inherited member cannot leave a thread without a direct row' );
 $GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $native_thread_scope + array( 'operation' => 'set', 'member' => 'user:2' ) );
+$store->record_participant( $native['id'], 'wp:2' );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array( 'success' => true ), $run( 'update-member', $leave ), 'Bob can leave his channel even if recorded as a participant' );
+$assert( $none, $native_access( 2 ), 'leaving a members-only channel removes it from listing, reading and search' );
+$assert( 'agents_conversation_session_owner_forbidden', $run( 'get-conversation-session', array( 'session_id' => $native_session ) ), 'Bob cannot read its thread after leaving, even if he was directly added to it' );
+$assert( false, in_array( $native_session, array_column( $run( 'list-conversation-sessions', $added )['sessions'], 'session_id' ), true ), 'the left channel does not reappear in Bob’s added threads' );
+$assert( 'permission_denied', $run( 'update-member', $leave ), 'Bob cannot leave again without a direct row' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( $all, $native_access( 1 ), 'Alice still has access after Bob leaves' );
 $assert( false, $run( 'update-member', $native_scope + array( 'operation' => 'set', 'member' => 'user:4' ) ) instanceof WP_Error, 'a user is added before leaving the site' );
 $assert( $none, $native_access( 4 ), 'a member removed from the site loses the channel' );
 $assert( false, $store->set_visibility( $channel['id'], 'site' ), 'bridged channels keep their platform access' );
@@ -1292,6 +1342,7 @@ $assert( 'agents_direct_channel_delete_forbidden', $run( 'delete-channel', $dire
 foreach ( array( $member_scope( 'channel', $between_people['id'] ), $member_scope( 'session', $direct_main ) ) as $scope ) {
 	$assert( 'agents_direct_channel_fixed_members', $run( 'update-member', $scope + array( 'operation' => 'set', 'member' => 'user:3' ) ), 'the direct pair cannot be expanded at ' . $scope['scope']['type'] . ' scope' );
 	$assert( 'agents_direct_channel_fixed_members', $run( 'update-member', $scope + array( 'operation' => 'remove', 'member' => 'user:1' ) ), 'the direct pair cannot be reduced at ' . $scope['scope']['type'] . ' scope' );
+	$assert( 'permission_denied', $run( 'update-member', $scope + array( 'operation' => 'remove', 'member' => 'user:2' ) ), 'the other person cannot leave the direct pair at ' . $scope['scope']['type'] . ' scope' );
 }
 foreach ( array( 'name' => 'New name', 'visibility' => 'site' ) as $field => $value ) {
 	$assert( 'agents_direct_channel_fixed_settings', $run( 'update-channel', $direct_input + array( $field => $value ) ), 'direct channel cannot change ' . $field );

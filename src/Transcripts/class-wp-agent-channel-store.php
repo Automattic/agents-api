@@ -432,8 +432,8 @@ final class WP_Agent_Channel_Store {
 			return array();
 		}
 		$sessions = $this->db->prefix . WP_Agent_Table_Conversation_Store::TABLE_SUFFIX;
-		$query    = "SELECT c.*, (SELECT s.session_id FROM %i s WHERE s.session_id = c.main_session_id AND s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS live_main_session_id, (SELECT MAX(s.last_activity_gmt) FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS last_activity_gmt FROM %i c";
-		$args     = array( $sessions, $sessions, $this->table_name() );
+		$query    = "SELECT c.*, ms.session_id AS live_main_session_id, CASE WHEN ms.message_count > 0 THEN ms.last_activity_gmt ELSE NULL END AS main_activity_gmt, (SELECT MAX(s.last_activity_gmt) FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS last_activity_gmt FROM %i c LEFT JOIN %i ms ON ms.session_id = c.main_session_id AND ms.owner_type = 'channel' AND ms.owner_key = CAST(c.id AS CHAR)";
+		$args     = array( $sessions, $this->table_name(), $sessions );
 		$where    = array();
 		if ( null !== $ids ) {
 			$where[] = 'c.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ')';
@@ -498,6 +498,13 @@ final class WP_Agent_Channel_Store {
 		);
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
 		return null !== $prepared && false !== $this->db->query( $prepared );
+	}
+
+	/** Forget the native participant grant when a person leaves their channel. */
+	public function delete_native_participant( int $channel_id, int $user_id ): bool {
+		$query = $this->db->prepare( 'DELETE FROM %i WHERE channel_id = %d AND external_user_id = %s', $this->participants_table_name(), $channel_id, 'wp:' . $user_id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $query && false !== $this->db->query( $query );
 	}
 
 	/** @param list<string> $external_user_ids Candidate participant IDs. */
