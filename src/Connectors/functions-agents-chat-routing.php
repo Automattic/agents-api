@@ -71,15 +71,24 @@ function agents_chat_mentions( mixed $value ): array {
 }
 
 /**
+ * Whether the sender may chat with this registered agent, before response policies apply.
+ *
+ * @param string       $slug Agent slug.
+ * @param array<mixed> $input Request carrying the sender's chat authorization context.
+ */
+function agents_chat_sender_can_chat( string $slug, array $input ): bool {
+	return isset( wp_get_agents()[ $slug ] ) && agents_chat_permission( array( 'agent' => $slug ) + $input );
+}
+
+/**
  * Whether a message mentions a registered agent, other than the addressed one, that its sender may chat with.
  *
  * @param array<mixed> $input Chat input.
  * @param string       $agent Addressed agent slug.
  */
 function agents_chat_mentions_another_agent( array $input, string $agent ): bool {
-	$agents = wp_get_agents();
 	foreach ( agents_chat_mentions( $input['mentions'] ?? null ) as $mention ) {
-		if ( 'agent' === $mention['type'] && $agent !== $mention['id'] && isset( $agents[ $mention['id'] ] ) && agents_chat_permission( array( 'agent' => $mention['id'] ) + $input ) ) {
+		if ( 'agent' === $mention['type'] && $agent !== $mention['id'] && agents_chat_sender_can_chat( $mention['id'], $input ) ) {
 			return true;
 		}
 	}
@@ -239,9 +248,8 @@ function agents_chat_response_plan( array $input, array $routing, array $facts, 
 	$authors  = agents_chat_transcript_authors( $messages );
 	$decision = WP_Agent_Response_Router::decide( $routing['roster'], $facts + array( 'is_new_conversation' => array() === $messages ), $authors, WP_Agent_Conversation_Member_Store::site_policy() );
 	$turns    = array();
-	$agents   = wp_get_agents();
 	foreach ( $decision['responders'] as $slug ) {
-		if ( ! isset( $agents[ $slug ] ) || ! agents_chat_permission( array( 'agent' => $slug ) + $input ) ) {
+		if ( ! agents_chat_sender_can_chat( $slug, $input ) ) {
 			continue;
 		}
 		$turns[] = array(
@@ -455,7 +463,7 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 		if ( isset( $turn['source'] ) ) {
 			$turn_input   = $turn['source']['input'];
 			$turn_context = agents_chat_restore_routing_source( $turn['source'] );
-			if ( null === $turn_context || ! agents_chat_permission( array( 'agent' => $turn['agent_slug'] ) + $turn_input ) ) {
+			if ( null === $turn_context || ! agents_chat_sender_can_chat( $turn['agent_slug'], $turn_input ) ) {
 				continue;
 			}
 		}
@@ -768,7 +776,7 @@ function agents_chat_resume_responders( array $run, ?WP_Agent_Workspace_Scope $w
 			return;
 		}
 		$context['workspace'] = $workspace;
-		$turns                = array_values( array_filter( $continuation['turns'], static fn( array $turn ): bool => isset( $turn['source'] ) || agents_chat_permission( array( 'agent' => $turn['agent_slug'] ) + $input ) ) );
+		$turns                = array_values( array_filter( $continuation['turns'], static fn( array $turn ): bool => isset( $turn['source'] ) || agents_chat_sender_can_chat( $turn['agent_slug'], $input ) ) );
 		if ( WP_Agent_Chat_Run_Control::STATUS_COMPLETED === $run['status'] ) {
 			$reply_turns = agents_chat_reply_turns( $input, $context, $continuation['turn'] );
 			if ( isset( $continuation['turn']['source'] ) ) {

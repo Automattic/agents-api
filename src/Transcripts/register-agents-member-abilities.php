@@ -9,6 +9,7 @@ namespace AgentsAPI\Core\Database\Chat;
 
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use function AgentsAPI\AI\Connectors\agents_chat_permission;
+use function AgentsAPI\AI\Connectors\agents_chat_sender_can_chat;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -40,6 +41,10 @@ add_action(
 				'member'     => $member,
 				'name'       => array( 'type' => 'string' ),
 				'avatar_url' => array( 'type' => 'string' ),
+				'can_chat'   => array(
+					'type'        => 'boolean',
+					'description' => 'Whether the caller can chat with this agent. Only present for agents in channel and session rosters.',
+				),
 				'policy'     => $policy,
 				'overrides'  => $policy,
 				'inherited'  => array( 'type' => 'boolean' ),
@@ -306,7 +311,20 @@ function agents_list_members( array $input ): array|\WP_Error {
 	if ( null === $local ) {
 		return agents_member_store_unavailable();
 	}
+	// Match routed chat's input: implicit callers use request auth, and only a trusted
+	// principal object from this ability may supply an explicit chat principal.
+	$chat_input = $input;
+	unset( $chat_input['scope'], $chat_input['principal'] );
+	if ( ( $input['principal'] ?? null ) instanceof WP_Agent_Execution_Principal ) {
+		$chat_input['principal'] = $input['principal']->to_array();
+	}
+	if ( 'session' === $context['scope']['type'] ) {
+		$chat_input['session_id'] = $context['scope']['id'];
+	}
 	foreach ( $members as $index => $entry ) {
+		if ( str_starts_with( $entry['member'], 'agent:' ) ) {
+			$members[ $index ]['can_chat'] = agents_chat_sender_can_chat( substr( $entry['member'], 6 ), $chat_input );
+		}
 		$name = agents_member_name( $entry['member'] );
 		if ( '' !== $name ) {
 			$members[ $index ]['name'] = $name;
