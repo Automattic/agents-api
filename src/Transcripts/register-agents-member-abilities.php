@@ -42,6 +42,7 @@ add_action(
 				'avatar_url' => array( 'type' => 'string' ),
 				'policy'     => $policy,
 				'overrides'  => $policy,
+				'inherited'  => array( 'type' => 'boolean' ),
 			), array( 'member' ) ),
 		);
 		$abilities = array(
@@ -292,6 +293,7 @@ function agents_list_members( array $input ): array|\WP_Error {
 		if ( '' !== $avatar_url ) {
 			$members[ $index ]['avatar_url'] = $avatar_url;
 		}
+		$members[ $index ]['inherited'] = ! isset( $local[ $entry['member'] ] );
 		if ( ! empty( $local[ $entry['member'] ] ) ) {
 			$members[ $index ]['overrides'] = $local[ $entry['member'] ];
 		}

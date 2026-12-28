@@ -164,7 +164,9 @@ and `session_owner` `{ "type": "channel", "key": "<channel id>" }`, then chat in
 it with its `session_id`. In a channel thread, `agents/chat` doesn't need an
 `agent`: the message is saved, and the members and `mentions` decide who answers.
 With nobody to answer, `responders` is empty. List a channel's
-threads with `agents/list-conversation-sessions` and the same `session_owner`;
+threads with `agents/list-conversation-sessions` and the same `session_owner`.
+For a signed-in person, use `added_only: true` without an owner to find threads
+shared directly with them outside channels they can already read.
 `agents/list-tasks` lists one agent's conversations, so it leaves these out. A2A addresses one agent per URL, so
 send these messages with `agents/chat`. The
 credential cannot authenticate other REST routes (including the abilities listing

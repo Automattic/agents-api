@@ -17,6 +17,7 @@
 
 namespace AgentsAPI\Core\Database\Chat;
 
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_task_channel;
@@ -1015,28 +1016,7 @@ KEY user_id (user_id,following)
 		$values[] = $this->table_name();
 		$values[] = self::owner_scope( $workspace, $owner );
 
-		if ( isset( $args['agent_slug'] ) && '' !== $args['agent_slug'] ) {
-			$sql     .= true === ( $args['include_unassigned'] ?? false ) ? " AND agent_slug IN (%s, '')" : ' AND agent_slug = %s';
-			$values[] = self::string_value( $args['agent_slug'] );
-			if ( true === ( $args['exact_agent_slug'] ?? false ) ) {
-				$sql     .= ' AND HEX(agent_slug) = HEX(%s)';
-				$values[] = self::string_value( $args['agent_slug'] );
-			}
-		}
-
-		if ( isset( $args['context'] ) && '' !== $args['context'] ) {
-			$sql     .= ' AND context = %s';
-			$values[] = self::string_value( $args['context'] );
-		}
-
-		if ( isset( $args['scope'] ) ) {
-			$sql     .= ' AND scope = %s';
-			$values[] = self::string_value( $args['scope'] );
-		}
-		if ( isset( $args['parent_session_id'] ) ) {
-			$sql     .= ' AND parent_session_id = %s';
-			$values[] = self::string_value( $args['parent_session_id'] );
-		}
+		$sql .= $this->session_list_filters( $args, $values );
 
 		if ( null !== $main_id && ( $followed_only || false === ( $args['include_main'] ?? null ) ) ) {
 			$sql     .= ' AND session_id <> %s';
@@ -1067,6 +1047,119 @@ KEY user_id (user_id,following)
 		}
 
 		return $sessions;
+	}
+
+	/**
+	 * Page direct session memberships, excluding sessions in already readable channels.
+	 *
+	 * @param array<string,mixed> $args List filters and pagination.
+	 * @return list<array<string,mixed>>
+	 */
+	public function list_added_sessions( WP_Agent_Workspace_Scope $workspace, WP_Agent_Execution_Principal $principal, array $args = array() ): array {
+		if ( ! WP_Agent_Channel_Owner_Access::is_site_user( $principal ) || ! WP_Agent_Conversation_Member_Store::enabled() ) {
+			return array();
+		}
+		$members = new WP_Agent_Conversation_Member_Store( $this->db() );
+		if ( ! $members->maybe_install_schema() ) {
+			return array();
+		}
+
+		// Only the built-in channel resolver's read rules can be represented here.
+		$channels = agents_conversation_session_owner_resolver( 'channel' ) instanceof WP_Agent_Channel_Owner_Access
+			? WP_Agent_Channel_Owner_Access::store()
+			: null;
+		$sql      = 'SELECT s.*';
+		$values   = array();
+		if ( null !== $channels ) {
+			$sql     .= ', c.connector AS channel_connector, c.main_session_id, s.id IN (SELECT session_id FROM %i WHERE user_id = %d AND following = 1) AS is_following';
+			$values[] = $this->follows_table_name();
+			$values[] = $principal->acting_user_id;
+		}
+		$sql     .= ' FROM %i AS m INNER JOIN (SELECT ' . self::SESSION_COLUMNS . ' FROM %i) AS s ON s.session_id = m.scope_id AND HEX(s.session_id) = HEX(m.scope_id)';
+		$values[] = $members->table_name();
+		$values[] = $this->table_name();
+		if ( null !== $channels ) {
+			$sql     .= " LEFT JOIN %i AS c ON HEX(s.owner_type) = HEX('channel') AND c.id = s.owner_key AND HEX(CAST(c.id AS CHAR)) = HEX(s.owner_key)";
+			$values[] = $channels->table_name();
+		}
+		$sql     .= " WHERE m.member = %s AND m.scope_type = 'session' AND HEX(s.workspace_type) = HEX(%s) AND HEX(s.workspace_id) = HEX(%s)";
+		$values[] = 'user:' . $principal->acting_user_id;
+		$values[] = $workspace->workspace_type;
+		$values[] = $workspace->workspace_id;
+
+		// A direct membership grants read access for user owners and existing channels.
+		$user_owner = "HEX(s.owner_type) = HEX('user') AND HEX(s.owner_key) <> ''";
+		$sql       .= null === $channels ? ' AND ' . $user_owner : ' AND ((' . $user_owner . ') OR c.id IS NOT NULL)';
+		if ( null !== $channels ) {
+			$excluded = WP_Agent_Channel_Owner_Access::readable_channel_ids( $principal );
+			if ( array() !== $excluded ) {
+				$sql   .= ' AND (c.id IS NULL OR c.id NOT IN (' . implode( ', ', array_fill( 0, count( $excluded ), '%d' ) ) . '))';
+				$values = array_merge( $values, $excluded );
+			}
+		}
+
+		$followed_only = true === ( $args['followed_only'] ?? false );
+		if ( $followed_only && null === $channels ) {
+			return array();
+		}
+		if ( $followed_only ) {
+			$sql     .= " AND c.connector = '' AND s.id IN (SELECT session_id FROM %i WHERE user_id = %d AND following = 1)";
+			$values[] = $this->follows_table_name();
+			$values[] = $principal->acting_user_id;
+		}
+		if ( null !== $channels && ( $followed_only || ! ( $args['include_main'] ?? false ) ) ) {
+			$sql .= " AND (c.connector IS NULL OR c.connector <> '' OR c.main_session_id IS NULL OR s.session_id <> c.main_session_id)";
+		}
+		$sql     .= $this->session_list_filters( $args, $values );
+		$sql     .= ' ORDER BY COALESCE(s.last_activity_gmt, s.created_gmt) DESC, s.id DESC LIMIT %d OFFSET %d';
+		$values[] = max( 1, self::int_value( $args['limit'] ?? 50 ) );
+		$values[] = max( 0, self::int_value( $args['offset'] ?? 0 ) );
+
+		$sessions = array();
+		foreach ( $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) ) as $row ) {
+			$session = $this->session_array( $row, false );
+			if ( '' === ( $row['channel_connector'] ?? null ) ) {
+				if ( $session['session_id'] === $row['main_session_id'] ) {
+					$session['is_main'] = true;
+				} else {
+					$session['is_following'] = 1 === self::int_value( $row['is_following'] ?? null );
+				}
+			}
+			$sessions[] = $session;
+		}
+		return $sessions;
+	}
+
+	/**
+	 * @param array<mixed>     $args List filters.
+	 * @param list<string|int> $values Placeholder values.
+	 * @return literal-string
+	 */
+	private function session_list_filters( array $args, array &$values ): string {
+		$sql = '';
+		if ( isset( $args['agent_slug'] ) && '' !== $args['agent_slug'] ) {
+			$sql     .= true === ( $args['include_unassigned'] ?? false ) ? " AND agent_slug IN (%s, '')" : ' AND agent_slug = %s';
+			$values[] = self::string_value( $args['agent_slug'] );
+			if ( true === ( $args['exact_agent_slug'] ?? false ) ) {
+				$sql     .= ' AND HEX(agent_slug) = HEX(%s)';
+				$values[] = self::string_value( $args['agent_slug'] );
+			}
+		}
+
+		if ( isset( $args['context'] ) && '' !== $args['context'] ) {
+			$sql     .= ' AND context = %s';
+			$values[] = self::string_value( $args['context'] );
+		}
+
+		if ( isset( $args['scope'] ) ) {
+			$sql     .= ' AND scope = %s';
+			$values[] = self::string_value( $args['scope'] );
+		}
+		if ( isset( $args['parent_session_id'] ) ) {
+			$sql     .= ' AND parent_session_id = %s';
+			$values[] = self::string_value( $args['parent_session_id'] );
+		}
+		return $sql;
 	}
 
 	/** @inheritdoc */
