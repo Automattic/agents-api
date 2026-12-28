@@ -582,7 +582,7 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 | `agents/list-tasks` | List readable conversations for an agent in the A2A `ListTasks` format (legacy 0.3 task shape), including channel metadata. With `protocolVersion` `1.0`, list the caller's own turns as 1.0 tasks. |
 | `agents/get-task` | Read one of the caller's turns as an A2A 1.0 `Task`. |
 | `agents/cancel-task` | Request cancellation of one of the caller's turns. |
-| `agents/list-conversation-sessions` | List sessions for the resolved `(workspace, owner)` tuple. |
+| `agents/list-conversation-sessions` | List sessions for the resolved `(workspace, owner)` tuple, or use `added_only: true` to find sessions shared directly with the caller outside channels they can already read. |
 | `agents/search-conversation-sessions` | Search messages and session titles across readable conversations in the requested workspace. |
 | `agents/get-conversation-session` | Read one session owned by the current principal. |
 | `agents/create-conversation-session` | Create an empty session for the current principal. |

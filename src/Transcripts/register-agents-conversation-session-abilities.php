@@ -406,6 +406,19 @@ function agents_list_tasks_ability_params( array $input ): array {
  * @return array<string, mixed>|\WP_Error
  */
 function agents_list_conversation_sessions( array $input ) {
+	$added_only = true === ( $input['added_only'] ?? false );
+	if ( $added_only ) {
+		$principal = agents_conversation_sessions_principal( $input );
+		if ( null === $principal || ! WP_Agent_Channel_Owner_Access::is_site_user( $principal ) ) {
+			return array( 'sessions' => array() );
+		}
+		// This view is always across owners, for the authenticated caller.
+		unset( $input['session_owner'] );
+		if ( is_array( $input['client_context'] ?? null ) ) {
+			unset( $input['client_context']['session_owner'] );
+		}
+		$input['principal'] = $principal;
+	}
 	$context = agents_conversation_sessions_context( $input );
 	if ( is_wp_error( $context ) ) {
 		return $context;
@@ -442,6 +455,14 @@ function agents_list_conversation_sessions( array $input ) {
 	}
 
 	$args['include_main'] = true === ( $input['include_main'] ?? false );
+	if ( $added_only ) {
+		$args['followed_only'] = true === ( $input['followed_only'] ?? false );
+		$store                 = $context['store'];
+		$sessions              = $store instanceof WP_Agent_Table_Conversation_Store
+			? $store->list_added_sessions( $workspace, $context['principal'], $args )
+			: array();
+		return array( 'sessions' => array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions ) );
+	}
 	if ( $context['store'] instanceof WP_Agent_Table_Conversation_Store && WP_Agent_Channel_Owner_Access::is_site_user( $context['principal'] ) ) {
 		$args['following_user_id'] = $context['principal']->acting_user_id;
 	}
@@ -945,20 +966,25 @@ function agents_conversation_session_owner_allowed( WP_Agent_Execution_Principal
 		return true;
 	}
 
-	/**
-	 * Filter shared owner access resolvers, keyed by owner type.
-	 *
-	 * @param mixed $resolvers Map of owner types to WP_Agent_Conversation_Owner_Access instances.
-	 */
-	$resolvers = apply_filters( 'agents_api_conversation_owner_access', array() );
-	$resolver  = is_array( $resolvers ) ? $resolvers[ $owner['type'] ] ?? null : null;
-	if ( ! $resolver instanceof WP_Agent_Conversation_Owner_Access || $resolver->owner_type() !== $owner['type'] ) {
+	$resolver = agents_conversation_session_owner_resolver( $owner['type'] );
+	if ( null === $resolver ) {
 		return false;
 	}
 	if ( 'update_title' === $operation && $resolver instanceof WP_Agent_Channel_Owner_Access ) {
 		return $resolver->can_update_title( $principal, $owner, $session );
 	}
 	return 'read' === $operation ? $resolver->can_read( $principal, $owner, $session ) : $resolver->can_append( $principal, $owner, $session );
+}
+
+function agents_conversation_session_owner_resolver( string $type ): ?WP_Agent_Conversation_Owner_Access {
+	/**
+	 * Filter shared owner access resolvers, keyed by owner type.
+	 *
+	 * @param mixed $resolvers Map of owner types to WP_Agent_Conversation_Owner_Access instances.
+	 */
+	$resolvers = apply_filters( 'agents_api_conversation_owner_access', array() );
+	$resolver  = is_array( $resolvers ) ? $resolvers[ $type ] ?? null : null;
+	return $resolver instanceof WP_Agent_Conversation_Owner_Access && $resolver->owner_type() === $type ? $resolver : null;
 }
 
 function agents_conversation_session_owner_forbidden( string $type ): \WP_Error {
@@ -1274,6 +1300,10 @@ function agents_conversation_sessions_list_input_schema(): array {
 			'offset'            => array( 'type' => 'integer' ),
 			'include_main'      => array( 'type' => 'boolean' ),
 			'followed_only'     => array( 'type' => 'boolean' ),
+			'added_only'        => array(
+				'type'        => 'boolean',
+				'description' => 'List conversations the signed-in caller was added to directly, outside channels they can already read.',
+			),
 			'agent'             => array( 'type' => 'string' ),
 			'context'           => array( 'type' => 'string' ),
 			'scope'             => array(

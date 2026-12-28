@@ -204,6 +204,17 @@ apply after filtering. Posting updates `last_activity_at`; following and
 reading do not. Following does not change membership or access. If you lose
 access to the channel, its threads no longer appear in your list.
 
+#### Find conversations shared directly with you
+
+With the table store, pass `added_only: true` to `agents/list-conversation-sessions`
+without a `session_owner`. It returns the usual summaries for conversations
+in the requested workspace that you were added to directly and can still read,
+newest activity first. Summaries identify the channel by `owner_type` and
+`owner_key` when applicable. Conversations in channels you can already read are
+left out, so an app can show the extra conversations separately without duplicates.
+`limit` and `offset` apply after filtering. Agent tokens get an empty list.
+Removing your membership or deleting the conversation takes it off the list.
+
 ### Conversation members (#641)
 
 `agents/list-members` takes `scope: {type: "session" | "channel", id}` and
@@ -217,8 +228,11 @@ any. To change one field, send the `overrides` back with that field changed, so
 the others keep inheriting. `can_update` says whether the caller can use
 `agents/update-member` here.
 
-For sessions and channels, the list follows conversation read access; recorded
-connector participants do not become members automatically.
+For sessions and channels, `inherited` is `false` when the member was set at the
+requested scope, even if that entry has no policy overrides. It is `true` when
+the member comes from a broader scope or is present by default. You can only
+remove entries set at the requested scope. The list follows conversation read
+access; recorded connector participants do not become members automatically.
 
 To list the site team and bots, pass `scope: {type: "site"}` with no `id`.
 Only signed-in team members can read this list. Belonging to a channel is not
@@ -228,7 +242,7 @@ An explicit denial of the team capability keeps a person off the list.
 
 People are sorted by display name, then bots by label. Only bots you can chat
 with are listed. Entries use the same `member`, `name`, and `avatar_url` fields,
-but have no `policy` or `overrides`. `pause` is `null` and `can_update` is
+but have no `policy`, `overrides`, or `inherited`. `pause` is `null` and `can_update` is
 `false`. Use `limit` (default 50, maximum 100) and `offset` (default 0) to page
 through the list. If `has_more` is true, add the number of entries returned to
 `offset` for the next page.

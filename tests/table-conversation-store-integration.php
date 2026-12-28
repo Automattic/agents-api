@@ -106,7 +106,9 @@ require_once __DIR__ . '/../src/Connectors/functions-agents-a2a-tasks.php';
 require_once __DIR__ . '/../src/Connectors/functions-agents-chat-routing.php';
 require_once __DIR__ . '/../src/Transcripts/register-default-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/register-agents-conversation-session-abilities.php';
+require_once __DIR__ . '/../src/Transcripts/register-agents-channel-abilities.php';
 
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Invite_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Lock;
@@ -407,6 +409,22 @@ for ( $i = 0; $i < 99; ++$i ) {
 	}
 }
 $scoped_sessions = array( $main_id, $thread_id, $last_id );
+
+// Exercise the membership join, workspace filtering and paging on MariaDB.
+$table_backend = static fn() => 'table';
+add_filter( 'agents_api_enable_default_conversation_store', $table_backend );
+$reader = WP_Agent_Execution_Principal::user_session( 1, 'demo-agent' );
+$shared_chat = $store->create_session( $workspace, 7 );
+foreach ( array( ...$scoped_sessions, $shared_chat ) as $id ) {
+	integration_assert( $members->update( 'session', $id, 'user:1', array() ), 'seed a direct membership for the reader' );
+}
+integration_assert( 1 === $wpdb->update( $table, array( 'created_gmt' => '2000-01-01 00:00:00' ), array( 'session_id' => $shared_chat ) ), 'make the shared chat older than the thread' );
+$added_page = static fn( int $offset ): array => array_column( $store->list_added_sessions( $workspace, $reader, array( 'limit' => 1, 'offset' => $offset ) ), 'session_id' );
+integration_assert( array( $thread_id ) === $added_page( 0 ) && array( $shared_chat ) === $added_page( 1 ) && array() === $added_page( 2 ), 'direct memberships page newest first across owners, excluding main and other workspaces' );
+integration_assert( $members->update( 'channel', (string) $channel_id, 'user:1', array() ) && array( $shared_chat ) === $added_page( 0 ), 'readable channel exclusion happens before applying the page limit' );
+integration_assert( $store->delete_session( $shared_chat ) && array() === $added_page( 0 ), 'a deleted conversation is not listed even if its membership row remains' );
+$members->delete_scope( 'session', $shared_chat );
+remove_filter( 'agents_api_enable_default_conversation_store', $table_backend );
 foreach ( array( 'channel' => array( (string) $channel_id ), 'session' => $scoped_sessions ) as $type => $ids ) {
 	foreach ( $ids as $id ) {
 		integration_assert( $members->update( $type, $id, 'user:7', array() ) && $pauses->pause( array( 'type' => $type, 'id' => $id ), 7 ), 'seed member and pause at each scope' );

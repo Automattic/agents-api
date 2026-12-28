@@ -331,7 +331,7 @@ $assert( array(), $run( 'list-members', $thread_scope + $bot_a )['members'], 'ob
 $GLOBALS['channel_smoke_user'] = 1;
 update_option( 'agents_api_default_response_policy', array( 'other' => 'context' ) );
 $assert( array( 'success' => true ), $run( 'update-member', $parent_scope + $set_a + array( 'policy' => array( 'respond' => 'always', 'who' => array( 'owner', 'user:2' ) ) ) ), 'administrator sets channel member' );
-$assert( array( 'agent:bot-a' ), array_column( $run( 'list-members', $thread_scope + $bot_a )['members'], 'member' ), 'thread inherits channel roster' );
+$assert( array( 'agent:bot-a' => true ), array_column( $run( 'list-members', $thread_scope + $bot_a )['members'], 'inherited', 'member' ), 'a channel reports its parent roster as inherited' );
 $run( 'update-member', $thread_scope + $set_a + array( 'policy' => array( 'continue' => 'participants' ) ) );
 $run( 'update-member', $session_scope + $set_a + array( 'policy' => array( 'respond' => 'mention' ) ) );
 $assert( 'agents_member_invalid_policy', $run( 'update-member', $session_scope + $set_a + array( 'policy' => array( 'unexpected' => true ) ) ), 'unknown policy field is rejected' );
@@ -339,7 +339,7 @@ $GLOBALS['channel_smoke_user'] = 2;
 $GLOBALS['channel_smoke_links'][2][] = array( 'connector' => 'discord', 'external_user_id' => $author );
 $assert( 'permission_denied', $run( 'update-member', $session_scope + $set_a ), 'linked reader cannot change membership' );
 $listed = $run( 'list-members', $session_scope );
-$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ), 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a', 'overrides' => array( 'respond' => 'mention' ) ) ), $listed['members'], 'linked reader sees the policy merged across all four levels, and what this session sets' );
+$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ), 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a', 'inherited' => false, 'overrides' => array( 'respond' => 'mention' ) ) ), $listed['members'], 'linked reader sees the policy merged across all four levels, and what this session sets' );
 $assert( false, $listed['can_update'], 'linked reader is told they cannot change members' );
 $named = array( 'agent' => 'bot-a', 'session_id' => 'client-chat-1' );
 $assert( array( 'client-chat-1', 'bot-a' ), array_values( array_intersect_key( $run( 'create-conversation-session', $named )['session'], array( 'session_id' => 1, 'agent_slug' => 1 ) ) ), 'a client can name the session it creates' );
@@ -349,7 +349,8 @@ $GLOBALS['channel_smoke_user'] = 2;
 $assert( 'client-chat-1', $run( 'get-conversation-session', array( 'session_id' => 'client-chat-1' ) )['session']['session_id'], 'it stays its creator\'s' );
 $solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
 $solo_scope = $member_scope( 'session', $solo['session_id'] );
-$assert( 'always', $run( 'list-members', $solo_scope )['members'][0]['policy']['respond'], 'empty 1:1 session defaults to always' );
+$solo_agent = $run( 'list-members', $solo_scope )['members'][0];
+$assert( array( 'always', true ), array( $solo_agent['policy']['respond'], $solo_agent['inherited'] ), 'the default 1:1 agent always responds and has no local membership' );
 $assert( array( 'success' => true ), $run( 'update-member', $solo_scope + $set_a + array( 'policy' => array( 'respond' => 'never' ) ) ), 'non-admin session owner can set policy' );
 $solo_id = array( 'session_id' => $solo['session_id'] );
 $post = $solo_id + array( 'messages' => array( array( 'role' => 'user', 'content' => 'Hello from user 3' ) ) );
@@ -683,7 +684,7 @@ $assert( 'permission_denied', $run( 'update-channel', array( 'id' => $shop['id']
 $assert( 'permission_denied', $run( 'update-channel', array( 'id' => $shop['id'], 'name' => 'nope' ) + $bot_a ), 'agents cannot update channels' );
 $GLOBALS['channel_smoke_user'] = 1;
 $team_roster = $run( 'list-members', $team_scope )['members'];
-$assert( array( 'user:1', 'agent:bot-a', 'always' ), array( $team_roster[0]['member'], $team_roster[1]['member'], $team_roster[1]['policy']['respond'] ), 'creator and agent join the channel' );
+$assert( array( array( 'user:1' => false, 'agent:bot-a' => false ), 'always' ), array( array_column( $team_roster, 'inherited', 'member' ), $team_roster[1]['policy']['respond'] ), 'creator and agent join the channel as direct members' );
 $assert( true, $run( 'update-member', $team_scope + array( 'operation' => 'set', 'member' => 'user:2' ) )['success'] ?? false, 'creator adds Bob' );
 $team_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $team['id'] ) );
 $GLOBALS['channel_smoke_user'] = 2;
@@ -933,6 +934,28 @@ $assert( false, in_array( $own_thread['session_id'], array_column( agents_a2a_li
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( null, $listed( 'bot-b' ), 'someone who isn’t in the channel doesn’t list it' );
 $GLOBALS['channel_smoke_user'] = 1;
+
+// A person added only to a thread can find it without listing its channel.
+$GLOBALS['channel_smoke_user'] = 1;
+$added_scope = $member_scope( 'session', $people_thread['session_id'] );
+$add_carol   = array( 'member' => 'user:3', 'operation' => 'set' );
+$run( 'update-member', $added_scope + $add_carol );
+$run( 'update-member', $added_scope + array( 'member' => 'user:2', 'operation' => 'set' ) );
+$added = array( 'added_only' => true );
+$GLOBALS['channel_smoke_user'] = 3;
+$shared = $run( 'list-conversation-sessions', $added )['sessions'];
+$read   = $run( 'get-conversation-session', array( 'session_id' => $people_thread['session_id'] ) )['session'];
+$assert( array( array( $read['session_id'], (string) $people['id'] ) ), array_map( static fn ( array $row ): array => array( $row['session_id'], $row['owner_key'] ), $shared ), 'a thread-only member discovers the readable thread with its channel' );
+$assert( array( 'user:1' => true, 'user:2' => false, 'agent:bot-a' => true, 'agent:bot-b' => true, 'agent:bot-c' => false, 'user:3' => false ), array_column( $run( 'list-members', $added_scope )['members'], 'inherited', 'member' ), 'thread roster distinguishes channel members from explicit thread members, even with empty policies' );
+$assert( array(), $run( 'list-conversation-sessions', $added + array( 'principal' => WP_Agent_Execution_Principal::agent_token( 3, 'bot-a', 11 ) ) )['sessions'], 'an agent token cannot discover the person’s direct memberships' );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( false, in_array( $people_thread['session_id'], array_column( $run( 'list-conversation-sessions', $added )['sessions'], 'session_id' ), true ), 'a direct member does not see a duplicate of a thread in their readable channel' );
+$GLOBALS['channel_smoke_user'] = 6;
+$assert( array(), $run( 'list-conversation-sessions', $added )['sessions'], 'a person without a direct membership sees nothing' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $added_scope + array( 'operation' => 'remove' ) + $add_carol );
+$GLOBALS['channel_smoke_user'] = 3;
+$assert( array(), $run( 'list-conversation-sessions', $added )['sessions'], 'removing a person’s thread membership removes it from discovery' );
 
 // Pausing: messages are kept, nobody answers, and the thread's own members can do it.
 $thread_pause = $member_scope( 'session', $thread );
