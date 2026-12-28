@@ -776,7 +776,7 @@ $main_activity = static fn (): array => array(
 );
 $assert( array( null, null ), $main_activity(), 'a main conversation with no messages has no activity' );
 $GLOBALS['channel_smoke_user'] = 1;
-$assert( 'none', $run( 'update-channel', $people_channel + array( 'threads' => 'none' ) )['channel']['effective_threads'], 'channel managers can set replies in place' );
+$assert( 'none', $run( 'get-channel', $people_channel )['channel']['effective_threads'], 'bots answer in the main conversation by default' );
 $GLOBALS['channel_smoke_user'] = 2;
 $run( 'chat', array( 'session_id' => $main_id, 'message' => 'Main conversation check @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) ) );
 $main_read = $run( 'get-conversation-session', array( 'session_id' => $main_id ) )['session'];
@@ -878,7 +878,7 @@ $replacement = $run( 'create-conversation-session', $main_request )['session']['
 $assert( true, $replacement !== $main_id && $replacement === $run( 'create-conversation-session', $main_request )['session']['session_id'], 'a stale claim is replaced once' );
 
 // Native main chat uses a message thread; retries cannot post or run twice.
-$run( 'update-channel', $people_channel + array( 'threads' => null ) );
+update_option( 'agents_api_default_threads', 'per-message' );
 $main_chat = array( 'session_id' => $replacement );
 $ask = $main_chat + array( 'run_id' => 'main-mention', 'message' => 'Please check @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) );
 $called = array();
@@ -920,7 +920,7 @@ $assert( 'existing-only', $run( 'get-channel', $child_input )['channel']['effect
 $silent = $run( 'chat', array( 'run_id' => 'main-existing-only' ) + $ask );
 $in_thread = $run( 'chat', $answer_thread + array( 'message' => 'Still here @bot-a', 'mentions' => array( $mention( 'bot-a' ) ) ) );
 $assert( array( $replacement, array(), 'Reply from bot-a' ), array( $silent['session_id'], $silent['responders'], $in_thread['reply'] ), 'existing-only answers in an existing thread but not in main' );
-delete_option( 'agents_api_default_threads' );
+update_option( 'agents_api_default_threads', 'per-message' );
 
 $judge_channel = $run( 'create-channel', array( 'name' => 'Judged replies' ) )['channel'];
 $judge_main = $run( 'create-conversation-session', array( 'main' => true, 'session_owner' => array( 'type' => 'channel', 'key' => (string) $judge_channel['id'] ) ) )['session']['session_id'];
