@@ -31,7 +31,7 @@ final class WP_Agent_Conversation_Events {
 	public static function append( WP_Agent_Conversation_Store $store, string $session_id, array $messages, array $run = array(), ?callable $defer = null, ?array $owner = null, ?callable $record_authors = null ): bool {
 		$listen = self::has_listeners( self::NOTIFY_ACTION );
 		if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
-			$written = $store->append_messages_with_owner( $session_id, $messages, $owner, $record_authors, $appended );
+			$written = $store->append_messages_with_owner( $session_id, $messages, $owner, $record_authors, $appended, self::user_id( self::metadata( $run )['message_author_user_id'] ?? null ) );
 		} elseif ( $store instanceof WP_Agent_Cpt_Conversation_Store ) {
 			$written = $store->append_message_page( $session_id, $messages, $appended );
 		} else {
@@ -262,7 +262,7 @@ final class WP_Agent_Conversation_Events {
 		);
 	}
 
-	private static function preview( mixed $content ): string {
+	public static function preview( mixed $content ): string {
 		if ( is_array( $content ) ) {
 			$text = array();
 			foreach ( $content as $part ) {

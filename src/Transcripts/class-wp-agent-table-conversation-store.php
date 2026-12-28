@@ -42,7 +42,7 @@ final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversa
 
 	public const FOLLOWS_TABLE_SUFFIX = 'agents_api_thread_follows';
 
-	public const SCHEMA_VERSION = '6';
+	public const SCHEMA_VERSION = '7';
 
 	private const CONTENT_INDEX = 'message_content';
 
@@ -168,6 +168,26 @@ KEY session_item (session_id,item_id(191))
 
 	public function follows_table_name(): string {
 		return $this->db()->prefix . self::FOLLOWS_TABLE_SUFFIX;
+	}
+
+	public function mentions_table_name(): string {
+		return $this->db()->prefix . 'agents_api_mentions';
+	}
+
+	private function mentions_schema_sql(): string {
+		$table   = $this->mentions_table_name();
+		$collate = $this->db()->get_charset_collate();
+		return "CREATE TABLE {$table} (
+row_id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+session_id bigint(20) unsigned NOT NULL,
+user_id bigint(20) unsigned NOT NULL,
+message_key char(64) NOT NULL,
+message_id text NOT NULL,
+created_gmt datetime NOT NULL,
+PRIMARY KEY  (row_id),
+UNIQUE KEY session_message_user (session_id,message_key,user_id),
+KEY user_activity (user_id,created_gmt,row_id)
+) {$collate};";
 	}
 
 	/** A row with following = 0 records an explicit unfollow; it is not membership. */
@@ -297,8 +317,9 @@ KEY user_id (user_id,following)
 		dbDelta( $this->schema_sql() );
 		dbDelta( $this->messages_schema_sql() );
 		dbDelta( $this->follows_schema_sql() );
+		dbDelta( $this->mentions_schema_sql() );
 
-		return $this->table_exists() && $this->table_exists( $this->messages_table_name() ) && $this->table_exists( $this->follows_table_name() );
+		return $this->table_exists() && $this->table_exists( $this->messages_table_name() ) && $this->table_exists( $this->follows_table_name() ) && $this->table_exists( $this->mentions_table_name() );
 	}
 
 	private function record_schema_version(): bool {
@@ -380,9 +401,10 @@ KEY user_id (user_id,following)
 	 * @param array{type:string,key:string}|null $owner Expected owner, when authorized by an ability.
 	 * @param callable(list<mixed>):bool|null $record_authors Optional trusted participant write.
 	 * @param list<array<string,mixed>>|null $appended Items accepted by the committed append.
+	 * @param int $author_user_id Trusted fallback for unattributed user messages.
 	 * @param-out list<array<string,mixed>> $appended
 	 */
-	public function append_messages_with_owner( string $session_id, array $messages, ?array $owner = null, ?callable $record_authors = null, ?array &$appended = null ): bool {
+	public function append_messages_with_owner( string $session_id, array $messages, ?array $owner = null, ?callable $record_authors = null, ?array &$appended = null, int $author_user_id = 0 ): bool {
 		$appended = array();
 		if ( count( $messages ) > 100 ) {
 			return false;
@@ -393,7 +415,7 @@ KEY user_id (user_id,following)
 
 		$inserted = array();
 		$written  = $this->transaction(
-			function () use ( $session_id, $messages, $owner, $record_authors, &$inserted ): bool {
+			function () use ( $session_id, $messages, $owner, $record_authors, &$inserted, $author_user_id ): bool {
 				$row = $this->lock_transcript_row( $session_id );
 				if ( null === $row || self::int_value( $row['lock_expires_at'] ) > time()
 					|| ( null !== $owner && ( $row['owner_type'] !== $owner['type'] || $row['owner_key'] !== $owner['key'] ) ) ) {
@@ -443,7 +465,8 @@ KEY user_id (user_id,following)
 				unset( $message );
 				return $this->insert_message_tail( $id, self::int_value( $count ), $inserted, $now )
 					&& ( null === $record_authors || $record_authors( $messages ) )
-					&& $this->record_message_follows( $row, $inserted );
+					&& $this->record_message_follows( $row, $inserted )
+					&& $this->record_message_mentions( $id, $inserted, $now, $author_user_id );
 			}
 		);
 		$appended = $written ? $inserted : array();
@@ -479,8 +502,36 @@ KEY user_id (user_id,following)
 		return $this->write_follows( self::int_value( $row['id'] ), array_keys( $users ) );
 	}
 
+	/** @param list<array<string,mixed>> $messages Newly posted items. */
+	private function record_message_mentions( int $session_id, array $messages, string $now, int $author_user_id ): bool {
+		foreach ( $messages as $message ) {
+			$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+			$mentions = agents_chat_mentions( $metadata['mentions'] ?? null );
+			if ( array() === $mentions ) {
+				continue;
+			}
+			$author = self::message_user_id( $message, false );
+			if ( 0 === $author && 'user' === ( $message['role'] ?? null ) && ! isset( $metadata['author_id'] ) && empty( $metadata['author_is_bot'] ) && empty( $metadata['agent_slug'] ) && WP_Agent_Message::TYPE_TOOL_RESULT !== WP_Agent_Message::type( $message ) ) {
+				$author = $author_user_id;
+			}
+			$id    = self::string_value( $message['id'] );
+			$users = array();
+			foreach ( $mentions as $mention ) {
+				$user = (int) $mention['id'];
+				if ( 'user' !== $mention['type'] || $user <= 0 || (string) $user !== $mention['id'] || $author === $user || isset( $users[ $user ] ) || ! get_userdata( $user ) ) {
+					continue;
+				}
+				$users[ $user ] = true;
+				if ( false === $this->execute( $this->db()->prepare( 'INSERT INTO %i (session_id, user_id, message_key, message_id, created_gmt) VALUES (%d, %d, %s, %s, %s) ON DUPLICATE KEY UPDATE row_id = row_id', $this->mentions_table_name(), $session_id, $user, hash( 'sha256', $id ), $id, $now ) ) ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
 	/** @param array<mixed> $message Stored message with trusted attribution. */
-	private static function message_user_id( array $message ): int {
+	private static function message_user_id( array $message, bool $require_read = true ): int {
 		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
 		if ( ! empty( $metadata['author_is_bot'] ) || ! empty( $metadata['agent_slug'] ) || WP_Agent_Message::TYPE_TOOL_RESULT === ( $message['type'] ?? $metadata['type'] ?? null ) ) {
 			return 0;
@@ -488,7 +539,7 @@ KEY user_id (user_id,following)
 		$author  = self::string_value( $metadata['author_id'] ?? null );
 		$author  = str_starts_with( $author, 'wp:' ) ? substr( $author, 3 ) : $author;
 		$user_id = (int) $author;
-		return $user_id > 0 && (string) $user_id === $author && user_can( $user_id, 'read' ) ? $user_id : 0;
+		return $user_id > 0 && (string) $user_id === $author && ( ! $require_read || user_can( $user_id, 'read' ) ) ? $user_id : 0;
 	}
 
 	/**
@@ -530,6 +581,62 @@ KEY user_id (user_id,following)
 	public function delete_user_follows( int $user_id ): void {
 		if ( self::SCHEMA_VERSION === get_option( self::SCHEMA_VERSION_OPTION ) ) {
 			$this->execute( $this->db()->prepare( 'DELETE FROM %i WHERE user_id = %d', $this->follows_table_name(), $user_id ) );
+		}
+	}
+
+	/**
+	 * Scan the caller's mentions in bounded, newest-first batches. The caller
+	 * filters each batch before counting results toward the requested limit.
+	 *
+	 * @return \Generator<int,list<array<string,mixed>>>
+	 */
+	public function mention_batches( WP_Agent_Workspace_Scope $workspace, int $user_id, string $after ): \Generator {
+		$db     = $this->db();
+		$before = '9999-12-31 23:59:59';
+		$cursor = 0;
+		do {
+			$rows = $this->fetch_rows( $db->prepare(
+				'SELECT s.*, n.row_id, n.message_id, n.created_gmt AS mention_created_gmt, m.content, m.metadata AS message_metadata
+				 FROM %i n INNER JOIN (SELECT ' . self::SESSION_COLUMNS . ' FROM %i) s ON n.session_id = s.id
+				 INNER JOIN %i m ON m.row_id = (SELECT MIN(item.row_id) FROM %i item WHERE item.session_id = s.id AND item.item_id = n.message_id AND HEX(item.item_id) = HEX(n.message_id))
+				 WHERE n.user_id = %d AND n.created_gmt > %s AND (n.created_gmt < %s OR (n.created_gmt = %s AND n.row_id < %d))
+				 AND HEX(s.workspace_type) = HEX(%s) AND HEX(s.workspace_id) = HEX(%s)
+				 ORDER BY n.created_gmt DESC, n.row_id DESC LIMIT 100',
+				$this->mentions_table_name(),
+				$this->table_name(),
+				$this->messages_table_name(),
+				$this->messages_table_name(),
+				$user_id,
+				$after,
+				$before,
+				$before,
+				$cursor,
+				$workspace->workspace_type,
+				$workspace->workspace_id
+			) );
+			if ( array() === $rows ) {
+				return;
+			}
+			$rows = array_values( $rows );
+			yield $rows;
+			$count  = count( $rows );
+			$last   = $rows[ $count - 1 ];
+			$before = self::string_value( $last['mention_created_gmt'] );
+			$cursor = self::int_value( $last['row_id'] );
+		} while ( 100 === $count );
+	}
+
+	/**
+	 * @param array<string,mixed> $row Joined mention and session row.
+	 * @return array<string,mixed>
+	 */
+	public function mention_session( array $row ): array {
+		return $this->session_array( $row, false );
+	}
+
+	public function delete_user_mentions( int $user_id ): void {
+		if ( self::SCHEMA_VERSION === get_option( self::SCHEMA_VERSION_OPTION ) || $this->table_exists( $this->mentions_table_name() ) ) {
+			$this->execute( $this->db()->prepare( 'DELETE FROM %i WHERE user_id = %d', $this->mentions_table_name(), $user_id ) );
 		}
 	}
 
@@ -742,7 +849,8 @@ KEY user_id (user_id,following)
 	private function delete_session_children( int $id ): bool {
 		$db = $this->db();
 		return false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->messages_table_name(), $id ) )
-			&& false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->follows_table_name(), $id ) );
+			&& false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->follows_table_name(), $id ) )
+			&& false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE session_id = %d', $this->mentions_table_name(), $id ) );
 	}
 
 	public function update_title( string $session_id, string $title ): bool {

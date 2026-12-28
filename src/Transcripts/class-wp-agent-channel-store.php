@@ -272,7 +272,7 @@ final class WP_Agent_Channel_Store {
 			return array();
 		}
 		$rows = array_fill_keys( $ids, null );
-		$sql  = 'SELECT id, connector, external_id, name, kind, parent_id, main_session_id, threads, metadata FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $rows ), '%d' ) ) . ')';
+		$sql  = 'SELECT id, connector, external_id, name, kind, parent_id, main_session_id, threads, visibility, metadata FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $rows ), '%d' ) ) . ')';
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
 		foreach ( $this->db->get_results( $this->db->prepare( $sql, $this->table_name(), ...array_keys( $rows ) ), ARRAY_A ) ?? array() as $row ) {
 			$row['metadata'] = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
@@ -519,17 +519,32 @@ final class WP_Agent_Channel_Store {
 
 	/**
 	 * @param array<string,list<string>> $identities Linked IDs grouped by connector.
+	 * @param list<int>|null $channel_ids Limit the lookup to these channels, when supplied.
 	 * @return list<int>
 	 */
-	public function participant_channel_ids( array $identities ): array {
+	public function participant_channel_ids( array $identities, ?array $channel_ids = null ): array {
+		if ( array() === $channel_ids ) {
+			return array();
+		}
 		$ids = array();
 		foreach ( $identities as $connector => $user_ids ) {
 			if ( array() === $user_ids ) {
 				continue;
 			}
-			$query = 'SELECT DISTINCT c.id FROM %i c INNER JOIN %i p ON c.id = p.channel_id WHERE c.connector = %s AND NOT ' . self::DIRECT_SQL . ' AND p.is_bot = 0 AND p.external_user_id IN (' . implode( ', ', array_fill( 0, count( $user_ids ), '%s' ) ) . ')';
+			$query = 'SELECT DISTINCT c.id FROM %i c INNER JOIN %i p ON c.id = p.channel_id WHERE c.connector = %s';
+			$args  = array( $this->table_name(), $this->participants_table_name(), (string) $connector );
+			if ( null === $channel_ids ) {
+				$query .= ' AND NOT ' . self::DIRECT_SQL;
+				$args[] = self::DIRECT_PREFIX . '%';
+			}
+			$query .= ' AND p.is_bot = 0 AND p.external_user_id IN (' . implode( ', ', array_fill( 0, count( $user_ids ), '%s' ) ) . ')';
+			$args   = array_merge( $args, $user_ids );
+			if ( null !== $channel_ids ) {
+				$query .= ' AND c.id IN (' . implode( ', ', array_fill( 0, count( $channel_ids ), '%d' ) ) . ')';
+				$args   = array_merge( $args, $channel_ids );
+			}
 			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only static SQL and generated placeholders are interpolated.
-			$rows = $this->db->get_col( $this->db->prepare( $query, ...array_merge( array( $this->table_name(), $this->participants_table_name(), (string) $connector, self::DIRECT_PREFIX . '%' ), $user_ids ) ) );
+			$rows = $this->db->get_col( $this->db->prepare( $query, ...$args ) );
 			$ids  = array_merge( $ids, array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $rows ) );
 		}
 		return array_values( $ids );
