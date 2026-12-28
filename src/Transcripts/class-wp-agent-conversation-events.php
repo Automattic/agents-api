@@ -262,7 +262,7 @@ final class WP_Agent_Conversation_Events {
 		);
 	}
 
-	public static function preview( mixed $content ): string {
+	public static function preview( mixed $content, int $length = 140 ): string {
 		if ( is_array( $content ) ) {
 			$text = array();
 			foreach ( $content as $part ) {
@@ -278,7 +278,7 @@ final class WP_Agent_Conversation_Events {
 			$content = implode( ' ', $text );
 		}
 		$plain = is_string( $content ) ? trim( wp_strip_all_tags( html_entity_decode( $content, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), true ) ) : '';
-		return wp_html_excerpt( $plain, 140 );
+		return wp_html_excerpt( $plain, $length );
 	}
 
 	/**

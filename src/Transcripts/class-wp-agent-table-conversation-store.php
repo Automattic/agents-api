@@ -1076,10 +1076,11 @@ KEY user_id (user_id,following)
 	/**
 	 * Attach thread summaries to a page from a main conversation without changing its stored messages.
 	 *
-	 * @param list<mixed> $messages Page of messages.
+	 * @param list<mixed>                       $messages  Page of messages.
+	 * @param WP_Agent_Execution_Principal|null $principal Reader, or null for trusted store callers.
 	 * @return list<mixed>
 	 */
-	public function with_message_threads( string $parent_id, array $messages ): array {
+	public function with_message_threads( string $parent_id, array $messages, ?WP_Agent_Execution_Principal $principal = null ): array {
 		$keys = array();
 		foreach ( $messages as $message ) {
 			if ( is_array( $message ) && is_string( $message['id'] ?? null ) ) {
@@ -1091,16 +1092,19 @@ KEY user_id (user_id,following)
 		}
 
 		$placeholders = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the placeholders are generated.
-		$sql     = $this->db()->prepare( "SELECT session_id, origin_item_id, title, message_count, last_activity_gmt FROM %i WHERE parent_session_id = %s AND origin_item_key IN ({$placeholders})", $this->table_name(), $parent_id, ...$keys );
-		$threads = array();
-		foreach ( $this->fetch_rows( $sql ) as $row ) {
+		$sql          = 'SELECT ' . self::SESSION_COLUMNS . " FROM %i AS s
+			WHERE s.parent_session_id = %s AND s.origin_item_key IN ({$placeholders})
+			AND s.owner_scope = (SELECT parent.owner_scope FROM %i AS parent WHERE parent.session_id = s.parent_session_id)";
+		$threads      = array();
+		foreach ( $this->thread_summaries( $sql, array( $this->table_name(), $parent_id, ...$keys, $this->table_name() ), $principal ) as $thread ) {
+			$row = $thread['row'];
+
 			$threads[ self::string_value( $row['origin_item_id'] ) ] = array(
 				'session_id'       => self::string_value( $row['session_id'] ),
 				'title'            => self::string_value( $row['title'] ),
 				'message_count'    => self::int_value( $row['message_count'] ),
 				'last_activity_at' => self::nullable_string( $row['last_activity_gmt'] ),
-			);
+			) + $thread['details'];
 		}
 		foreach ( $messages as &$message ) {
 			if ( is_array( $message ) ) {
@@ -1112,6 +1116,169 @@ KEY user_id (user_id,following)
 			}
 		}
 		return $messages;
+	}
+
+	/**
+	 * Load one preview row and at most five author rows per selected thread.
+	 * All message lookups are scoped by the session_sequence index; only the
+	 * winning rows are joined back for their content and author metadata.
+	 *
+	 * @param literal-string  $selection SQL selecting the page's session rows.
+	 * @param list<int|string> $values    Parameters for the selection.
+	 * @return array<string,array{row:array<string,mixed>,details:array{last_message:array<string,mixed>|null,participants:list<object>,participant_count:int}}> Session rows with thread details.
+	 */
+	private function thread_summaries( string $selection, array $values, ?WP_Agent_Execution_Principal $principal = null ): array {
+		$sqlite = defined( 'DB_ENGINE' ) && 'sqlite' === DB_ENGINE;
+		$slug   = self::thread_json_scalar( 'm.metadata', '$.agent_slug', $sqlite, false );
+		$user   = self::thread_json_scalar( 'm.metadata', '$.author_id', $sqlite );
+		$kind   = self::thread_json_scalar( 'm.metadata', '$.type', $sqlite, false );
+		$text   = self::thread_json_scalar( 'm.content', '$', $sqlite, false );
+		// Plain messages can have text parts. Ignore arrays containing only non-text parts.
+		$parts  = $sqlite
+			? "EXISTS (SELECT 1 FROM JSON_EACH(m.content) AS part WHERE (part.type = 'text' AND TRIM(part.value) <> '') OR (part.type = 'object' AND JSON_EXTRACT(part.value, '$.type') = 'text' AND TRIM(COALESCE(JSON_EXTRACT(part.value, '$.text'), JSON_EXTRACT(part.value, '$.content'))) <> ''))"
+			: "EXISTS (SELECT 1 FROM JSON_TABLE(m.content, '$[*]' COLUMNS (part_no FOR ORDINALITY, kind VARCHAR(32) PATH '$.type', body TEXT PATH '$.text', fallback TEXT PATH '$.content')) AS part WHERE (part.kind = 'text' AND TRIM(COALESCE(part.body, part.fallback)) <> '') OR JSON_TYPE(JSON_EXTRACT(m.content, CONCAT('$[', part.part_no - 1, ']'))) = 'STRING')";
+		$agent  = null === $principal ? null : WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
+		$access = '';
+		if ( null !== $agent ) {
+			// Agent reads also recognize attribution on non-text rows.
+			$attributed = self::thread_json_scalar( 'p.metadata', '$.agent_slug', $sqlite, false );
+			$access     = ", (HEX(s.agent_slug) = HEX(%s) OR EXISTS (SELECT 1 FROM %i AS p WHERE p.session_id = s.id AND HEX({$attributed}) = HEX(%s))) AS agent_can_read";
+			array_push( $values, $agent, $this->messages_table_name(), $agent );
+		}
+		$sql = "WITH selected_threads AS ({$selection}),
+			threads AS (SELECT s.*{$access} FROM selected_threads AS s),
+			text_rows AS (
+				SELECT m.session_id, m.sequence,
+					NULLIF(TRIM({$slug}), '') AS agent_author, NULLIF(TRIM({$user}), '') AS user_author
+				FROM threads AS t INNER JOIN %i AS m ON m.session_id = t.id AND m.sequence > 0
+				WHERE m.role IN ('user', 'assistant') AND (m.type = 'text' OR (m.type = '' AND COALESCE({$kind}, '') IN ('', 'text')))
+				AND (TRIM({$text}) <> '' OR (UPPER(JSON_TYPE(m.content)) = 'ARRAY' AND {$parts}))
+			), author_rows AS (
+				SELECT session_id, MAX(sequence) AS latest FROM text_rows
+				WHERE agent_author IS NOT NULL OR user_author IS NOT NULL
+				GROUP BY session_id, HEX(agent_author), CASE WHEN agent_author IS NULL THEN HEX(user_author) ELSE NULL END
+			), ranked_authors AS (
+				SELECT session_id, latest, COUNT(*) OVER (PARTITION BY session_id) AS participant_count,
+					ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY latest DESC) AS author_rank
+				FROM author_rows
+			), preview_rows AS (
+				SELECT r.session_id, MAX(r.sequence) AS latest
+				FROM text_rows AS r INNER JOIN threads AS t ON t.id = r.session_id
+				WHERE t.origin_item_id IS NULL OR r.sequence > 1 GROUP BY r.session_id
+			)
+			SELECT t.*, preview.role AS preview_role, preview.content AS preview_content, preview.metadata AS preview_metadata,
+				preview.created_gmt AS preview_created_gmt, author.metadata AS author_metadata, a.participant_count
+			FROM threads AS t
+			LEFT JOIN preview_rows AS p ON p.session_id = t.id
+			LEFT JOIN %i AS preview ON preview.session_id = t.id AND preview.sequence = p.latest
+			LEFT JOIN ranked_authors AS a ON a.session_id = t.id AND a.author_rank <= 5
+			LEFT JOIN %i AS author ON author.session_id = t.id AND author.sequence = a.latest
+			ORDER BY t.id, a.author_rank";
+		array_push( $values, $this->messages_table_name(), $this->messages_table_name(), $this->messages_table_name() );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The SQL is assembled from internal fragments; all arguments are prepared.
+		$rows    = $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) );
+		$threads = array();
+		foreach ( $rows as $row ) {
+			$id = self::string_value( $row['session_id'] );
+			if ( ! isset( $threads[ $id ] ) ) {
+				$threads[ $id ] = array(
+					'row'     => $row,
+					'details' => array(
+						'last_message'      => null === $row['preview_role'] ? null : array(
+							'role'        => self::string_value( $row['preview_role'] ),
+							'author'      => self::thread_message_author( $row['preview_metadata'] ),
+							'preview'     => WP_Agent_Conversation_Events::preview( json_decode( self::string_value( $row['preview_content'] ), true ), 200 ),
+							'created_gmt' => self::string_value( $row['preview_created_gmt'] ),
+						),
+						'participants'      => array(),
+						'participant_count' => self::int_value( $row['participant_count'] ),
+					),
+				);
+			}
+			if ( null !== $row['author_metadata'] ) {
+				$threads[ $id ]['details']['participants'][] = self::thread_message_author( $row['author_metadata'] );
+			}
+		}
+		if ( null !== $principal ) {
+			$readable = $this->readable_thread_summaries( array_map( static fn ( array $thread ): array => $thread['row'], $threads ), $principal, $agent );
+			$threads  = array_intersect_key( $threads, $readable );
+		}
+		return $threads;
+	}
+
+	/**
+	 * Read a string or integer JSON field without mistaking JSON null for an ID.
+	 *
+	 * @param literal-string $column        Qualified column name.
+	 * @param literal-string $path          JSON path.
+	 * @param bool           $sqlite        Whether to use SQLite syntax.
+	 * @param bool           $allow_integer Whether to include integer values.
+	 * @return literal-string
+	 */
+	private static function thread_json_scalar( string $column, string $path, bool $sqlite, bool $allow_integer = true ): string {
+		$extract = "JSON_EXTRACT({$column}, '{$path}')";
+		$types   = $allow_integer ? "'STRING', 'INTEGER'" : "'STRING'";
+		if ( $sqlite ) {
+			$types = $allow_integer ? "'text', 'integer'" : "'text'";
+			return "CASE WHEN JSON_VALID({$column}) THEN CASE WHEN JSON_TYPE({$column}, '{$path}') IN ({$types}) THEN {$extract} END END";
+		}
+		return "CASE WHEN JSON_VALID({$column}) THEN CASE WHEN JSON_TYPE({$extract}) IN ({$types}) THEN JSON_UNQUOTE({$extract}) END END";
+	}
+
+	private static function thread_message_author( mixed $metadata ): object {
+		return agents_message_author( agents_conversation_sessions_array_value( json_decode( self::string_value( $metadata ), true ) ) );
+	}
+
+	/**
+	 * @param array<string,array<string,mixed>> $threads Page of thread rows.
+	 * @return array<string,array<string,mixed>>
+	 */
+	private function readable_thread_summaries( array $threads, WP_Agent_Execution_Principal $principal, ?string $agent ): array {
+		if ( array() === $threads ) {
+			return array();
+		}
+		$owner = agents_conversation_sessions_row_owner( reset( $threads ) );
+		if ( null === $owner ) {
+			return array();
+		}
+		$resolver = agents_conversation_session_owner_resolver( $owner['type'] );
+		if ( ! $resolver instanceof WP_Agent_Channel_Owner_Access ) {
+			return array_filter( $threads, fn ( array $row ): bool => agents_conversation_session_owner_allowed( $principal, $owner, 'read', $this->session_array( $row, false ) ) );
+		}
+		$channel_id = (int) $owner['key'];
+		$channels   = WP_Agent_Channel_Owner_Access::store();
+		$channel    = $channels?->get_channel( $channel_id );
+		if ( null === $channel || (string) $channel_id !== $owner['key'] ) {
+			return array();
+		}
+		if ( null !== $agent && array() === WP_Agent_Channel_Store::direct_pair( $channel ) ) {
+			return array_filter( $threads, static fn ( array $row ): bool => 1 === self::int_value( $row['agent_can_read'] ?? null ) );
+		}
+		if ( array() !== WP_Agent_Channel_Store::direct_pair( $channel ) ) {
+			return $resolver->can_read( $principal, $owner ) ? $threads : array();
+		}
+		$identities = WP_Agent_Channel_Owner_Access::identities( $principal );
+		$connector  = self::string_value( $channel['connector'] );
+		if ( WP_Agent_Channel_Owner_Access::can_read_channel( $principal, $channel, null, static fn (): bool => $channels->has_participant( $channel_id, $identities[ $connector ] ?? array() ), static fn (): bool => false, static fn (): bool => false ) ) {
+			return $threads;
+		}
+		if ( ! WP_Agent_Channel_Owner_Access::is_site_user( $principal ) || ! WP_Agent_Conversation_Member_Store::enabled() ) {
+			return array();
+		}
+		$members = new WP_Agent_Conversation_Member_Store( $this->db() );
+		if ( ! $members->maybe_install_schema() ) {
+			return array();
+		}
+		$parents = $channels->channel_rows_with_parents( array( $channel_id ) );
+		$rosters = array(
+			'channel' => $members->local_members_batch( 'channel', array_map( 'strval', array_keys( $parents ) ) ),
+			'session' => $members->local_members_batch( 'session', array_map( 'strval', array_keys( $threads ) ) ),
+		);
+		return array_filter( $threads, static function ( array $row ) use ( $principal, $owner, $members, $parents, $rosters ): bool {
+			$scope  = null;
+			$roster = $members->resolve( WP_Agent_Conversation_Member_Store::scopes( $owner, self::string_value( $row['session_id'] ), $parents ), '', $scope, $rosters );
+			return in_array( 'user:' . $principal->acting_user_id, array_column( $roster ?? array(), 'member' ), true );
+		} );
 	}
 
 	/** @inheritdoc */
@@ -1218,8 +1385,23 @@ KEY user_id (user_id,following)
 		$values[] = $limit;
 		$values[] = $offset;
 
+		$rows       = $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) );
+		$thread_ids = array();
+		foreach ( $rows as $row ) {
+			if ( null !== $channel && $row['session_id'] !== $main_id ) {
+				$thread_ids[] = self::int_value( $row['id'] );
+			}
+		}
+		$threads = array();
+		if ( array() !== $thread_ids ) {
+			$placeholders = implode( ', ', array_fill( 0, count( $thread_ids ), '%d' ) );
+			$selection    = 'SELECT ' . self::SESSION_COLUMNS . " FROM %i WHERE id IN ({$placeholders}) AND owner_scope = %s";
+			$reader       = $args['thread_reader'] ?? null;
+			$threads      = $this->thread_summaries( $selection, array( $this->table_name(), ...$thread_ids, self::owner_scope( $workspace, $owner ) ), $reader instanceof WP_Agent_Execution_Principal ? $reader : null );
+		}
+
 		$sessions = array();
-		foreach ( $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) ) as $row ) {
+		foreach ( $rows as $row ) {
 			$session = $this->session_array( $row, false );
 			if ( $session['session_id'] === $main_id ) {
 				if ( true === ( $args['include_main'] ?? false ) ) {
@@ -1227,6 +1409,7 @@ KEY user_id (user_id,following)
 				}
 			} elseif ( null !== $channel ) {
 				$session['is_following'] = $followed_only || 1 === self::int_value( $row['is_following'] ?? null );
+				$session                += $threads[ self::string_value( $row['session_id'] ) ]['details'] ?? array();
 			}
 			$sessions[] = $session;
 		}
