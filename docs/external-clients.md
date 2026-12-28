@@ -181,6 +181,16 @@ it with its `session_id`. In a channel thread, `agents/chat` doesn't need an
 `agent`: the message is saved, and the members and `mentions` decide who answers.
 With nobody to answer, `responders` is empty. List a channel's
 threads with `agents/list-conversation-sessions` and the same `session_owner`.
+
+Read messages with `agents/get-conversation-session`. In native channels,
+including the main conversation, messages people post have their WordPress user
+ID as a string in `metadata.author_id`, whether or not they are the reader.
+`session.viewer` identifies the authenticated caller: `agent:<slug>` for an agent
+token, `user:<id>` for a caller acting as a WordPress user, or `null` when neither
+identity is available. An app can compare `session.viewer` with `user:` followed
+by a native message's `metadata.author_id` to mark the reader's own messages.
+Bridged author IDs belong to the external platform, not necessarily WordPress.
+
 For a signed-in person, use `added_only: true` without an owner to find threads
 shared directly with them outside channels they can already read.
 `agents/list-tasks` lists one agent's conversations, so it leaves these out. A2A addresses one agent per URL, so

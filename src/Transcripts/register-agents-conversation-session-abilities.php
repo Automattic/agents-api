@@ -190,7 +190,7 @@ add_action(
 				'label'            => 'Get Conversation Session',
 				'description'      => 'Read a page of messages from an accessible conversation session, including thread summaries on messages in a channel’s main conversation.',
 				'input_schema'     => agents_conversation_session_page_input_schema(),
-				'output_schema'    => agents_conversation_session_output_schema(),
+				'output_schema'    => agents_conversation_session_output_schema( true ),
 				'execute_callback' => __NAMESPACE__ . '\\agents_get_conversation_session',
 				'annotations'      => array( 'idempotent' => true ),
 			),
@@ -662,7 +662,15 @@ function agents_get_conversation_session( array $input ) {
 			}
 		}
 	}
-	return array( 'session' => agents_conversation_session_full( $page + $session ) );
+	$principal = $context['principal'];
+	$session   = agents_conversation_session_full( $page + $session );
+	if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+		$slug              = WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
+		$session['viewer'] = null === $slug ? null : 'agent:' . $slug;
+	} else {
+		$session['viewer'] = $principal->acting_user_id > 0 ? 'user:' . $principal->acting_user_id : null;
+	}
+	return array( 'session' => $session );
 }
 
 /**
@@ -1526,20 +1534,26 @@ function agents_conversation_sessions_list_output_schema(): array {
 	);
 }
 
-/** @return array<string,mixed> */
-function agents_conversation_session_output_schema(): array {
+/**
+ * @param bool $include_viewer Whether this response identifies the authenticated reader.
+ * @return array<string,mixed>
+ */
+function agents_conversation_session_output_schema( bool $include_viewer = false ): array {
 	return array(
 		'type'       => 'object',
 		'required'   => array( 'session' ),
 		'properties' => array(
-			'session' => agents_conversation_session_row_schema(),
+			'session' => agents_conversation_session_row_schema( $include_viewer ),
 		),
 	);
 }
 
-/** @return array<string,mixed> */
-function agents_conversation_session_row_schema(): array {
-	return array(
+/**
+ * @param bool $include_viewer Whether this response identifies the authenticated reader.
+ * @return array<string,mixed>
+ */
+function agents_conversation_session_row_schema( bool $include_viewer = false ): array {
+	$schema = array(
 		'type'                 => 'object',
 		'description'          => 'Canonical conversation session row. Unknown fields are optional runtime/product extensions; product-specific metadata should be namespaced inside metadata.',
 		'additionalProperties' => true,
@@ -1575,6 +1589,14 @@ function agents_conversation_session_row_schema(): array {
 			'expires_at'           => array( 'type' => array( 'string', 'null' ) ),
 		),
 	);
+	if ( $include_viewer ) {
+		$schema['required']             = array( 'viewer' );
+		$schema['properties']['viewer'] = array(
+			'type'        => array( 'string', 'null' ),
+			'description' => 'Authenticated reader as agent:<slug> or user:<id>, or null when neither identity is available.',
+		);
+	}
+	return $schema;
 }
 
 function agents_conversation_sessions_int_value( mixed $value ): int {

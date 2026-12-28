@@ -181,10 +181,15 @@ $assert( array( $channel['id'] ), array_column( $run( 'list-channels', $bot_b )[
 $assert( array( $session['session_id'] ), array_column( $run( 'list-conversation-sessions', $owner + $bot_a )['sessions'], 'session_id' ), 'shared channel listing only returns caller sessions' );
 
 add_filter( 'agents_api_principal_agent_slug', static fn ( $slug, $principal ) => '42' === $slug && 14 === $principal->token_id ? 'bot-a' : $slug, 10, 2 );
-$numeric = array( 'principal' => WP_Agent_Execution_Principal::agent_token( 0, '42', 14 ) );
+$numeric = array( 'principal' => WP_Agent_Execution_Principal::agent_token( 1, '42', 14 ) );
 $assert( $channel['id'], $run( 'record-channel', $channel_input + $numeric )['channel']['id'], 'numeric effective agent ID can record after mapping to a slug' );
 $mapped_session = $run( 'create-conversation-session', $owner + $numeric )['session'];
 $assert( 'bot-a', $mapped_session['agent_slug'], 'mapped slug is used for new sessions' );
+$assert( 'agent:bot-a', $run( 'get-conversation-session', $id + $numeric )['session']['viewer'] ?? null, 'the token viewer uses the mapped slug, not the acting user ID' );
+$runtime = array( 'principal' => WP_Agent_Execution_Principal::runtime( 'viewer-test', 'bot-a' ) );
+$runtime_session = $run( 'create-conversation-session', $runtime )['session'];
+$runtime_read = $run( 'get-conversation-session', array( 'session_id' => $runtime_session['session_id'] ) + $runtime )['session'];
+$assert( array( 'viewer' => null ), array_intersect_key( $runtime_read, array( 'viewer' => true ) ), 'a runtime with no acting user gets an explicit null viewer' );
 
 foreach ( array(
 	'linked human' => array( 2, 'discord', $author, true ),
@@ -785,8 +790,18 @@ $reopened = $run( 'create-conversation-session', array_diff_key( $thread_request
 $assert( array( true, '' ), array( $reopened['session_id'] !== $linked_id, $reopened['title'] ), 'starting again makes a new thread with the normal default title' );
 $transcripts->delete_session( $reopened['session_id'] );
 $attachment = array( 'type' => 'file', 'url' => 'https://example.test/notes.txt' );
+$GLOBALS['channel_smoke_user'] = 1;
 $run( 'append-conversation-session', $main_input + array( 'messages' => array( array( 'id' => 'notes', 'role' => 'user', 'content' => 'Notes', 'attachments' => array( $attachment ), 'created_at' => '2026-01-01T01:02:03Z' ) ) ) );
+$GLOBALS['channel_smoke_user'] = 2;
 $notes_thread = $run( 'create-conversation-session', array( 'origin_item_id' => 'notes' ) + $thread_request )['session'];
+$bob_main = $run( 'get-conversation-session', $main_input )['session'];
+$GLOBALS['channel_smoke_user'] = 1;
+$alice_main = $run( 'get-conversation-session', $main_input + array( 'viewer' => 'user:2', 'principal' => array( 'acting_user_id' => 2 ) ) )['session'];
+$assert( array( 'user:1', 'user:2' ), array( $alice_main['viewer'] ?? null, $bob_main['viewer'] ?? null ), 'each reader gets their authenticated viewer, not a claimed identity' );
+$assert( $bob_main['messages'], $alice_main['messages'], 'both readers get the same main conversation messages' );
+$user_messages = array_filter( $alice_main['messages'], static fn ( array $item ): bool => 'user' === $item['role'] );
+$assert( array( '2', '1' ), array_values( array_map( static fn ( array $item ) => $item['metadata']['author_id'] ?? null, $user_messages ) ), 'user messages in main keep the author IDs of both people' );
+$GLOBALS['channel_smoke_user'] = 2;
 $notes = $run( 'get-conversation-session', $main_input + array( 'cursor' => 2, 'limit' => 1 ) )['session']['messages'][0];
 $assert( array( array( $attachment ), '2026-01-01T01:02:03Z', $notes_thread['session_id'] ), array( $notes_thread['messages'][0]['attachments'], $notes_thread['messages'][0]['created_at'], $notes['thread']['session_id'] ), 'the copy keeps attachments and time, and the next page links to it' );
 $transcripts->delete_session( $notes_thread['session_id'] );
