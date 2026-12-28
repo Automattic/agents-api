@@ -317,6 +317,46 @@ function agents_mentions_principal( array $input ): ?WP_Agent_Execution_Principa
 }
 
 /** @return array<string,mixed> */
+function agents_thread_detail_properties(): array {
+	$author = array( 'type' => 'object' );
+	return array(
+		'last_message' => array(
+			'type'       => array( 'object', 'null' ),
+			'required'   => array( 'role', 'author', 'preview', 'created_gmt' ),
+			'properties' => array(
+				'role'        => array( 'type' => 'string' ),
+				'author'      => $author,
+				'preview'     => array(
+					'type'      => 'string',
+					'maxLength' => 200,
+				),
+				'created_gmt' => array( 'type' => 'string' ),
+			),
+		),
+		'participants' => array(
+			'type'     => 'array',
+			'items'    => $author,
+			'maxItems' => 5,
+		),
+	);
+}
+
+/** @return array<string,mixed> */
+function agents_message_thread_schema(): array {
+	return agents_channel_object_schema( array(
+		'session_id'       => array( 'type' => 'string' ),
+		'title'            => array( 'type' => 'string' ),
+		'message_count'    => array( 'type' => 'integer' ),
+		'last_activity_at' => array( 'type' => array( 'string', 'null' ) ),
+	) + agents_thread_detail_properties(), array( 'session_id', 'title', 'message_count', 'last_activity_at' ) );
+}
+
+/** @param array<mixed> $metadata Stored message metadata. */
+function agents_message_author( array $metadata ): object {
+	return (object) array_intersect_key( $metadata, array_flip( array( 'author_id', 'author_display_name', 'author_is_bot', 'agent_slug' ) ) );
+}
+
+/** @return array<string,mixed> */
 function agents_mentions_output_schema(): array {
 	$fields            = array_fill_keys( array( 'session_id', 'session_title', 'message_id', 'preview', 'created_gmt' ), array( 'type' => 'string' ) );
 	$fields['channel'] = array( 'type' => array( 'object', 'null' ) );
@@ -408,13 +448,12 @@ function agents_list_mentions( ?array $input = null ): array|\WP_Error {
 			}
 
 			$metadata   = agents_conversation_sessions_array_value( json_decode( agents_conversation_sessions_string_value( $row['message_metadata'] ), true ) );
-			$author     = array_intersect_key( $metadata, array_flip( array( 'author_id', 'author_display_name', 'author_is_bot', 'agent_slug' ) ) );
 			$mentions[] = array(
 				'session_id'    => $id,
 				'session_title' => agents_conversation_sessions_string_value( $row['title'] ),
 				'channel'       => agents_a2a_task_channel( $row, $channels ),
 				'message_id'    => agents_conversation_sessions_string_value( $row['message_id'] ),
-				'author'        => (object) $author,
+				'author'        => agents_message_author( $metadata ),
 				'preview'       => WP_Agent_Conversation_Events::preview( json_decode( agents_conversation_sessions_string_value( $row['content'] ), true ) ),
 				'created_gmt'   => agents_conversation_sessions_string_value( $row['mention_created_gmt'] ),
 			);

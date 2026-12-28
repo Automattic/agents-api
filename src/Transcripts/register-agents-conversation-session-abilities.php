@@ -658,7 +658,7 @@ function agents_get_conversation_session( array $input ) {
 		if ( null !== $main_id && ( $session['session_id'] ?? null ) === $main_id ) {
 			$session['is_main'] = true;
 			if ( $context['store'] instanceof WP_Agent_Table_Conversation_Store ) {
-				$page['messages'] = $context['store']->with_message_threads( $main_id, $page['messages'] );
+				$page['messages'] = $context['store']->with_message_threads( $main_id, $page['messages'], $context['principal'] );
 			}
 		}
 	}
@@ -1528,7 +1528,10 @@ function agents_conversation_sessions_list_output_schema(): array {
 		'properties' => array(
 			'sessions' => array(
 				'type'  => 'array',
-				'items' => array( 'type' => 'object' ),
+				'items' => array(
+					'type'       => 'object',
+					'properties' => agents_thread_detail_properties(),
+				),
 			),
 		),
 	);
@@ -1566,7 +1569,14 @@ function agents_conversation_session_row_schema( bool $include_viewer = false ):
 			'user_id'              => array( 'type' => 'integer' ),
 			'agent_slug'           => array( 'type' => 'string' ),
 			'title'                => array( 'type' => 'string' ),
-			'messages'             => array( 'type' => 'array' ),
+			'messages'             => array(
+				'type'  => 'array',
+				'items' => array(
+					// The table store also preserves legacy, non-object transcript items.
+					'type'       => array( 'object', 'array', 'string', 'number', 'boolean', 'null' ),
+					'properties' => array( 'thread' => agents_message_thread_schema() ),
+				),
+			),
 			'next_cursor'          => array( 'type' => array( 'integer', 'null' ) ),
 			'scope'                => array( 'type' => 'string' ),
 			'parent_session_id'    => array( 'type' => array( 'string', 'null' ) ),

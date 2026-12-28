@@ -1076,10 +1076,11 @@ KEY user_id (user_id,following)
 	/**
 	 * Attach thread summaries to a page from a main conversation without changing its stored messages.
 	 *
-	 * @param list<mixed> $messages Page of messages.
+	 * @param list<mixed>                       $messages  Page of messages.
+	 * @param WP_Agent_Execution_Principal|null $principal Reader, or null for trusted store callers.
 	 * @return list<mixed>
 	 */
-	public function with_message_threads( string $parent_id, array $messages ): array {
+	public function with_message_threads( string $parent_id, array $messages, ?WP_Agent_Execution_Principal $principal = null ): array {
 		$keys = array();
 		foreach ( $messages as $message ) {
 			if ( is_array( $message ) && is_string( $message['id'] ?? null ) ) {
@@ -1091,16 +1092,18 @@ KEY user_id (user_id,following)
 		}
 
 		$placeholders = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the placeholders are generated.
-		$sql     = $this->db()->prepare( "SELECT session_id, origin_item_id, title, message_count, last_activity_gmt FROM %i WHERE parent_session_id = %s AND origin_item_key IN ({$placeholders})", $this->table_name(), $parent_id, ...$keys );
-		$threads = array();
-		foreach ( $this->fetch_rows( $sql ) as $row ) {
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the columns and placeholders are generated.
+		$rows = $this->fetch_rows( $this->db()->prepare( 'SELECT ' . self::SESSION_COLUMNS . " FROM %i WHERE parent_session_id = %s AND origin_item_key IN ({$placeholders})", $this->table_name(), $parent_id, ...$keys ) );
+		$details = $this->thread_details( null === $principal ? $rows : $this->readable_threads( $rows, $principal ) );
+		$threads  = array();
+		foreach ( $rows as $row ) {
+			$session_id = self::string_value( $row['session_id'] );
 			$threads[ self::string_value( $row['origin_item_id'] ) ] = array(
-				'session_id'       => self::string_value( $row['session_id'] ),
+				'session_id'       => $session_id,
 				'title'            => self::string_value( $row['title'] ),
 				'message_count'    => self::int_value( $row['message_count'] ),
 				'last_activity_at' => self::nullable_string( $row['last_activity_gmt'] ),
-			);
+			) + ( $details[ $session_id ] ?? array() );
 		}
 		foreach ( $messages as &$message ) {
 			if ( is_array( $message ) ) {
@@ -1112,6 +1115,80 @@ KEY user_id (user_id,following)
 			}
 		}
 		return $messages;
+	}
+
+	/**
+	 * Keep the threads a reader can open. A person who reads the whole channel reads them all.
+	 * An agent, or a person added to single conversations, is checked thread by thread.
+	 *
+	 * @param array<array<string,mixed>>      $rows Threads of one main conversation.
+	 * @return array<array<string,mixed>>
+	 */
+	private function readable_threads( array $rows, WP_Agent_Execution_Principal $principal ): array {
+		$owner = array() === $rows ? null : agents_conversation_sessions_row_owner( reset( $rows ) );
+		if ( null === $owner ) {
+			return array();
+		}
+		if ( null === WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal ) && agents_conversation_session_owner_allowed( $principal, $owner, 'read' ) ) {
+			return $rows;
+		}
+		return array_filter( $rows, fn ( array $row ): bool => agents_conversation_session_owner_allowed( $principal, $owner, 'read', $this->session_array( $row, false ) ) );
+	}
+
+	/**
+	 * Read the last reply and recent authors of a page of threads, in one query.
+	 *
+	 * Looks at each thread's first item and its last 50, however long it is.
+	 *
+	 * @param array<array<string,mixed>> $threads Session rows.
+	 * @return array<string,array{last_message:array<string,mixed>|null,participants:list<object>}> Details by session ID.
+	 */
+	private function thread_details( array $threads ): array {
+		$ids = array();
+		foreach ( $threads as $thread ) {
+			$ids[] = self::int_value( $thread['id'] );
+		}
+		if ( array() === $ids ) {
+			return array();
+		}
+
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the placeholders are generated.
+		$sql = $this->db()->prepare( "SELECT s.session_id, s.origin_item_id, m.sequence, m.role, m.content, m.metadata, m.created_gmt FROM %i AS s INNER JOIN %i AS m ON m.session_id = s.id AND m.sequence > 0 AND (m.sequence = 1 OR m.sequence + 50 > s.message_count) WHERE s.id IN ({$placeholders}) AND m.role IN ('user', 'assistant') AND m.type IN ('', 'text') ORDER BY s.id, m.sequence DESC", $this->table_name(), $this->messages_table_name(), ...$ids );
+		$last   = array();
+		$people = array();
+		foreach ( $this->fetch_rows( $sql ) as $row ) {
+			$id       = self::string_value( $row['session_id'] );
+			$metadata = agents_conversation_sessions_array_value( json_decode( self::string_value( $row['metadata'] ), true ) );
+			$preview  = WP_Agent_Conversation_Events::preview( json_decode( self::string_value( $row['content'] ), true ), 200 );
+			if ( '' === $preview || ! in_array( $metadata['type'] ?? 'text', array( '', 'text' ), true ) ) {
+				continue;
+			}
+			$author = agents_message_author( $metadata );
+			// The first item of a thread started from a message is that message, not a reply.
+			if ( ! isset( $last[ $id ] ) && ( null === $row['origin_item_id'] || self::int_value( $row['sequence'] ) > 1 ) ) {
+				$last[ $id ] = array(
+					'role'        => self::string_value( $row['role'] ),
+					'author'      => $author,
+					'preview'     => $preview,
+					'created_gmt' => self::string_value( $row['created_gmt'] ),
+				);
+			}
+			$agent = self::string_value( $metadata['agent_slug'] ?? '' );
+			$key   = '' !== $agent ? 'agent:' . $agent : 'user:' . self::string_value( $metadata['author_id'] ?? '' );
+			if ( 'user:' !== $key && count( $people[ $id ] ?? array() ) < 5 ) {
+				$people[ $id ][ $key ] ??= $author;
+			}
+		}
+		$details = array();
+		foreach ( $threads as $thread ) {
+			$id             = self::string_value( $thread['session_id'] );
+			$details[ $id ] = array(
+				'last_message' => $last[ $id ] ?? null,
+				'participants' => array_values( $people[ $id ] ?? array() ),
+			);
+		}
+		return $details;
 	}
 
 	/** @inheritdoc */
@@ -1218,8 +1295,10 @@ KEY user_id (user_id,following)
 		$values[] = $limit;
 		$values[] = $offset;
 
+		$rows     = $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) );
+		$details  = null === $channel ? array() : $this->thread_details( array_filter( $rows, static fn ( array $row ): bool => $row['session_id'] !== $main_id ) );
 		$sessions = array();
-		foreach ( $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) ) as $row ) {
+		foreach ( $rows as $row ) {
 			$session = $this->session_array( $row, false );
 			if ( $session['session_id'] === $main_id ) {
 				if ( true === ( $args['include_main'] ?? false ) ) {
@@ -1227,6 +1306,7 @@ KEY user_id (user_id,following)
 				}
 			} elseif ( null !== $channel ) {
 				$session['is_following'] = $followed_only || 1 === self::int_value( $row['is_following'] ?? null );
+				$session                += $details[ self::string_value( $row['session_id'] ) ] ?? array();
 			}
 			$sessions[] = $session;
 		}
