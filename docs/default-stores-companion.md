@@ -153,6 +153,16 @@ setting, then the site option `agents_api_default_threads`. Channel reads return
 the local `threads` value and the `effective_threads` value. Existing threads,
 direct chats, and connector channels keep their usual routing.
 
+`agents/delete-channel` takes the native channel’s local `id` and returns
+`{ "deleted": true }`. The creator or a site manager can delete it; agent tokens
+cannot. Delete sub-channels first. Bridged channels are managed on their platform
+and are refused with `agents_channel_bridged`.
+
+Deletion removes the main conversation, threads, messages, follows, members,
+pauses, invites and participants. It commits conversation batches and removes the
+channel row last, so retry the same call if cleanup is interrupted. In-flight
+turns cannot save to deleted conversations, and queued replies to them are dropped.
+
 #### Start a thread from a message
 
 `agents/create-conversation-session` takes the main conversation’s ID as

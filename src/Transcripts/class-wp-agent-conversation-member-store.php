@@ -144,6 +144,13 @@ final class WP_Agent_Conversation_Member_Store {
 		return $scopes;
 	}
 
+	/** Remove all membership rows at one exact scope. */
+	public function delete_scope( string $type, string $id ): bool {
+		$query = $this->db->prepare( 'DELETE FROM %i WHERE scope_type = %s AND scope_id = %s', $this->table_name(), $type, $id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $query && false !== $this->db->query( $query );
+	}
+
 	/**
 	 * Remove a person from every channel and conversation on this site.
 	 *

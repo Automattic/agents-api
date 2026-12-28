@@ -166,6 +166,16 @@ add_action(
 				'write'         => true,
 				'permission'    => 'agents_update_channel_permission',
 			),
+			'agents/delete-channel'            => array(
+				'label'         => 'Delete Channel',
+				'description'   => 'Delete a native channel and its conversations by channel ID. Returns deleted: true on success.',
+				'input_schema'  => agents_channel_object_schema( array( 'id' => $id ), array( 'id' ) ),
+				'output_schema' => agents_channel_object_schema( array( 'deleted' => array( 'type' => 'boolean' ) ), array( 'deleted' ) ),
+				'callback'      => 'agents_delete_channel',
+				'write'         => true,
+				'permission'    => 'agents_update_channel_permission',
+				'annotations'   => array( 'destructive' => true ),
+			),
 			'agents/list-channels'             => array(
 				'label'         => 'List Channels',
 				'description'   => 'List readable channels in descending session activity order.',
@@ -219,7 +229,7 @@ add_action(
 						'permission_callback' => __NAMESPACE__ . '\\' . ( $args['permission'] ?? ( $args['write'] ? 'agents_channel_write_permission' : 'agents_channel_read_permission' ) ),
 						'meta'                => array(
 							'show_in_rest' => true,
-							'annotations'  => array( 'idempotent' => ! $args['write'] ),
+							'annotations'  => ( $args['annotations'] ?? array() ) + array( 'idempotent' => ! $args['write'] ),
 						),
 					)
 				);
@@ -402,6 +412,23 @@ function agents_update_channel( array $input ): array|\WP_Error {
 		&& ( ! array_key_exists( 'site_url', $input ) || $store->set_site_url( $id, $site_url ) );
 	$channel = $saved ? $store->get_channel( $id ) : null;
 	return null === $channel ? new \WP_Error( 'agents_channel_record_failed', 'The channel could not be updated.' ) : array( 'channel' => $channel );
+}
+
+/**
+ * Delete a native channel and its conversations.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @return array{deleted:true}|\WP_Error
+ */
+function agents_delete_channel( array $input ): array|\WP_Error {
+	if ( null === WP_Agent_Channel_Owner_Access::store() ) {
+		return agents_channel_store_unavailable();
+	}
+	if ( ! agents_update_channel_permission( $input ) ) {
+		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
+	}
+	$result = ( new WP_Agent_Table_Conversation_Store() )->delete_channel( agents_conversation_sessions_int_value( $input['id'] ?? 0 ) );
+	return is_wp_error( $result ) ? $result : array( 'deleted' => true );
 }
 
 /** Validate the optional native channel bot reply setting. */

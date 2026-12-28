@@ -202,6 +202,12 @@ class WP_Agent_Default_Chat_Handler {
 				$messages        = WP_Agent_Message::normalize_many( $loaded['messages'] );
 				$persist_session = true;
 			} else {
+				// Dispatch already bound this turn to a channel transcript. If it
+				// disappeared after the claim, do not start a replacement session.
+				$owner = $input['_agents_run_owner'] ?? null;
+				if ( '' !== $session_id && is_array( $owner ) && 'channel' === ( $owner['type'] ?? null ) ) {
+					return new \WP_Error( 'agents_chat_run_session_not_found', 'The channel conversation no longer exists.', array( 'status' => 404 ) );
+				}
 				$created = self::create_session( $store, $agent_slug, $input );
 				if ( '' !== $created ) {
 					$session_id      = $created;

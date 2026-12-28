@@ -69,6 +69,7 @@ final class WP_Agent_Table_Conversation_Store implements WP_Agent_Named_Conversa
 	private static array $schema_checked = array();
 
 	private ?\wpdb $database;
+	private bool $in_transaction = false;
 
 	/**
 	 * @param \wpdb|null $database Database connection. Defaults to the global `$wpdb`.
@@ -607,15 +608,104 @@ KEY user_id (user_id,following)
 		);
 	}
 
+	/**
+	 * Delete channel data a batch at a time. A failed batch rolls back, while
+	 * the channel stays in place so a subsequent call can finish the cleanup.
+	 *
+	 * @return true|\WP_Error
+	 */
+	public function delete_channel( int $id ): true|\WP_Error {
+		$db       = $this->db();
+		$channels = new WP_Agent_Channel_Store( $db );
+		$members  = new WP_Agent_Conversation_Member_Store( $db );
+		$pauses   = new WP_Agent_Conversation_Pause_Store( $db );
+		$invites  = new WP_Agent_Channel_Invite_Store( $db );
+		$failed   = new \WP_Error( 'agents_channel_delete_failed', 'The channel could not be deleted.', array( 'status' => 500 ) );
+		if ( ! $members->maybe_install_schema() || ! $pauses->maybe_install_schema() || ! $invites->maybe_install_schema() ) {
+			return $failed;
+		}
+
+		$done  = false;
+		$error = $failed;
+		do {
+			$saved = $this->transaction(
+				function () use ( $db, $id, $channels, $members, $pauses, $invites, &$done, &$error ): bool {
+					if ( ! $channels->lock_channel( $id ) ) {
+						return false;
+					}
+					$channel = $channels->get_channel( $id );
+					if ( null === $channel ) {
+						return false;
+					}
+					if ( '' !== $channel['connector'] ) {
+						$error = new \WP_Error( 'agents_channel_bridged', 'A bridged channel must be deleted on its platform.', array( 'status' => 400 ) );
+						return false;
+					}
+					$children = $channels->has_children( $id );
+					if ( true === $children ) {
+						$error = new \WP_Error( 'agents_channel_has_children', 'Delete the sub-channels before deleting their parent.', array( 'status' => 409 ) );
+					}
+					if ( false !== $children ) {
+						return false;
+					}
+					// No workspace filter: the channel owns its conversations across workspaces.
+					$rows = $this->fetch_rows( $db->prepare( 'SELECT session_id FROM %i WHERE owner_type = %s AND owner_key = %s AND HEX(owner_type) = HEX(%s) AND HEX(owner_key) = HEX(%s) ORDER BY id LIMIT 100', $this->table_name(), 'channel', (string) $id, 'channel', (string) $id ) );
+					if ( $this->query_failed() ) {
+						return false;
+					}
+					foreach ( $rows as $row ) {
+						$session_id = self::string_value( $row['session_id'] );
+						$session    = $this->lock_transcript_row( $session_id );
+						if ( null === $session ) {
+							if ( $this->query_failed() ) {
+								return false;
+							}
+							continue;
+						}
+						if ( 'channel' === $session['owner_type'] && (string) $id === $session['owner_key'] && (
+							! $members->delete_scope( 'session', $session_id )
+							|| ! $pauses->resume(
+								array(
+									'type' => 'session',
+									'id'   => $session_id,
+								)
+							)
+							|| ! $this->delete_session( $session_id )
+						) ) {
+							return false;
+						}
+					}
+					$done = array() === $rows;
+					return ! $done || ( $members->delete_scope( 'channel', (string) $id )
+						&& $pauses->resume(
+							array(
+								'type' => 'channel',
+								'id'   => (string) $id,
+							)
+						)
+						&& $invites->delete_channel_invites( $id )
+						&& $channels->delete_native_channel( $id ) );
+				}
+			);
+			if ( ! $saved ) {
+				return $error;
+			}
+		} while ( ! $done );
+
+		return true;
+	}
+
 	public function delete_session( string $session_id ): bool {
 		return $this->transaction(
 			function () use ( $session_id ): bool {
 				$db  = $this->db();
 				$row = $this->find_row( $session_id );
-				return null === $row || (
-					false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE id = %d', $this->table_name(), self::int_value( $row['id'] ) ) )
-					&& $this->delete_session_children( self::int_value( $row['id'] ) )
-				);
+				if ( null === $row ) {
+					return ! $this->query_failed();
+				}
+				$id = self::int_value( $row['id'] );
+				return false !== $this->execute( $db->prepare( 'DELETE FROM %i WHERE id = %d', $this->table_name(), $id ) )
+					&& $this->delete_session_children( $id );
 			}
 		);
 	}
@@ -646,6 +736,9 @@ KEY user_id (user_id,following)
 	public function set_session_owner( string $session_id, array $owner, ?array $expected_owner = null, ?callable $record_authors = null ): bool {
 		return $this->transaction(
 			function () use ( $session_id, $owner, $expected_owner, $record_authors ): bool {
+				if ( ! $this->lock_channel_owner( $owner['type'], $owner['key'] ) ) {
+					return false;
+				}
 				$row = $this->lock_transcript_row( $session_id );
 				if ( null === $row || null !== $row['origin_item_id'] || self::int_value( $row['lock_expires_at'] ) > time()
 					|| ( null !== $expected_owner && ( $row['owner_type'] !== $expected_owner['type'] || $row['owner_key'] !== $expected_owner['key'] ) ) ) {
@@ -876,13 +969,16 @@ KEY user_id (user_id,following)
 			'updated_gmt'          => $now,
 		);
 
-		if ( $follower_id <= 0 || null === $this->native_channel( $row ) ) {
+		if ( ! $this->has_channel_owner( $owner['type'] ) ) {
 			return $this->insert_row( $row ) ? $session_id : '';
 		}
 		$inserted = $this->transaction(
 			function () use ( $row, $session_id, $follower_id ): bool {
-				if ( ! $this->insert_row( $row ) ) {
+				if ( ! $this->lock_channel_owner( $row['owner_type'], $row['owner_key'] ) || ! $this->insert_row( $row ) ) {
 					return false;
+				}
+				if ( $follower_id <= 0 || null === $this->native_channel( $row ) ) {
+					return ! $this->query_failed();
 				}
 				$thread = $this->find_row( $session_id );
 				return null !== $thread && $this->write_follows( self::int_value( $thread['id'] ), array( $follower_id ) );
@@ -1543,16 +1639,31 @@ KEY user_id (user_id,following)
 		return 1 === $result;
 	}
 
+	private function has_channel_owner( string $type ): bool {
+		return WP_Agent_Channel_Owner_Access::OWNER_TYPE === $type && false !== get_option( WP_Agent_Channel_Store::SCHEMA_VERSION_OPTION );
+	}
+
+	private function lock_channel_owner( string $type, string $key ): bool {
+		return ! $this->has_channel_owner( $type ) || ( new WP_Agent_Channel_Store( $this->db() ) )->lock_channel( (int) $key );
+	}
+
 	/** @param callable():bool $write Atomic group of table writes. */
 	private function transaction( callable $write ): bool {
+		// Reused store operations participate in the outer transaction. Their
+		// caller must propagate failure so the entire batch is rolled back.
+		if ( $this->in_transaction ) {
+			return $write();
+		}
 		if ( false === $this->execute( 'START TRANSACTION' ) ) {
 			return false;
 		}
-		$committed = false;
+		$committed            = false;
+		$this->in_transaction = true;
 		try {
 			$committed = $write() && false !== $this->execute( 'COMMIT' );
 			return $committed;
 		} finally {
+			$this->in_transaction = false;
 			if ( ! $committed ) {
 				$this->execute( 'ROLLBACK' );
 			}
@@ -1806,8 +1917,11 @@ KEY user_id (user_id,following)
 
 	/** @return array<string,mixed>|null Session row locked until the current transaction ends. */
 	private function lock_transcript_row( string $session_id ): ?array {
-		// A no-op UPDATE takes the lock on both MySQL and SQLite without changing
-		// the summary. SELECT * also works if the worker dropped the legacy column.
+		if ( ! defined( 'DB_ENGINE' ) || 'sqlite' !== DB_ENGINE ) {
+			// Read the current owner even if the transaction already opened a read snapshot.
+			return $this->fetch_row( $this->db()->prepare( 'SELECT * FROM %i WHERE session_id = %s FOR UPDATE', $this->table_name(), $session_id ) );
+		}
+		// SQLite uses a no-op UPDATE to take a write lock without changing the summary.
 		if ( false === $this->execute( $this->db()->prepare( 'UPDATE %i SET message_count = message_count WHERE session_id = %s', $this->table_name(), $session_id ) ) ) {
 			return null;
 		}

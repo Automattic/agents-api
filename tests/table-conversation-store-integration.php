@@ -103,10 +103,15 @@ class WP_CLI {
 
 // The real backend selection: the CLI migrates only into the active store.
 require_once __DIR__ . '/../src/Connectors/functions-agents-a2a-tasks.php';
+require_once __DIR__ . '/../src/Connectors/functions-agents-chat-routing.php';
 require_once __DIR__ . '/../src/Transcripts/register-default-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/register-agents-conversation-session-abilities.php';
 
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Invite_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Lock;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Pause_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store_Migrator;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Cpt_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
@@ -382,6 +387,53 @@ $linked = $store->with_message_threads( $thread_main, $store->get_session( $thre
 integration_assert( array_fill( 0, 2, array( 'id' => $linked, 'messages' => 1 ) ) === $thread_race, 'two connections starting a thread from one message get the same thread' );
 integration_assert( '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE parent_session_id = %s', $table, $thread_main ) ), 'the losing connection leaves no thread behind' );
 integration_assert( '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->follows_table_name() ) ), 'only the winning creator follows the thread' );
+
+echo "\nChannel deletion in batches:\n";
+$channels = new WP_Agent_Channel_Store();
+$members  = new WP_Agent_Conversation_Member_Store();
+$pauses   = new WP_Agent_Conversation_Pause_Store();
+$invites  = new WP_Agent_Channel_Invite_Store();
+integration_assert( $channels->install_schema() && $members->install_schema() && $pauses->maybe_install_schema() && $invites->install_schema(), 'install channel-related tables' );
+$channel = $channels->create_native_channel( 'Delete me', 'channel', null, 'members', 7 );
+$channel_id = $channel['id'];
+$delete_owner = array( 'type' => 'channel', 'key' => (string) $channel_id );
+$main_id = $store->get_or_create_main_session( $workspace, $delete_owner )['session_id'];
+$thread_id = $store->create_session_for_owner( $workspace, $delete_owner, parent_session_id: $main_id, follower_id: 7 );
+$other_workspace = WP_Agent_Workspace_Scope::from_parts( 'site', 'another-workspace' );
+for ( $i = 0; $i < 99; ++$i ) {
+	$last_id = $store->create_session_for_owner( $other_workspace, $delete_owner );
+	if ( '' === $last_id ) {
+		throw new RuntimeException( 'Could not seed a conversation in another workspace.' );
+	}
+}
+$scoped_sessions = array( $main_id, $thread_id, $last_id );
+foreach ( array( 'channel' => array( (string) $channel_id ), 'session' => $scoped_sessions ) as $type => $ids ) {
+	foreach ( $ids as $id ) {
+		integration_assert( $members->update( $type, $id, 'user:7', array() ) && $pauses->pause( array( 'type' => $type, 'id' => $id ), 7 ), 'seed member and pause at each scope' );
+	}
+}
+integration_assert( $store->append_messages( $main_id, $messages ) && $store->append_messages( $thread_id, $messages ), 'seed both transcripts' );
+integration_assert( $channels->record_participant( $channel_id, 'wp:7' ), 'seed a participant' );
+$invite = $invites->create( $channel_id, array(), '', '', 7, time() + 3600 );
+integration_assert( null !== $invite && $invites->record_use( $invite['invite']['id'], 7 ), 'seed an invite and its use' );
+$message_count = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->messages_table_name() ) );
+$follow_count = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->follows_table_name() ) );
+
+// Fail the second batch: the first must remain committed, and the channel must remain retryable.
+integration_assert( false !== $wpdb->query( $wpdb->prepare( "CREATE TRIGGER fail_channel_delete BEFORE DELETE ON %i FOR EACH ROW BEGIN IF OLD.session_id = %s THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test interruption'; END IF; END", $table, $last_id ) ), 'install the interruption trigger' );
+$previous_errors = $wpdb->suppress_errors( true );
+$interrupted = $store->delete_channel( $channel_id );
+$wpdb->suppress_errors( $previous_errors );
+integration_assert( is_wp_error( $interrupted ) && null !== $channels->get_channel( $channel_id ) && null === $store->get_session( $main_id, false ) && null !== $store->get_session( $last_id, false ), 'an interrupted delete commits earlier batches and keeps the channel' );
+$wpdb->query( 'DROP TRIGGER fail_channel_delete' );
+integration_assert( true === $store->delete_channel( $channel_id ) && null === $channels->get_channel( $channel_id ), 'retry removes the remaining data and finally the channel' );
+integration_assert( '' === $store->create_session_for_owner( $workspace, $delete_owner ), 'a stale channel owner cannot create a new session' );
+integration_assert( '0' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE owner_type = %s AND owner_key = %s', $table, 'channel', (string) $channel_id ) ), 'all channel sessions across workspaces are gone' );
+integration_assert( $message_count - 2 * count( $messages ) === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->messages_table_name() ) ) && $follow_count - 1 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->follows_table_name() ) ), 'only the deleted sessions’ messages and follows are gone' );
+foreach ( array( $members, $pauses ) as $scoped_store ) {
+	integration_assert( '0' === $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE (scope_type = 'channel' AND scope_id = %s) OR (scope_type = 'session' AND scope_id IN (%s, %s, %s))", $scoped_store->table_name(), (string) $channel_id, ...$scoped_sessions ) ), 'channel and session scope rows are gone' );
+}
+integration_assert( null === $invites->get( $invite['invite']['id'] ) && ! $invites->has_used( $invite['invite']['id'], 7 ) && ! $channels->has_participant( $channel_id, array( 'wp:7' ) ), 'invites, invite uses and participants are gone' );
 
 echo "\n[7] Parity with the CPT store's return shapes:\n";
 WP_Agent_Cpt_Conversation_Store::register_post_type();
