@@ -80,6 +80,10 @@ add_action(
 				),
 				'metadata'          => $metadata,
 				'last_activity_gmt' => array( 'type' => array( 'string', 'null' ) ),
+				'main_activity_gmt' => array(
+					'type'        => array( 'string', 'null' ),
+					'description' => 'When the main conversation last had a message (GMT), or null if it has none.',
+				),
 			)
 		);
 		$output   = agents_channel_object_schema( array( 'channel' => $channel ), array( 'channel' ) );

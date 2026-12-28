@@ -702,6 +702,28 @@ KEY user_id (user_id,following)
 		return true;
 	}
 
+	/** Remove membership and any other grants that would keep a private channel readable. */
+	public function leave_native_channel( int $id, int $user_id ): bool {
+		$channels = new WP_Agent_Channel_Store( $this->db() );
+		$members  = new WP_Agent_Conversation_Member_Store( $this->db() );
+		return $this->transaction(
+			static function () use ( $channels, $members, $id, $user_id ): bool {
+				if ( ! $channels->lock_channel( $id ) ) {
+					return false;
+				}
+				$channel = $channels->get_channel( $id );
+				$member  = 'user:' . $user_id;
+				return '' === ( $channel['connector'] ?? null ) && 'channel' === $channel['kind']
+					&& isset( $members->local_members( 'channel', (string) $id )[ $member ] )
+					&& $members->update( 'channel', (string) $id, $member, null )
+					&& ( WP_Agent_Channel_Store::VISIBILITY_MEMBERS !== $channel['visibility'] || (
+						$channels->delete_native_participant( $id, $user_id )
+						&& $members->delete_channel_session_memberships( $id, $member )
+					) );
+			}
+		);
+	}
+
 	public function delete_session( string $session_id ): bool {
 		return $this->transaction(
 			function () use ( $session_id ): bool {
@@ -820,7 +842,7 @@ KEY user_id (user_id,following)
 		$created = false;
 		$db      = $this->db();
 		$parent  = $this->find_row( $parent_id );
-		$source  = null === $parent ? null : $this->fetch_row( $db->prepare( 'SELECT row_id FROM %i WHERE session_id = %d AND item_id = %s AND HEX(item_id) = HEX(%s) ORDER BY sequence LIMIT 1', $this->messages_table_name(), self::int_value( $parent['id'] ), $item_id, $item_id ) );
+		$source  = null === $parent ? null : $this->fetch_row( $db->prepare( 'SELECT row_id, content FROM %i WHERE session_id = %d AND item_id = %s AND HEX(item_id) = HEX(%s) ORDER BY sequence LIMIT 1', $this->messages_table_name(), self::int_value( $parent['id'] ), $item_id, $item_id ) );
 		if ( null === $source ) {
 			return new \WP_Error( 'agents_channel_thread_message_not_found', 'Message not found in the main conversation.', array( 'status' => 404 ) );
 		}
@@ -836,6 +858,7 @@ KEY user_id (user_id,following)
 			}
 		}
 
+		$title     = '' === $title ? self::message_thread_title( json_decode( self::string_value( $source['content'] ), true ) ) : $title;
 		$candidate = '';
 		$claimed   = $this->transaction(
 			function () use ( $db, $workspace, $owner, $parent_id, $item_id, $key, $title, $source, $follower_id, &$candidate ): bool {
@@ -876,6 +899,37 @@ KEY user_id (user_id,following)
 		$created    = $claimed;
 		$session_id = $claimed ? $candidate : self::string_value( $this->fetch_row( $lookup )['session_id'] ?? null );
 		return $this->get_session( $session_id ) ?? new \WP_Error( 'agents_conversation_session_create_failed', 'The message thread could not be created.' );
+	}
+
+	/**
+	 * Use a prefix of the source text so clients can recognize the default title.
+	 *
+	 * @param mixed $content Stored message content.
+	 */
+	private static function message_thread_title( $content ): string {
+		if ( is_array( $content ) ) {
+			$parts = array();
+			foreach ( $content as $part ) {
+				$text = is_array( $part ) ? ( $part['text'] ?? null ) : $part;
+				if ( is_string( $text ) ) {
+					$parts[] = $text;
+				}
+			}
+			$content = implode( ' ', $parts );
+		}
+		$text = trim( preg_replace( '/\s+/u', ' ', self::string_value( $content ) ) ?? '' );
+		if ( mb_strlen( $text, 'UTF-8' ) <= 80 ) {
+			return $text;
+		}
+		// Leave room for the ellipsis. Cut inside a word only if no word fits.
+		$prefix = mb_substr( $text, 0, 79, 'UTF-8' );
+		if ( ' ' !== mb_substr( $text, 79, 1, 'UTF-8' ) ) {
+			$space = strrpos( $prefix, ' ' );
+			if ( false !== $space ) {
+				$prefix = substr( $prefix, 0, $space );
+			}
+		}
+		return rtrim( $prefix ) . '…';
 	}
 
 	/** Delete an unanswered automatic thread only if nobody has added to it. */
