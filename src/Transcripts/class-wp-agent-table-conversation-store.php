@@ -1093,9 +1093,9 @@ KEY user_id (user_id,following)
 
 		$placeholders = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the columns and placeholders are generated.
-		$rows = $this->fetch_rows( $this->db()->prepare( 'SELECT ' . self::SESSION_COLUMNS . " FROM %i WHERE parent_session_id = %s AND origin_item_key IN ({$placeholders})", $this->table_name(), $parent_id, ...$keys ) );
+		$rows    = $this->fetch_rows( $this->db()->prepare( 'SELECT ' . self::SESSION_COLUMNS . " FROM %i WHERE parent_session_id = %s AND origin_item_key IN ({$placeholders})", $this->table_name(), $parent_id, ...$keys ) );
 		$details = $this->thread_details( null === $principal ? $rows : $this->readable_threads( $rows, $principal ) );
-		$threads  = array();
+		$threads = array();
 		foreach ( $rows as $row ) {
 			$session_id = self::string_value( $row['session_id'] );
 			$threads[ self::string_value( $row['origin_item_id'] ) ] = array(
@@ -1154,7 +1154,7 @@ KEY user_id (user_id,following)
 
 		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the placeholders are generated.
-		$sql = $this->db()->prepare( "SELECT s.session_id, s.origin_item_id, m.sequence, m.role, m.content, m.metadata, m.created_gmt FROM %i AS s INNER JOIN %i AS m ON m.session_id = s.id AND m.sequence > 0 AND (m.sequence = 1 OR m.sequence + 50 > s.message_count) WHERE s.id IN ({$placeholders}) AND m.role IN ('user', 'assistant') AND m.type IN ('', 'text') ORDER BY s.id, m.sequence DESC", $this->table_name(), $this->messages_table_name(), ...$ids );
+		$sql    = $this->db()->prepare( "SELECT s.session_id, s.origin_item_id, m.sequence, m.role, m.content, m.metadata, m.created_gmt FROM %i AS s INNER JOIN %i AS m ON m.session_id = s.id AND m.sequence > 0 AND (m.sequence = 1 OR m.sequence + 50 > s.message_count) WHERE s.id IN ({$placeholders}) AND m.role IN ('user', 'assistant') AND m.type IN ('', 'text') ORDER BY s.id, m.sequence DESC", $this->table_name(), $this->messages_table_name(), ...$ids );
 		$last   = array();
 		$people = array();
 		foreach ( $this->fetch_rows( $sql ) as $row ) {
