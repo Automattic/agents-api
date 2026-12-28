@@ -320,7 +320,7 @@ function agents_mentions_principal( array $input ): ?WP_Agent_Execution_Principa
 function agents_thread_detail_properties(): array {
 	$author = array( 'type' => 'object' );
 	return array(
-		'last_message'      => array(
+		'last_message' => array(
 			'type'       => array( 'object', 'null' ),
 			'required'   => array( 'role', 'author', 'preview', 'created_gmt' ),
 			'properties' => array(
@@ -333,14 +333,10 @@ function agents_thread_detail_properties(): array {
 				'created_gmt' => array( 'type' => 'string' ),
 			),
 		),
-		'participants'      => array(
+		'participants' => array(
 			'type'     => 'array',
 			'items'    => $author,
 			'maxItems' => 5,
-		),
-		'participant_count' => array(
-			'type'    => 'integer',
-			'minimum' => 0,
 		),
 	);
 }

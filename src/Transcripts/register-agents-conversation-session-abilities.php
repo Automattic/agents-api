@@ -481,9 +481,6 @@ function agents_list_conversation_sessions( array $input ) {
 		$args['agent_slug']       = $slug;
 		$args['exact_agent_slug'] = true;
 	}
-	if ( $context['store'] instanceof WP_Agent_Table_Conversation_Store ) {
-		$args['thread_reader'] = $context['principal'];
-	}
 	$sessions = agents_conversation_sessions_list_for_owner( $context['store'], $workspace, $context['owner'], $args );
 	if ( is_wp_error( $sessions ) ) {
 		return $sessions;

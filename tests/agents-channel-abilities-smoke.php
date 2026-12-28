@@ -855,19 +855,20 @@ $transcripts->append_messages( $answered, array(
 ) );
 $GLOBALS['wpdb']->reads = array();
 $page_threads = array_column( $run( 'get-conversation-session', $main_input + array( 'limit' => 3 ) )['session']['messages'], 'thread', 'id' );
-$queries = array_filter( $GLOBALS['wpdb']->reads, static fn ( string $sql ): bool => str_contains( $sql, 'preview_rows AS' ) );
-$details = array_flip( array( 'last_message', 'participants', 'participant_count' ) );
+$queries = array_filter( $GLOBALS['wpdb']->reads, static fn ( string $sql ): bool => str_contains( $sql, 'm.sequence + 50' ) );
+$details = array_flip( array( 'last_message', 'participants' ) );
 $summary = $page_threads[ $source['id'] ];
 $preview = $summary['last_message'];
-$assert( array( 1, 2, 'assistant', 'bot-a', str_repeat( 'é', 200 ), '2026-01-01 01:02:04', 3, array( 'bot-a', '1', '2' ) ), array( count( $queries ), count( $page_threads ), $preview['role'], $preview['author']->agent_slug, $preview['preview'], $preview['created_gmt'], $summary['participant_count'], array_map( static fn ( object $author ): string => $author->agent_slug ?? $author->author_id, $summary['participants'] ) ), 'one page previews the latest text reply and orders distinct authors by their last post' );
+$assert( array( 1, 2, 'assistant', 'bot-a', str_repeat( 'é', 200 ), '2026-01-01 01:02:04', array( 'bot-a', '1', '2' ) ), array( count( $queries ), count( $page_threads ), $preview['role'], $preview['author']->agent_slug, $preview['preview'], $preview['created_gmt'], array_map( static fn ( object $author ): string => $author->agent_slug ?? $author->author_id, $summary['participants'] ) ), 'one page previews the latest text reply and orders distinct authors by their last post' );
 $quiet_summary = $page_threads['notes'];
-$assert( array( null, 1, array( '1' ) ), array( $quiet_summary['last_message'], $quiet_summary['participant_count'], array_column( $quiet_summary['participants'], 'author_id' ) ), 'a copied origin counts as a participant, not as a reply' );
+$assert( array( null, array( '1' ) ), array( $quiet_summary['last_message'], array_column( $quiet_summary['participants'], 'author_id' ) ), 'a copied origin counts as a participant, not as a reply' );
 $list = array_column( $run( 'list-conversation-sessions', $people_owner )['sessions'], null, 'session_id' );
 foreach ( $page_threads as $summary ) {
 	$assert( wp_json_encode( array_intersect_key( $summary, $details ) ), wp_json_encode( array_intersect_key( $list[ $summary['session_id'] ], $details ) ), 'the channel list returns the same thread details' );
 }
 $agent_page = $run( 'get-conversation-session', $main_input + $bot_a )['session']['messages'];
-$assert( array( $answered ), array_column( array_column( $agent_page, 'thread' ), 'session_id' ), 'an agent sees summaries only for threads it can read' );
+$previewed = array_filter( array_column( $agent_page, 'thread' ), static fn ( array $thread ): bool => isset( $thread['participants'] ) );
+$assert( array(), $previewed, 'an agent does not see replies from threads other people started' );
 $transcripts->delete_session( $answered );
 $transcripts->delete_session( $notes_thread['session_id'] );
 foreach ( array(
