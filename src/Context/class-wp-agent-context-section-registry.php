@@ -156,7 +156,9 @@ if ( ! class_exists( 'WP_Agent_Context_Section_Registry' ) ) {
 
 			self::$hooks_fired = true;
 			self::register( 'chat', 'turn-surface', 10, array( WP_Agent_Turn_Surface::class, 'render' ) );
-			self::register( 'chat', 'response-settings', 11, array( \AgentsAPI\Core\Database\Chat\WP_Agent_Response_Settings_Context::class, 'render' ) );
+			// Loaded only when it renders: while a plugin update replaces these files, the class map
+			// already in memory doesn't know classes the new version adds.
+			self::register( 'chat', 'response-settings', 11, static fn ( array $context ): string => \AgentsAPI\Core\Database\Chat\WP_Agent_Response_Settings_Context::render( $context ) );
 
 			if ( function_exists( 'do_action' ) ) {
 				do_action( 'agents_api_context_sections', self::$sections );
