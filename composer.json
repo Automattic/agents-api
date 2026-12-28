@@ -29,7 +29,6 @@
     "phpstan": "phpstan analyse --no-progress --memory-limit=2G",
     "phpstan-consumer": "phpstan analyse --no-progress --memory-limit=1G -c tests/fixtures/phpstan-consumer.neon",
     "smoke": [
-      "@composer dump-autoload",
       "php tests/composer-autoload-smoke.php",
       "@phpstan-consumer",
       "php tools/generate-classmap.php --check",
