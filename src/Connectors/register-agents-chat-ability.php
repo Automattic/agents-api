@@ -131,7 +131,7 @@ add_filter(
  * @return array<string,mixed>|\WP_Error Canonical output, or WP_Error if no runtime is registered.
  */
 function agents_chat_dispatch( array $input ) {
-	unset( $input['_agents_routed_turn'], $input['_agents_reply_to_agent'], $input['_agents_called_by'], $input['_agents_called_by_run'], $input['_agents_hops'], $input['_agents_next_agents'], $input['_agents_run_owner'], $input['_agents_original_agent'], $input['judge'], $input['judge_criteria'] );
+	unset( $input['_agents_routed_turn'], $input['_agents_reply_to_agent'], $input['_agents_called_by'], $input['_agents_called_by_run'], $input['_agents_hops'], $input['_agents_next_agents'], $input['_agents_run_owner'], $input['_agents_called_by_session'], $input['_agents_send_as_person'], $input['_agents_send_untrusted_principal'], $input['_agents_original_agent'], $input['judge'], $input['judge_criteria'] );
 	$serialized_principal = is_array( $input['principal'] ?? null );
 	$principal            = agents_chat_principal_from_input( $input );
 	if ( is_wp_error( $principal ) ) {
@@ -162,6 +162,10 @@ function agents_chat_dispatch( array $input ) {
 		if ( null === agents_chat_optional_string( $input['agent'] ?? null ) ) {
 			do_action( 'agents_chat_dispatch_failed', 'agents_chat_agent_required', $input );
 			return new \WP_Error( 'agents_chat_agent_required', 'Name the agent to chat with. Only channel threads can leave it out.', array( 'status' => 400 ) );
+		}
+		if ( ! $trusted ) {
+			// A serialized principal alone cannot delegate posting as another person.
+			$input['_agents_send_untrusted_principal'] = true;
 		}
 		return agents_chat_dispatch_turn( $input, $run_context );
 	}
@@ -312,6 +316,16 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		if ( ! empty( $input['_agents_called_by'] ) ) {
 			$metadata['called_by']     = $input['_agents_called_by'];
 			$metadata['called_by_run'] = agents_chat_optional_string( $input['_agents_called_by_run'] ?? null ) ?? '';
+			$origin                    = agents_chat_optional_string( $input['_agents_called_by_session'] ?? null );
+			if ( null !== $origin ) {
+				// Cross-conversation linkage is private, not run metadata exposed in the target.
+				$metadata['_send_origin'] = array(
+					'session_id' => $origin,
+					'agent'      => $metadata['called_by'],
+					'run_id'     => $metadata['called_by_run'],
+				);
+				unset( $metadata['called_by'], $metadata['called_by_run'] );
+			}
 		}
 		if ( ! empty( $input['_agents_reply_to_agent'] ) ) {
 			$metadata['reply_to_user_id'] = 0;
@@ -323,6 +337,12 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	}
 	if ( $run_context['principal'] instanceof WP_Agent_Execution_Principal ) {
 		$metadata['principal'] = $run_context['principal']->to_safe_metadata();
+		if ( '' !== $agent && empty( $input['_agents_send_untrusted_principal'] ) && $run_context['principal']->acting_user_id > 0 ) {
+			$metadata['_send_source'] = array( 'user_id' => $run_context['principal']->acting_user_id ) + agents_chat_routing_source( array_intersect_key( $input, array(
+				'allow_only'  => true,
+				'tool_policy' => true,
+			) ), $run_context['principal'] );
+		}
 	}
 	$message_session_id = null;
 	if ( null !== $session_id ) {

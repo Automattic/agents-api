@@ -302,6 +302,7 @@ class WP_Agent_Default_Chat_Handler {
 				'run_id'                  => $runtime_context['run_id'],
 				'_agents_run_claim_token' => $input['_agents_run_claim_token'] ?? '',
 				'_agents_run_owner'       => $input['_agents_run_owner'] ?? null,
+				'_agents_run_workspace'   => self::workspace_from_input( $input ),
 				'principal'               => $input['principal'] ?? null,
 				'conversation_store'      => $store,
 				'tool_executor_registry'  => $executor_registry,

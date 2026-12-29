@@ -48,6 +48,7 @@ require_once $agents_api_root . 'src/Runtime/functions-agent-runtime-profile.php
 require_once $agents_api_root . 'src/Runtime/register-runtime-tool-lifecycle-abilities.php';
 require_once $agents_api_root . 'src/Guidelines/guidelines.php';
 require_once $agents_api_root . 'src/Connectors/register-agents-chat-ability.php';
+require_once $agents_api_root . 'src/Connectors/register-agents-send-message-ability.php';
 AgentsAPI\AI\Connectors\register_default_chat_handler();
 require_once $agents_api_root . 'src/Connectors/register-agents-chat-run-control-abilities.php';
 require_once $agents_api_root . 'src/Connectors/register-agents-chat-run-write-abilities.php';

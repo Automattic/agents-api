@@ -35,7 +35,7 @@ class WP_Agent_Ability_Dispatcher {
 	/**
 	 * Stack of in-flight model-driven dispatch frames.
 	 *
-	 * @var array<int,array{source:string,agent:string,principal:?WP_Agent_Execution_Principal,session_id:string}>
+	 * @var array<int,array{source:string,agent:string,principal:?WP_Agent_Execution_Principal,session_id:string,chat_claim:?array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope}}>
 	 */
 	private static array $model_calls = array();
 
@@ -55,9 +55,10 @@ class WP_Agent_Ability_Dispatcher {
 	 * @param WP_Agent_Execution_Principal|null $principal    Trusted host execution principal, if available.
 	 * @param \WP_Agent_Capability_Ceiling|null $ceiling      Capability ceiling for this call. Defaults to the principal's ceiling.
 	 * @param string                            $session_id   Conversation session the call belongs to, when known.
+	 * @param array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope}|null $chat_claim Runtime-bound chat claim.
 	 * @return mixed|\WP_Error Ability result, or a WP_Error before dispatch.
 	 */
-	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '', ?WP_Agent_Execution_Principal $principal = null, ?\WP_Agent_Capability_Ceiling $ceiling = null, string $session_id = '' ) {
+	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '', ?WP_Agent_Execution_Principal $principal = null, ?\WP_Agent_Capability_Ceiling $ceiling = null, string $session_id = '', ?array $chat_claim = null ) {
 		unset( $parameters[ WP_Agent_Tool_Parameters::RESERVED_IDENTITY_PARAMETER ] );
 
 		$parent = self::current_model_call();
@@ -65,7 +66,13 @@ class WP_Agent_Ability_Dispatcher {
 			$agent = $parent['agent'];
 		}
 
+		$chat_claim ??= ( $parent['agent'] ?? null ) === $agent ? self::current_chat_claim() : null;
+		if ( 'agents/send-message' === $ability_name && null !== $chat_claim ) {
+			$parameters['run_id'] = $chat_claim['run_id'];
+		}
+
 		self::$model_calls[] = array(
+			'chat_claim' => $chat_claim,
 			'source'     => $source,
 			'agent'      => $agent,
 			'principal'  => $principal ?? self::current_model_principal(),
@@ -98,6 +105,11 @@ class WP_Agent_Ability_Dispatcher {
 			'source' => $call['source'],
 			'agent'  => $call['agent'],
 		);
+	}
+
+	/** @return array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope}|null Runtime-bound chat claim. */
+	public static function current_chat_claim(): ?array {
+		return self::$model_calls[ count( self::$model_calls ) - 1 ]['chat_claim'] ?? null;
 	}
 
 	/** Return the trusted principal for the active model dispatch, if supplied by its host. */

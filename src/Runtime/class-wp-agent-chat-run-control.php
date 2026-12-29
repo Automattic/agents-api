@@ -241,6 +241,8 @@ class WP_Agent_Chat_Run_Control {
 			'metadata'   => isset( $run['metadata'] ) && is_array( $run['metadata'] ) ? $run['metadata'] : array(),
 		);
 
+		unset( $normalized['metadata']['_send_source'], $normalized['metadata']['_send_origin'] );
+
 		if ( isset( $run['queued_message_id'] ) ) {
 			$normalized['queued_message_id'] = self::string_value( $run['queued_message_id'] );
 		}
@@ -393,7 +395,7 @@ class WP_Agent_Chat_Run_Control {
 						}
 					}
 					$agent       = self::run_agent( array( 'metadata' => $metadata ) );
-					$called_back = null !== $pending && self::int_value( $metadata['hops'] ?? 0 ) > 0;
+					$called_back = null !== $pending && ! isset( $metadata['_send_origin'] ) && self::int_value( $metadata['hops'] ?? 0 ) > 0;
 					$active      = self::active_session_claim( $state['runs'], $session_id, $run_id, $agent );
 					if ( $called_back ) {
 						if ( self::has_heard( $state['runs'], $session_id, $agent, self::string_value( $metadata['called_by_run'] ?? '' ) ) ) {
@@ -1055,7 +1057,7 @@ class WP_Agent_Chat_Run_Control {
 
 		$state = self::state( $workspace );
 		$run   = $state['runs'][ $run_id ] ?? null;
-		return is_array( $run ) ? WP_Agent_Run_Control::events_page( WP_Agent_Run_Control::normalize_run( $run ), array_values( $state['events'][ $run_id ] ?? array() ), $cursor, $limit ) : null;
+		return is_array( $run ) ? WP_Agent_Run_Control::events_page( self::normalize_run( $run ), array_values( $state['events'][ $run_id ] ?? array() ), $cursor, $limit ) : null;
 	}
 
 	/**
@@ -1073,6 +1075,99 @@ class WP_Agent_Chat_Run_Control {
 	public static function verify_run_claim( string $run_id, string $claim_token, ?WP_Agent_Workspace_Scope $workspace = null ) {
 		$run = self::claimed_run_from_state( self::state( $workspace ), $run_id, $claim_token );
 		return $run instanceof \WP_Error ? $run : self::claimed_run_view( $run );
+	}
+
+	/**
+	 * Read the private sender context of a running, runtime-bound turn.
+	 *
+	 * @return array{session_id:string,agent:string,hops:int,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}|\WP_Error
+	 */
+	public static function send_source( string $run_id, string $token, string $agent, ?WP_Agent_Workspace_Scope $workspace ): array|\WP_Error {
+		$run = self::send_run( self::state( $workspace ), $run_id, $token, $agent );
+		if ( is_wp_error( $run ) ) {
+			return $run;
+		}
+		$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
+		/** @var array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}|null $source */
+		$source = $metadata['_send_source'] ?? null;
+		if ( null === $source || empty( $source['principal'] ) ) {
+			return new \WP_Error( 'agents_send_no_person', 'This turn has no stored asking person.' );
+		}
+		return array(
+			'session_id' => self::string_value( $run['session_id'] ),
+			'agent'      => self::run_agent( $run ),
+			'hops'       => max( 0, self::int_value( $metadata['hops'] ?? 0 ) ),
+			'source'     => $source,
+		);
+	}
+
+	/**
+	 * Reserve a send key before posting, or return its saved receipt. Never hold
+	 * the run-state lock while dispatching another runtime.
+	 *
+	 * @param array<string,mixed>|null $receipt Set after the message is sent.
+	 * @return array<string,mixed>|true|\WP_Error
+	 */
+	public static function send_receipt( string $run_id, string $token, string $agent, ?WP_Agent_Workspace_Scope $workspace, string $key, string $target, ?array $receipt = null ): array|true|\WP_Error {
+		try {
+			$result = self::mutate_state(
+				static function ( array $state ) use ( $run_id, $token, $agent, $key, $target, $receipt ): array {
+					$run = self::send_run( $state, $run_id, $token, $agent );
+					if ( is_wp_error( $run ) ) {
+						return array(
+							'state'  => $state,
+							'result' => $run,
+						);
+					}
+					$sent = is_array( $run['_sent'] ?? null ) ? $run['_sent'] : array();
+					if ( null === $receipt && isset( $sent[ $key ] ) ) {
+						$entry  = is_array( $sent[ $key ] ) ? $sent[ $key ] : array();
+						$result = ( $entry['target'] ?? null ) === $target
+							? ( $entry['receipt'] ?? new \WP_Error( 'agents_send_in_progress', 'This send key has already been reserved.', array( 'status' => 409 ) ) )
+							: new \WP_Error( 'agents_send_key_conflict', 'This send key belongs to a different target.', array( 'status' => 409 ) );
+						return array(
+							'state'  => $state,
+							'result' => $result,
+						);
+					}
+					if ( null === $receipt && count( $sent ) >= 100 ) {
+						return array(
+							'state'  => $state,
+							'result' => new \WP_Error( 'agents_send_limit', 'This turn cannot reserve any more sends.', array( 'status' => 429 ) ),
+						);
+					}
+					$sent[ $key ]                      = array(
+						'target'  => $target,
+						'receipt' => $receipt,
+					);
+					$state['runs'][ $run_id ]['_sent'] = $sent;
+					return array(
+						'state'  => $state,
+						'result' => true,
+					);
+				},
+				$workspace,
+				false
+			);
+		} catch ( \RuntimeException $error ) {
+			return self::atomic_unavailable( $error );
+		}
+		return is_array( $result ) ? WP_Agent_Run_Control::string_keyed_array( $result ) : ( true === $result || is_wp_error( $result ) ? $result : self::atomic_unavailable( new \RuntimeException( 'Invalid send receipt.' ) ) );
+	}
+
+	/**
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @return array<string,mixed>|\WP_Error
+	 */
+	private static function send_run( array $state, string $run_id, string $token, string $agent ): array|\WP_Error {
+		$run = self::claimed_run_from_state( $state, $run_id, $token );
+		if ( is_wp_error( $run ) ) {
+			return $run;
+		}
+		if ( '' === $agent || self::run_agent( $run ) !== $agent || self::STATUS_RUNNING !== $run['status'] || ! empty( $run['_session_pending'] ) ) {
+			return new \WP_Error( 'agents_send_run_forbidden', 'Only the agent of a running turn can send messages.', array( 'status' => 403 ) );
+		}
+		return $run;
 	}
 
 	/**
@@ -1645,7 +1740,7 @@ class WP_Agent_Chat_Run_Control {
 				continue;
 			}
 			$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
-			$callers  = array_column( array_filter( array_column( $waiting, 'turn' ), 'is_array' ), 'caller' );
+			$callers  = array_column( array_filter( array_column( $waiting, 'turn' ), static fn( mixed $turn ): bool => is_array( $turn ) && ! isset( $turn['caller_session'] ) ), 'caller' );
 			if ( ( $metadata['called_by'] ?? null ) === $agent || in_array( $agent, $callers, true ) ) {
 				return (string) $id;
 			}

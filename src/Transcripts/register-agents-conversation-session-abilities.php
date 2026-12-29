@@ -685,7 +685,8 @@ function agents_get_conversation_session( array $input ) {
 		}
 	}
 	$principal = $context['principal'];
-	$session   = agents_conversation_session_full( $page + $session );
+	$workspace = agents_conversation_sessions_workspace( $context['input'] );
+	$session   = agents_conversation_session_full( $page + $session, $principal, $context['store'], is_wp_error( $workspace ) ? null : $workspace );
 	if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 		$slug              = WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
 		$session['viewer'] = null === $slug ? null : 'agent:' . $slug;
@@ -1267,10 +1268,29 @@ function agents_conversation_session_summary( array $session ): array {
  * @param array<string,mixed> $session Session row.
  * @return array<string,mixed>
  */
-function agents_conversation_session_full( array $session ): array {
-	if ( ! isset( $session['messages'] ) || ! is_array( $session['messages'] ) ) {
-		$session['messages'] = array();
+function agents_conversation_session_full( array $session, ?WP_Agent_Execution_Principal $viewer = null, ?WP_Agent_Conversation_Store $store = null, ?WP_Agent_Workspace_Scope $workspace = null ): array {
+	$readable            = array();
+	$session['messages'] = is_array( $session['messages'] ?? null ) ? $session['messages'] : array();
+	foreach ( $session['messages'] as &$message ) {
+		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) ) {
+			continue;
+		}
+		$origin = $message['metadata']['_agents_send_origin'] ?? null;
+		unset( $message['metadata']['_agents_send_origin'] );
+		$id = is_array( $origin ) ? agents_conversation_sessions_string_value( $origin['session_id'] ?? '' ) : '';
+		if ( '' !== $id && null !== $viewer && null !== $store && null !== $workspace ) {
+			if ( ! isset( $readable[ $id ] ) ) {
+				$source          = $store->get_session( $id, false );
+				$owner           = null === $source ? null : agents_conversation_sessions_row_owner( $source );
+				$readable[ $id ] = null !== $source && null !== $owner && agents_conversation_sessions_session_matches_workspace( $source, $workspace )
+					&& agents_conversation_session_owner_allowed( $viewer, $owner, 'read', $source );
+			}
+			if ( $readable[ $id ] ) {
+				$message['metadata']['origin'] = $origin;
+			}
+		}
 	}
+	unset( $message );
 
 	if ( ! isset( $session['metadata'] ) || ! is_array( $session['metadata'] ) ) {
 		$session['metadata'] = array();

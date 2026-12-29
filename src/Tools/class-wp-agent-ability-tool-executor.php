@@ -9,6 +9,7 @@ namespace AgentsAPI\AI\Tools;
 
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use WP_Agent_Authorization_Policy;
 use WP_Agent_WordPress_Authorization_Policy;
 
@@ -80,14 +81,23 @@ class WP_Agent_Ability_Tool_Executor implements WP_Agent_Tool_Executor {
 				)
 			);
 		}
+		$claim = $context['_agents_run_claim_token'] ?? null;
+		$run   = $context['run_id'] ?? null;
+		$scope        = $context['_agents_run_workspace'] ?? null;
+		$claimed_chat = is_string( $run ) && is_string( $claim ) && '' !== $claim;
 		$result = WP_Agent_Ability_Dispatcher::dispatch_for_model(
 			$ability_name,
 			$parameters,
 			WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR,
-			$this->calling_agent( $context ),
+			$this->calling_agent( $context, $claimed_chat ),
 			$principal instanceof WP_Agent_Execution_Principal ? $principal : null,
 			$ceiling,
-			is_string( $context['session_id'] ?? null ) ? $context['session_id'] : ''
+			is_string( $context['session_id'] ?? null ) ? $context['session_id'] : '',
+			$claimed_chat ? array(
+				'run_id'    => $run,
+				'token'     => $claim,
+				'workspace' => $scope instanceof WP_Agent_Workspace_Scope ? $scope : null,
+			) : null
 		);
 		if ( function_exists( 'is_wp_error' ) && is_wp_error( $result ) ) {
 			return WP_Agent_Tool_Result::error(
@@ -240,21 +250,23 @@ class WP_Agent_Ability_Tool_Executor implements WP_Agent_Tool_Executor {
 	 * Resolve the effective agent driving this tool call from host context.
 	 *
 	 * @param array<mixed> $context Host runtime context.
+	 * @param bool         $claimed_chat Whether the host bound a chat turn.
 	 * @return string Agent identifier, or empty string when unknown.
 	 */
-	private function calling_agent( array $context ): string {
+	private function calling_agent( array $context, bool $claimed_chat ): string {
 		$principal = $context['principal'] ?? null;
-		if ( $principal instanceof WP_Agent_Execution_Principal ) {
+		if ( ! $claimed_chat && $principal instanceof WP_Agent_Execution_Principal ) {
 			return $principal->effective_agent_id;
 		}
 
+		// In claimed chat the turn agent can differ from the asking principal.
 		foreach ( array( 'agent', 'agent_slug', 'agent_id' ) as $key ) {
 			if ( is_string( $context[ $key ] ?? null ) && '' !== trim( $context[ $key ] ) ) {
 				return trim( $context[ $key ] );
 			}
 		}
 
-		return '';
+		return $principal instanceof WP_Agent_Execution_Principal ? $principal->effective_agent_id : '';
 	}
 
 	/**
