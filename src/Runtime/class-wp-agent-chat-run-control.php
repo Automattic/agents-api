@@ -796,9 +796,33 @@ class WP_Agent_Chat_Run_Control {
 	 * @return array{active_agents:list<string>,next_agents:list<string>} Agent slugs, in order.
 	 */
 	public static function session_agents( string $session_id, ?WP_Agent_Workspace_Scope $workspace = null ): array {
+		return self::sessions_agents( array( $session_id ), $workspace )[ $session_id ];
+	}
+
+	/**
+	 * The working and next agents of several sessions, from one read of the runs.
+	 * The caller must have checked access to the sessions.
+	 *
+	 * @param list<string> $session_ids Session IDs.
+	 * @return array<string,array{active_agents:list<string>,next_agents:list<string>}> By session ID.
+	 */
+	public static function sessions_agents( array $session_ids, ?WP_Agent_Workspace_Scope $workspace = null ): array {
+		$runs   = self::state( $workspace )['runs'];
+		$agents = array();
+		foreach ( $session_ids as $session_id ) {
+			$agents[ $session_id ] = self::agents_in_runs( $runs, $session_id );
+		}
+		return $agents;
+	}
+
+	/**
+	 * @param array<string,array<string,mixed>> $runs Runs by ID.
+	 * @return array{active_agents:list<string>,next_agents:list<string>}
+	 */
+	private static function agents_in_runs( array $runs, string $session_id ): array {
 		$active = array();
 		$next   = array();
-		foreach ( self::state( $workspace )['runs'] as $run ) {
+		foreach ( $runs as $run ) {
 			$status = $run['status'] ?? null;
 			if ( ( $run['session_id'] ?? null ) !== $session_id || self::has_let_go( $status ) ) {
 				continue;

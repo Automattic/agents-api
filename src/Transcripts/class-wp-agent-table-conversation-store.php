@@ -1154,7 +1154,7 @@ KEY user_id (user_id,following)
 
 		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the placeholders are generated.
-		$sql    = $this->db()->prepare( "SELECT s.session_id, s.origin_item_id, m.sequence, m.role, m.content, m.metadata, m.created_gmt FROM %i AS s INNER JOIN %i AS m ON m.session_id = s.id AND m.sequence > 0 AND (m.sequence = 1 OR m.sequence + 50 > s.message_count) WHERE s.id IN ({$placeholders}) AND m.role IN ('user', 'assistant') AND m.type IN ('', 'text') ORDER BY s.id, m.sequence DESC", $this->table_name(), $this->messages_table_name(), ...$ids );
+		$sql    = $this->db()->prepare( "SELECT s.session_id, s.origin_item_id, m.item_id, m.sequence, m.role, m.content, m.metadata, m.created_gmt FROM %i AS s INNER JOIN %i AS m ON m.session_id = s.id AND m.sequence > 0 AND (m.sequence = 1 OR m.sequence + 50 > s.message_count) WHERE s.id IN ({$placeholders}) AND m.role IN ('user', 'assistant') AND m.type IN ('', 'text') ORDER BY s.id, m.sequence DESC", $this->table_name(), $this->messages_table_name(), ...$ids );
 		$last   = array();
 		$people = array();
 		foreach ( $this->fetch_rows( $sql ) as $row ) {
@@ -1168,6 +1168,7 @@ KEY user_id (user_id,following)
 			// The first item of a thread started from a message is that message, not a reply.
 			if ( ! isset( $last[ $id ] ) && ( null === $row['origin_item_id'] || self::int_value( $row['sequence'] ) > 1 ) ) {
 				$last[ $id ] = array(
+					'message_id'  => self::string_value( $row['item_id'] ),
 					'role'        => self::string_value( $row['role'] ),
 					'author'      => $author,
 					'preview'     => $preview,
