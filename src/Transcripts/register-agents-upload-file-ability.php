@@ -27,15 +27,14 @@ add_action(
 			'agents/upload-file',
 			array(
 				'label'               => 'Upload File',
-				'description'         => 'Saves a file to the WordPress Media Library as the signed-in user. Takes a file name, media type, and base64 data. Returns the attachment ID, URL, file name, media type, and size in bytes. Anyone with the URL can access the file.',
+				'description'         => 'Saves a file to the WordPress Media Library as the signed-in user. Takes a file name and base64 data. WordPress determines the media type. Returns the attachment ID, URL, file name, media type, and size in bytes. Anyone with the URL can access the file.',
 				'category'            => 'agents-api',
 				'input_schema'        => agents_channel_object_schema(
 					array(
-						'filename'   => $string,
-						'media_type' => $string,
-						'data'       => $string,
+						'filename' => $string,
+						'data'     => $string,
 					),
-					array( 'filename', 'media_type', 'data' )
+					array( 'filename', 'data' )
 				),
 				'output_schema'       => agents_channel_object_schema(
 					array(
@@ -80,7 +79,7 @@ function agents_upload_file_permission( array $input ): true|\WP_Error {
 /**
  * Validate and sideload the decoded file through the Media Library.
  *
- * @param array{filename:string,media_type:string,data:string} $input Ability input.
+ * @param array{filename:string,data:string} $input Ability input.
  * @return array{attachment_id:int,url:string,filename:string,media_type:string,size:int}|\WP_Error
  */
 function agents_upload_file( array $input ): array|\WP_Error {
@@ -114,17 +113,18 @@ function agents_upload_file( array $input ): array|\WP_Error {
 		return new \WP_Error( 'agents_upload_file_failed', 'Could not create a temporary file.', array( 'status' => 500 ) );
 	}
 
-	$size = strlen( $data );
+	add_filter( 'upload_mimes', __NAMESPACE__ . '\\agents_upload_file_mimes' );
+	add_filter( 'wp_check_filetype_and_ext', __NAMESPACE__ . '\\agents_upload_file_markdown_type', 10, 5 );
 	try {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Write only to the local file created by wp_tempnam().
-		if ( file_put_contents( $temporary, $data ) !== $size ) {
+		if ( file_put_contents( $temporary, $data ) !== strlen( $data ) ) {
 			return new \WP_Error( 'agents_upload_file_failed', 'Could not write the temporary file.', array( 'status' => 500 ) );
 		}
 		unset( $data );
 
 		$type = wp_check_filetype_and_ext( $temporary, $filename );
-		if ( ! $type['ext'] || ! $type['type'] || $type['proper_filename'] || $type['type'] !== $input['media_type'] ) {
-			return new \WP_Error( 'agents_upload_file_invalid_type', 'This file type is not allowed, or the file does not match its extension and media type.', array( 'status' => 400 ) );
+		if ( ! $type['ext'] || ! $type['type'] ) {
+			return new \WP_Error( 'agents_upload_file_invalid_type', 'This file type is not allowed, or the file does not match its extension.', array( 'status' => 400 ) );
 		}
 
 		$attachment_id = media_handle_sideload(
@@ -139,27 +139,55 @@ function agents_upload_file( array $input ): array|\WP_Error {
 			return new \WP_Error( 'agents_upload_file_failed', $attachment_id->get_error_message(), array( 'status' => 500 ) );
 		}
 	} finally {
+		remove_filter( 'upload_mimes', __NAMESPACE__ . '\\agents_upload_file_mimes' );
+		remove_filter( 'wp_check_filetype_and_ext', __NAMESPACE__ . '\\agents_upload_file_markdown_type', 10 );
 		if ( is_file( $temporary ) ) {
 			wp_delete_file( $temporary );
 		}
 	}
 
-	// Use the original bytes so the URL and reported size agree for scaled images.
-	$url  = wp_get_original_image_url( $attachment_id );
-	$path = wp_get_original_image_path( $attachment_id );
-	if ( ! $url ) {
-		$url  = wp_get_attachment_url( $attachment_id );
-		$path = get_attached_file( $attachment_id );
-	}
-	if ( ! $url ) {
-		return new \WP_Error( 'agents_upload_file_failed', 'Could not get the URL of the uploaded attachment.', array( 'status' => 500 ) );
+	// The file WordPress serves, which can be a scaled or converted copy of an uploaded image.
+	$url  = wp_get_attachment_url( $attachment_id );
+	$path = get_attached_file( $attachment_id );
+	if ( ! $url || ! $path ) {
+		return new \WP_Error( 'agents_upload_file_failed', 'Could not get the uploaded attachment.', array( 'status' => 500 ) );
 	}
 
 	return array(
 		'attachment_id' => $attachment_id,
 		'url'           => $url,
-		'filename'      => $path ? wp_basename( $path ) : $filename,
-		'media_type'    => $type['type'],
-		'size'          => $size,
+		'filename'      => wp_basename( $path ),
+		'media_type'    => (string) get_post_mime_type( $attachment_id ),
+		'size'          => (int) filesize( $path ),
 	);
+}
+
+/**
+ * Accept Markdown, which core doesn't list, for this ability's uploads only.
+ *
+ * @param array<string,string> $mimes Allowed media types by extension pattern.
+ * @return array<string,string>
+ */
+function agents_upload_file_mimes( array $mimes ): array {
+	return $mimes + array( 'md|markdown' => 'text/markdown' );
+}
+
+/**
+ * Core refuses Markdown whose content is detected as another text type, such as text/plain.
+ *
+ * @param array<string,mixed>       $type      Core's result.
+ * @param string                    $file      File path.
+ * @param string                    $filename  File name.
+ * @param array<string,string>|null $mimes     Allowed media types.
+ * @param string|false              $real_mime Type detected from the content.
+ * @return array<string,mixed>
+ */
+function agents_upload_file_markdown_type( array $type, string $file, string $filename, ?array $mimes, string|false $real_mime ): array {
+	unset( $file, $mimes );
+	$extension = strtolower( pathinfo( $filename, PATHINFO_EXTENSION ) );
+	if ( in_array( $extension, array( 'md', 'markdown' ), true ) && is_string( $real_mime ) && str_starts_with( $real_mime, 'text/' ) ) {
+		$type['ext']  = $extension;
+		$type['type'] = 'text/markdown';
+	}
+	return $type;
 }

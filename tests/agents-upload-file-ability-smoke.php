@@ -37,13 +37,14 @@ function wp_tempnam( string $name ): string {
 }
 function wp_delete_file( string $path ): void { unlink( $path ); }
 function wp_check_filetype_and_ext( string $path, string $name ): array {
-	$ext   = pathinfo( $name, PATHINFO_EXTENSION );
-	$image = getimagesize( $path );
-	return array(
-		'ext'             => 'png' === $ext ? $ext : false,
-		'type'            => 'png' === $ext ? ( $image['mime'] ?? false ) : false,
-		'proper_filename' => 'png' === $ext && 'image/gif' === ( $image['mime'] ?? false ) ? 'pixel.gif' : false,
+	$real  = mime_content_type( $path );
+	$valid = 'png' === pathinfo( $name, PATHINFO_EXTENSION ) && 'image/png' === $real;
+	$type  = array(
+		'ext'             => $valid ? 'png' : false,
+		'type'            => $valid ? $real : false,
+		'proper_filename' => false,
 	);
+	return apply_filters( 'wp_check_filetype_and_ext', $type, $path, $name, null, $real );
 }
 function wp_handle_sideload(): void {}
 function wp_generate_attachment_metadata(): void {}
@@ -52,11 +53,15 @@ function media_handle_sideload( array $file, int $parent ): int|WP_Error {
 		return new WP_Error( 'upload_error', 'Could not move file.' );
 	}
 	$GLOBALS['uploaded'] = array( $file['name'], file_get_contents( $file['tmp_name'] ), get_current_user_id(), $parent );
-	unlink( $file['tmp_name'] );
+	$GLOBALS['uploaded_type'] = $file['type'];
+	$GLOBALS['upload_mimes']  = apply_filters( 'upload_mimes', array() );
+	$GLOBALS['upload_path']   = sys_get_temp_dir() . '/' . $file['name'];
+	rename( $file['tmp_name'], $GLOBALS['upload_path'] );
 	return 21;
 }
-function wp_get_original_image_url( int $id ): string { return 'https://example.test/wp-content/uploads/pixel.png'; }
-function wp_get_original_image_path( int $id ): string { return '/uploads/pixel.png'; }
+function wp_get_attachment_url( int $id ): string { return 'https://example.test/wp-content/uploads/' . basename( $GLOBALS['upload_path'] ); }
+function get_attached_file( int $id ): string { return $GLOBALS['upload_path']; }
+function get_post_mime_type( int $id ): string { return $GLOBALS['uploaded_type']; }
 
 agents_api_smoke_require_module();
 do_action( 'wp_abilities_api_init' );
@@ -73,9 +78,8 @@ $upload    = static function ( array $input ) use ( $ability ) {
 	return is_wp_error( $result ) ? $result->get_error_code() : $result;
 };
 $input     = array(
-	'filename'   => '../pixel.png',
-	'media_type' => 'image/png',
-	'data'       => 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR1sAAAAASUVORK5CYII=',
+	'filename' => '../pixel.png',
+	'data'     => 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR1sAAAAASUVORK5CYII=',
 );
 $bytes     = base64_decode( $input['data'], true );
 $success   = array(
@@ -104,12 +108,14 @@ foreach ( array( WP_Agent_Execution_Principal::agent_token( 1, 'helper', 7 ), WP
 	remove_filter( 'agents_api_execution_principal', $resolve );
 }
 
-$assert( 'agents_upload_file_invalid_type', $upload( array( 'filename' => 'pixel.svg', 'media_type' => 'image/svg+xml' ) + $input ), 'a disallowed extension is refused' );
+$assert( 'agents_upload_file_invalid_type', $upload( array( 'filename' => 'pixel.svg' ) + $input ), 'a disallowed extension is refused' );
 $assert( false, is_file( $GLOBALS['upload_temp'] ), 'a type error cleans up the temporary file' );
 $assert( 'agents_upload_file_invalid_type', $upload( array( 'data' => base64_encode( str_repeat( 'not an image', 4 ) ) ) + $input ), 'content not matching the extension is refused' );
-$gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-$assert( 'agents_upload_file_invalid_type', $upload( array( 'data' => $gif, 'media_type' => 'image/gif' ) + $input ), 'an image that core would rename to match its type is refused' );
-$assert( 'agents_upload_file_invalid_type', $upload( array( 'media_type' => 'image/jpeg' ) + $input ), 'the declared media type must match the validated type' );
+$markdown = $upload( array( 'filename' => 'notes.md', 'data' => base64_encode( "# Notes\n" ) ) );
+$assert( array( 'notes.md', 'text/markdown' ), array( $markdown['filename'] ?? '', $markdown['media_type'] ?? '' ), 'Markdown is accepted' );
+$assert( array( 'md|markdown' => 'text/markdown' ), $GLOBALS['upload_mimes'], 'core allows Markdown during the upload' );
+$assert( array(), apply_filters( 'upload_mimes', array() ), 'other uploads keep the site’s allowed types' );
+$assert( 'agents_upload_file_invalid_type', $upload( array( 'filename' => 'notes.md', 'data' => $input['data'] ) ), 'binary content named .md is refused' );
 $assert( 'agents_upload_file_invalid_data', $upload( array( 'data' => '###' ) + $input ), 'base64 is decoded strictly' );
 --$GLOBALS['upload_limit'];
 $assert( 'agents_upload_file_too_large', $upload( $input ), 'a payload one byte above the limit is refused' );
