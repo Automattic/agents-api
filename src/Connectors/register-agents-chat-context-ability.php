@@ -7,6 +7,7 @@
 
 namespace AgentsAPI\AI\Connectors;
 
+use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_context;
@@ -102,6 +103,14 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 		$token = agents_chat_optional_string( $input['claim_token'] ?? null );
 		$run   = agents_chat_optional_string( $input['run_id'] ?? null );
 		$agent = agents_chat_optional_string( $input['agent'] ?? null );
+		if ( null === $token && null === $run && null !== $agent ) {
+			$claim = WP_Agent_Ability_Dispatcher::host_chat_claim( $agent, $session_id );
+			$token = $claim['token'] ?? null;
+			$run   = $claim['run_id'] ?? null;
+			if ( null !== $claim && null !== $claim['workspace'] ) {
+				$input['workspace'] = $claim['workspace']->to_array();
+			}
+		}
 		if ( null !== $token && null !== $run && null !== $agent ) {
 			$run_context = WP_Agent_Chat_Run_Control::context_from_input( array( 'principal' => $context['principal'] ) + $input, true );
 			if ( is_wp_error( $run_context ) ) {

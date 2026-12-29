@@ -104,6 +104,20 @@ $model = static function ( string $ability, array $turn, array $input, ?string $
 		'run_id' => $turn['run_id'], 'token' => $turn['_agents_run_claim_token'], 'workspace' => null,
 	) );
 };
+// A host whose runtime works outside the loop names the claim itself.
+$as_host = static function ( array $turn, callable $do ) {
+	$session = static fn(): string => $turn['session_id'];
+	$claim = static fn( $current, string $agent, string $session_id ) => array( $turn['agent'], $turn['session_id'] ) === array( $agent, $session_id )
+		? array( 'run_id' => $turn['run_id'], 'token' => $turn['_agents_run_claim_token'] ) : $current;
+	add_filter( 'agents_api_current_session_id', $session );
+	add_filter( 'agents_api_current_chat_claim', $claim, 10, 3 );
+	try {
+		return $do();
+	} finally {
+		remove_filter( 'agents_api_current_session_id', $session );
+		remove_filter( 'agents_api_current_chat_claim', $claim, 10 );
+	}
+};
 $send = static fn( array $turn, array $input, ?string $agent = null ) => $model( 'send-message', $turn, $input, $agent );
 $receipts = array();
 $turns = array();
@@ -205,7 +219,7 @@ foreach ( array(
 	$callbacks = array();
 	$GLOBALS['send_callback_limit'] = 'callback limit' === $case ? 1 : 10;
 	$GLOBALS['send_hops'] = 3;
-	$handler = static function ( array $turn ) use ( $send, $base, $target, $case, $modes, $origin_id, $busy_target_id, &$pending, &$callbacks, $check, $must, $run, $token_input ): array|WP_Error {
+	$handler = static function ( array $turn ) use ( $send, $base, $target, $case, $modes, $origin_id, $busy_target_id, &$pending, &$callbacks, $check, $must, $run, $token_input, $as_host ): array|WP_Error {
 		if ( ! empty( $turn['_agents_send_callback_for'] ) ) {
 			$callbacks[] = $turn['context_sections'];
 			$input = $token_input( $turn ) + array( 'session_id' => $origin_id, 'agent' => 'sender' );
@@ -215,6 +229,9 @@ foreach ( array(
 			$check( 2, get_current_user_id(), "$case: composing keeps the current account" );
 			wp_set_current_user( 1 );
 			$check( false, str_contains( $must( $run( 'compose-chat-context', array_replace( $input, array( 'claim_token' => 'wrong' ) ) ) )['text'], 'Replies to work' ), "$case: callback context needs the run claim" );
+			$unnamed = array( 'session_id' => $origin_id, 'agent' => 'sender' );
+			$composed = $as_host( $turn, static fn(): array => $must( $run( 'compose-chat-context', $unnamed ) ) );
+			$check( array( true, false ), array( str_contains( $composed['text'], end( $callbacks ) ), str_contains( $must( $run( 'compose-chat-context', $unnamed ) )['text'], 'Replies to work' ) ), "$case: a host can name the claimed turn it composes for" );
 			$check( array( 0, 1, array( 'send' ) ), array( $turn['_agents_hops'], $turn['principal']['acting_user_id'], $turn['allow_only'] ), "$case: callback restores depth, principal, and tools" );
 			if ( 'callback limit' !== $case ) {
 				return array( 'declined' => true );
@@ -373,7 +390,10 @@ for ( $i = 0; $i < 101; ++$i ) {
 	$channel( 'Discovery page ' . $i, array( 'agent' => 'sender' ) );
 }
 $check( 'permission_denied', $run( 'list-send-targets', array() ), 'discovery needs a runtime claim' );
-$handler = static function ( array $turn ) use ( $model, $send, $must, $check, $matrix, $hidden, $allowed, $allowed_main, $private_parent, $latest ): array {
+$handler = static function ( array $turn ) use ( $model, $send, $must, $check, $matrix, $hidden, $allowed, $allowed_main, $private_parent, $latest, $as_host ): array {
+	$unnamed = static fn( string $agent ) => WP_Agent_Ability_Dispatcher::dispatch_for_model( 'agents/list-send-targets', array(), WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR, $agent );
+	$check( array( true, true, true ), $as_host( $turn, static fn(): array => array( isset( $unnamed( 'sender' )['channels'] ), is_wp_error( $unnamed( 'worker' ) ), is_wp_error( $unnamed( '' ) ) ) ), 'a host can name the turn an agent is running, for that agent only' );
+	$check( 'permission_denied', $unnamed( 'sender' ), 'a tool call without a claimed turn is refused' );
 	$list = static fn( array $input = array() ): array => $must( $model( 'list-send-targets', $turn, $input ) );
 	$check( 'agents_send_run_forbidden', $model( 'list-send-targets', $turn, array(), 'worker' ), 'discovery rejects another agent' );
 	$check( 'agents_chat_run_claim_forbidden', $model( 'list-send-targets', array_replace( $turn, array( '_agents_run_claim_token' => 'wrong' ) ), array() ), 'discovery rejects a bad claim' );
