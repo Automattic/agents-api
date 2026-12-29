@@ -17,6 +17,7 @@ namespace AgentsAPI\Core\Database\Chat;
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_cancel_task;
 use function AgentsAPI\AI\Connectors\agents_a2a_get_task;
@@ -689,6 +690,44 @@ function agents_get_conversation_session( array $input ) {
 	if ( null === $page ) {
 		return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found.', array( 'status' => 404 ) );
 	}
+	$session_id = agents_conversation_sessions_string_value( $session['session_id'] ?? '' );
+	$questions  = null;
+	foreach ( $page['messages'] as &$message ) {
+		if ( ! is_array( $message ) ) {
+			continue;
+		}
+		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+		if ( 'input_required' === ( $message['type'] ?? null ) ) {
+			if ( null !== WP_Agent_Message::input_question( $message ) && null === $questions ) {
+				$transcript = $context['store']->get_session( $session_id );
+				$messages   = is_array( $transcript['messages'] ?? null ) ? $transcript['messages'] : array();
+				$run_scope  = isset( $input['workspace'] ) ? agents_conversation_sessions_workspace( $input ) : null;
+				try {
+					$questions = WP_Agent_Chat_Run_Control::session_questions( $session_id, $messages, $run_scope instanceof WP_Agent_Workspace_Scope ? $run_scope : null );
+				} catch ( \RuntimeException $error ) {
+					// The transcript can still be read if this run store is unavailable.
+					$questions = array();
+				}
+			}
+			$id = agents_conversation_sessions_string_value( $message['id'] ?? '' );
+			unset( $metadata['kind'], $metadata['request_id'], $metadata['question'], $metadata['buttons'], $metadata['prompt'], $metadata['max_files'], $metadata['input_required'] );
+			if ( isset( $questions[ $id ] ) ) {
+				$metadata['input_required'] = $questions[ $id ];
+			} else {
+				$message['type'] = 'text';
+			}
+			if ( 'tool' === ( $message['role'] ?? null ) ) {
+				$message['role'] = 'assistant';
+			}
+			$message['metadata'] = $metadata;
+		}
+		if ( 'user' === ( $message['role'] ?? null ) && is_string( $metadata['_agents_answer_to'] ?? null ) ) {
+			$metadata['answer_to'] = $metadata['_agents_answer_to'];
+			unset( $metadata['_agents_answer_to'] );
+			$message['metadata'] = $metadata;
+		}
+	}
+	unset( $message );
 	$owner = agents_conversation_sessions_row_owner( $session );
 	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === ( $owner['type'] ?? null ) ) {
 		$main_id = WP_Agent_Channel_Owner_Access::store()?->main_session_id( (int) $owner['key'] );

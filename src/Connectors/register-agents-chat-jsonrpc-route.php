@@ -327,6 +327,22 @@ function agents_chat_jsonrpc_handle( \WP_REST_Request $request, ?callable $write
 	if ( $v1 && ! is_wp_error( $input ) ) {
 		$input = agents_chat_jsonrpc_task_reference( $input, $params, $scope );
 	}
+	if ( ! is_wp_error( $input ) && isset( $input['question_id'] ) ) {
+		$result = agents_chat_jsonrpc_queue_answer( $input, $scope );
+		if ( is_wp_error( $result ) ) {
+			return rest_ensure_response( agents_chat_jsonrpc_wp_error_frame( $rpc_id, $result, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS ) );
+		}
+		if ( 'stream' === $operation ) {
+			$send = agents_chat_jsonrpc_stream_sender( $rpc_id, $write ?? agents_chat_jsonrpc_stream_writer(), $version );
+			$send( $result );
+			$snapshot = agents_a2a_get_task( $result['id'], $scope );
+			if ( null !== $snapshot ) {
+				agents_a2a_stream_status( $snapshot['id'], $snapshot['contextId'], $snapshot, $scope, $send );
+			}
+			return null;
+		}
+		return new \WP_REST_Response( agents_chat_jsonrpc_result_frame( $rpc_id, $result, array(), $version ), 202 );
+	}
 	if ( ! is_wp_error( $input ) ) {
 		$input = agents_a2a_prepare_turn( $input );
 	}
@@ -357,8 +373,8 @@ function agents_chat_jsonrpc_handle( \WP_REST_Request $request, ?callable $write
  * Resolve an A2A 1.0 `message.taskId` reference (spec §3.4.3).
  *
  * The referenced task must exist for this principal and agent, match any
- * `message.contextId`, and not be terminal. Its context continues; the turn
- * runs as a new task in that context.
+ * `message.contextId`, and not be terminal. Interactive questions route to
+ * the existing run; other messages continue the context as a new task.
  *
  * @param array<string,mixed> $input  Canonical chat input.
  * @param array<mixed>        $params SendMessageRequest params.
@@ -380,12 +396,57 @@ function agents_chat_jsonrpc_task_reference( array $input, array $params, array 
 	if ( null !== $context_id && $context_id !== $task['contextId'] ) {
 		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'message.contextId does not match the referenced task.' );
 	}
+	$input['session_id'] = $task['contextId'];
+	$metadata            = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+	$answer_to           = $metadata['answer_to'] ?? null;
+	$status_metadata     = (array) ( $task['status']['message']['metadata'] ?? array() );
+	$approval_pending    = 'input-required' === $task['status']['state'] && ! isset( $status_metadata['input_required'] );
+	foreach ( $approval_pending && null === $answer_to ? array() : array_reverse( $task['history'] ?? array() ) as $item ) {
+		$details  = (array) ( $item['metadata'] ?? array() );
+		$question = $details['input_required'] ?? null;
+		if ( ! is_array( $question ) ) {
+			continue;
+		}
+		if ( 'open' !== $question['state'] || ( null !== $answer_to && $answer_to !== $item['messageId'] ) ) {
+			return WP_Agent_Chat_Run_Control::question_closed();
+		}
+		$input['run_id']      = $task['id'];
+		$input['question_id'] = $item['messageId'];
+		return $input;
+	}
+	if ( null !== $answer_to ) {
+		return WP_Agent_Chat_Run_Control::question_closed();
+	}
 	if ( agents_a2a_is_terminal_state( $task['status']['state'] ) ) {
 		return new \WP_Error( 'agents_a2a_task_terminal', 'The referenced task is in a terminal state and cannot accept further messages.' );
 	}
 
-	$input['session_id'] = $task['contextId'];
 	return $input;
+}
+
+/**
+ * Queue an answer using the same permission and storage path as the ability.
+ *
+ * @param array<string,mixed> $input Canonical chat input.
+ * @param array<string,mixed> $scope Canonical request scope.
+ * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>}|\WP_Error
+ */
+function agents_chat_jsonrpc_queue_answer( array $input, array $scope ): array|\WP_Error {
+	$context = agents_a2a_run_context( $input, true );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	$input['principal']     = $context['principal'];
+	$input['session_owner'] = $context['owner'];
+	if ( ! agents_chat_run_enqueue_permission( $input ) ) {
+		return new \WP_Error( 'agents_chat_queue_forbidden', 'You are not allowed to answer in this conversation.', array( 'status' => 403 ) );
+	}
+	$result = agents_queue_chat_message( $input );
+	if ( is_wp_error( $result ) ) {
+		return $result;
+	}
+	$run_id = \AgentsAPI\AI\agents_api_scalar_to_string( $input['run_id'] );
+	return agents_a2a_get_task( $run_id, $scope ) ?? agents_chat_jsonrpc_task( $run_id, \AgentsAPI\AI\agents_api_scalar_to_string( $input['session_id'] ), 'working' );
 }
 
 /**
@@ -1046,7 +1107,7 @@ function agents_chat_jsonrpc_wp_error_frame( $rpc_id, \WP_Error $error, int $fal
 	$code = match ( $error->get_error_code() ) {
 		'agents_a2a_task_not_found' => AGENTS_CHAT_JSONRPC_ERR_TASK_NOT_FOUND,
 		'agents_a2a_task_not_cancelable' => AGENTS_CHAT_JSONRPC_ERR_TASK_NOT_CANCELABLE,
-		'agents_a2a_task_terminal' => AGENTS_CHAT_JSONRPC_ERR_UNSUPPORTED_OPERATION,
+		'agents_a2a_task_terminal', 'agents_chat_question_closed' => AGENTS_CHAT_JSONRPC_ERR_UNSUPPORTED_OPERATION,
 		default => $fallback_code,
 	};
 	return agents_chat_jsonrpc_error_frame( $rpc_id, $code, $error->get_error_message() );

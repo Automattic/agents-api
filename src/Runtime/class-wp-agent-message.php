@@ -552,6 +552,67 @@ class WP_Agent_Message {
 	}
 
 	/**
+	 * Normalize producer metadata to the public input-required contract.
+	 *
+	 * @param array<mixed> $message Saved transcript item.
+	 * @return array{text:string,choices:list<array{label:string,description?:string}>,multiple:bool,allow_text:bool,max_files:int}|null
+	 */
+	public static function input_question( array $message ): ?array {
+		if ( self::TYPE_INPUT_REQUIRED !== ( $message['type'] ?? null ) || ! in_array( $message['role'] ?? null, array( 'assistant', 'tool' ), true ) || ! is_array( $message['metadata'] ?? null ) ) {
+			return null;
+		}
+
+		$metadata = $message['metadata'];
+		$kind     = $metadata['kind'] ?? null;
+		$question = is_array( $metadata['question'] ?? null ) ? $metadata['question'] : array();
+		$text     = match ( $kind ) {
+			'question' => $question['question'] ?? null,
+			'actions' => $message['content'] ?? null,
+			'file_request' => $metadata['prompt'] ?? null,
+			default => null,
+		};
+		if ( ! is_string( $text ) || '' === trim( $text ) ) {
+			return null;
+		}
+
+		$multiple   = 'question' === $kind ? ( $question['multiple'] ?? false ) : false;
+		$allow_text = 'question' === $kind ? ( $question['custom'] ?? false ) : false;
+		$max_files  = 0;
+		if ( 'file_request' === $kind ) {
+			$max_files = $metadata['max_files'] ?? null;
+			if ( ! is_int( $max_files ) || $max_files < 1 ) {
+				return null;
+			}
+			$options = array();
+		} else {
+			$options = 'question' === $kind ? ( $question['options'] ?? array() ) : ( $metadata['buttons'] ?? null );
+			if ( ! is_array( $options ) || ! array_is_list( $options ) || ( array() === $options && true !== $allow_text ) ) {
+				return null;
+			}
+		}
+		if ( ! is_bool( $multiple ) || ! is_bool( $allow_text ) ) {
+			return null;
+		}
+
+		$choices = array();
+		foreach ( $options as $option ) {
+			if ( ! is_array( $option ) || ! is_string( $option['label'] ?? null ) || '' === trim( $option['label'] ) || ( isset( $option['description'] ) && ! is_string( $option['description'] ) ) ) {
+				return null;
+			}
+			$description = $option['description'] ?? null;
+			$choices[]   = array( 'label' => $option['label'] ) + ( is_string( $description ) ? array( 'description' => $description ) : array() );
+		}
+
+		return array(
+			'text'       => $text,
+			'choices'    => $choices,
+			'multiple'   => $multiple,
+			'allow_text' => $allow_text,
+			'max_files'  => $max_files,
+		);
+	}
+
+	/**
 	 * Stamp a turn message with its server-resolved author.
 	 *
 	 * @param array<string,mixed> $message Canonical message.

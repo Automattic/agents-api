@@ -19,6 +19,7 @@ use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\agents_api_numeric_to_int;
 use function AgentsAPI\AI\agents_api_scalar_to_string;
 use function AgentsAPI\Core\Database\Chat\agents_channel_read_permission;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_session_owner_allowed;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_session_summary;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_session_working_agents;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_array_value;
@@ -95,6 +96,31 @@ function agents_a2a_site_workspace(): WP_Agent_Workspace_Scope {
 }
 
 /**
+ * Resolve a shared session with the same read rules as the session ability.
+ *
+ * @param array<string,mixed> $input Canonical route scope.
+ * @return callable(string):(?array{type:string,key:string})
+ */
+function agents_a2a_shared_task_owner( array $input ): callable {
+	$context = agents_conversation_sessions_context( array( 'workspace' => agents_a2a_site_workspace()->to_array() ) + $input );
+	/** @var \ArrayObject<string,array{type:string,key:string}|null> $owners */
+	$owners = new \ArrayObject();
+	return static function ( string $session_id ) use ( $context, $owners ): ?array {
+		if ( ! $owners->offsetExists( $session_id ) ) {
+			$owners[ $session_id ] = null;
+			if ( ! is_wp_error( $context ) ) {
+				$session = agents_conversation_sessions_owned_session( $session_id, $context );
+				$owner   = is_wp_error( $session ) ? null : agents_conversation_sessions_row_owner( $session );
+				if ( null !== $owner && agents_conversation_session_owner_allowed( $context['principal'], $owner, 'read', $session ) ) {
+					$owners[ $session_id ] = $owner;
+				}
+			}
+		}
+		return $owners[ $session_id ];
+	};
+}
+
+/**
  * Read one Task, never falling back to the entire conversation's transcript.
  *
  * @param string              $run_id Run id.
@@ -107,14 +133,19 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	if ( is_wp_error( $context ) || null === $context['owner'] ) {
 		return null;
 	}
-	$run      = WP_Agent_Chat_Run_Control::get_run( $run_id, $context['workspace'], $context['owner'] );
-	$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
+	$shared_owner = agents_a2a_shared_task_owner( $input );
+	$run          = WP_Agent_Chat_Run_Control::get_run( $run_id, $context['workspace'], $context['owner'], $shared_owner );
+	$metadata     = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
 	if ( null === $run || ( $metadata['a2a_addressee'] ?? $metadata['agent'] ?? null ) !== ( $input['agent'] ?? null ) ) {
 		return null;
 	}
 	$store      = $context['conversation_store'];
 	$session_id = \AgentsAPI\AI\agents_api_scalar_to_string( $run['session_id'] );
-	$session    = null === $store ? null : WP_Agent_Conversation_Sessions::get_owned_session( $store, $session_id, $context['workspace'] ?? agents_a2a_site_workspace(), $context['owner'] );
+	$owner      = $shared_owner( $session_id ) ?? $context['owner'];
+	$session    = null === $store ? null : WP_Agent_Conversation_Sessions::get_owned_session( $store, $session_id, $context['workspace'] ?? agents_a2a_site_workspace(), $owner );
+	if ( $owner !== $context['owner'] && null === WP_Agent_Chat_Run_Control::get_run( $run_id, $context['workspace'], $owner ) ) {
+		return null;
+	}
 	if ( null === $session ) {
 		return null;
 	}
@@ -124,24 +155,40 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	if ( false !== $timestamp ) {
 		$task['status']['timestamp'] = gmdate( DATE_ATOM, $timestamp );
 	}
-	$history = array();
-	$reply   = null;
-	foreach ( is_array( $session['messages'] ?? null ) ? $session['messages'] : array() as $message ) {
+	$history   = array();
+	$reply     = null;
+	$prompt    = null;
+	$messages  = is_array( $session['messages'] ?? null ) ? $session['messages'] : array();
+	$questions = WP_Agent_Chat_Run_Control::session_questions( $session_id, $messages, $context['workspace'] );
+	foreach ( $messages as $message ) {
 		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) || ( $message['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id ) {
 			continue;
 		}
-		$role = $message['role'] ?? null;
-		$id   = agents_api_scalar_to_string( $message['id'] ?? null );
+		$role     = $message['role'] ?? null;
+		$id       = agents_api_scalar_to_string( $message['id'] ?? null );
+		$question = $questions[ $id ] ?? null;
+		$details  = agents_a2a_interaction_metadata( $message['metadata'], $question );
 		if ( 'user' === $role ) {
 			$parts = agents_a2a_message_parts( $message );
-			if ( in_array( 'file', array_column( $parts, 'kind' ), true ) ) {
-				$history[] = array_replace( agents_chat_jsonrpc_agent_message( '', $run_id, $session_id, $id ), array(
-					'role'  => 'user',
-					'parts' => $parts,
-				) );
+			if ( isset( $details['answer_to'] ) || in_array( 'file', array_column( $parts, 'kind' ), true ) ) {
+					$history[] = array_replace( agents_chat_jsonrpc_agent_message( '', $run_id, $session_id, $id ), array(
+						'role'  => 'user',
+						'parts' => $parts,
+					) + ( array() === $details ? array() : array( 'metadata' => (object) $details ) ) );
 			}
-		} elseif ( 'assistant' === $role && in_array( $message['type'] ?? 'text', array( 'text', 'final_result', 'input_required', 'approval_required' ), true ) && is_string( $message['content'] ?? null ) && '' !== $message['content'] ) {
-			$reply     = agents_chat_jsonrpc_agent_message( $message['content'], $run_id, $session_id, $id );
+		} elseif ( null !== $question || ( 'assistant' === $role && in_array( $message['type'] ?? 'text', array( 'text', 'final_result', 'input_required', 'approval_required' ), true ) ) || ( 'tool' === $role && 'input_required' === ( $message['type'] ?? null ) ) ) {
+			$text = agents_api_scalar_to_string( $message['content'] ?? null );
+			$text = '' === $text ? agents_api_scalar_to_string( $question['text'] ?? null ) : $text;
+			if ( '' === $text ) {
+				continue;
+			}
+			$reply = agents_chat_jsonrpc_agent_message( $text, $run_id, $session_id, $id );
+			if ( null !== $question ) {
+				$reply['metadata'] = (object) $details;
+				if ( 'open' === $question['state'] ) {
+					$prompt = $reply;
+				}
+			}
 			$history[] = $reply;
 		}
 	}
@@ -152,7 +199,10 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	if ( array() !== $history ) {
 		$task['history'] = $history;
 	}
-	if ( null !== $reply ) {
+	if ( null !== $prompt ) {
+		$task['status']['state']   = 'input-required';
+		$task['status']['message'] = $prompt;
+	} elseif ( null !== $reply ) {
 		$task['status']['message'] = $reply;
 	}
 	$failure = is_array( $metadata['failure'] ?? null ) ? $metadata['failure'] : array();
@@ -272,17 +322,16 @@ function agents_a2a_list_tasks_from_params( mixed $params, array $scope, string 
 function agents_a2a_list_run_tasks( array $scope, ?string $context_id, mixed $status, int $page_size, int $offset, int $history_length, ?int $after, bool $artifacts ): array {
 	$tasks   = array();
 	$context = agents_a2a_run_context( $scope );
-	$runs    = is_wp_error( $context ) || null === $context['owner'] ? array() : WP_Agent_Chat_Run_Control::list_runs( $context['workspace'], $context['owner'] );
+	$runs    = is_wp_error( $context ) || null === $context['owner'] ? array() : WP_Agent_Chat_Run_Control::list_runs( $context['workspace'], $context['owner'], agents_a2a_shared_task_owner( $scope ) );
 	foreach ( $runs as $run ) {
 		if ( ( null !== $context_id && $context_id !== $run['session_id'] )
-			|| ( null !== $status && agents_a2a_v1_state( agents_a2a_state( $run['status'] ) ) !== $status )
 			|| ( null !== $after && ( agents_a2a_utc_timestamp( $run['updated_at'] ) ?? 0 ) < $after )
 		) {
 			continue;
 		}
 		// Reads the same agent, ownership and session rules as GetTask.
 		$task = agents_a2a_get_task( agents_api_scalar_to_string( $run['run_id'] ), $scope );
-		if ( null !== $task ) {
+		if ( null !== $task && ( null === $status || agents_a2a_v1_state( $task['status']['state'] ) === $status ) ) {
 			$tasks[] = $task;
 		}
 	}
@@ -593,6 +642,8 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 	$cursor = $start;
 	$count  = $start;
 	$tail   = array();
+	// Legacy A2A always reads the current site's conversation and run stores.
+	unset( $input['workspace'] );
 	do {
 		$result = agents_get_conversation_session( $input + array(
 			'cursor' => $cursor,
@@ -620,13 +671,13 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 		$id      = '' !== $id ? $id : (string) $index;
 		++$index;
 		$role = $message['role'] ?? null;
-		if ( 'user' !== $role && 'assistant' !== $role ) {
+		if ( 'user' !== $role && 'assistant' !== $role && ! ( 'tool' === $role && 'input_required' === ( $message['type'] ?? null ) ) ) {
 			continue;
 		}
 		$metadata = agents_conversation_sessions_array_value( $message['metadata'] ?? null );
 		$author   = $metadata['author_display_name'] ?? null;
 		$created  = agents_a2a_utc_timestamp( $message['created_at'] ?? null );
-		$details  = array();
+		$details  = agents_a2a_interaction_metadata( $metadata, is_array( $metadata['input_required'] ?? null ) ? $metadata['input_required'] : null );
 		if ( is_string( $author ) ) {
 			$details['author'] = $author;
 		}
@@ -655,6 +706,23 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 		'history'       => $history,
 		'message_count' => $count,
 	);
+}
+
+/**
+ * @param array<mixed> $metadata Transcript message metadata.
+ * @param array<mixed>|null $question Normalized question.
+ * @return array<string,mixed>
+ */
+function agents_a2a_interaction_metadata( array $metadata, ?array $question ): array {
+	if ( null !== $question ) {
+		return array( 'input_required' => $question );
+	}
+	$answer_to = $metadata['answer_to'] ?? $metadata['_agents_answer_to'] ?? null;
+	return is_string( $answer_to ) ? array(
+		'answer_to' => $answer_to,
+		'author_id' => $metadata['author_id'] ?? null,
+		'author'    => $metadata['author_display_name'] ?? null,
+	) : array();
 }
 
 /**
@@ -739,12 +807,13 @@ function agents_a2a_stream_status( string $task_id, string $context_id, array $t
 		$final  = ! in_array( $status['state'], array( 'submitted', 'working' ), true );
 		foreach ( $snapshot['history'] ?? array() as $message ) {
 			$id = \AgentsAPI\AI\agents_api_scalar_to_string( $message['messageId'] ?? null );
-			if ( 'agent' !== ( $message['role'] ?? null ) || ( $final && ( $status['message'] ?? null ) === $message ) ) {
+			if ( 'agent' !== ( $message['role'] ?? null ) || ( $final && ( $status['message']['messageId'] ?? null ) === $id ) ) {
 				continue; // Ingress is history only; the final status already carries its reply.
 			}
-			if ( ( $seen[ $id ] ?? null ) !== $message ) {
+			$version = wp_json_encode( $message );
+			if ( ( $seen[ $id ] ?? null ) !== $version ) {
 				$update( array( 'message' => $message ) + $status, false );
-				$seen[ $id ] = $message;
+				$seen[ $id ] = $version;
 			}
 		}
 		// Periodic status updates keep idle connections alive through proxies.
