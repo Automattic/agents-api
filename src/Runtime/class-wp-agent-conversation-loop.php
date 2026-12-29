@@ -755,7 +755,7 @@ class WP_Agent_Conversation_Loop {
 		$system_prompt = is_string( $options['system_prompt'] ?? null ) ? $options['system_prompt'] : '';
 
 		$adapter_options = array();
-		foreach ( array( 'temperature', 'max_tokens', 'prompt_input_provider' ) as $adapter_key ) {
+		foreach ( array( 'temperature', 'max_tokens', 'prompt_input_provider', 'live_attachments' ) as $adapter_key ) {
 			if ( array_key_exists( $adapter_key, $options ) ) {
 				$adapter_options[ $adapter_key ] = $options[ $adapter_key ];
 			}
@@ -766,7 +766,7 @@ class WP_Agent_Conversation_Loop {
 		$loop_options                          = $options;
 		$loop_options['provider_turn_adapter'] = $adapter;
 		$loop_options['tool_declarations']     = $tool_declarations;
-		unset( $loop_options['temperature'], $loop_options['max_tokens'], $loop_options['prompt_input_provider'], $loop_options['system_prompt'] );
+		unset( $loop_options['temperature'], $loop_options['max_tokens'], $loop_options['prompt_input_provider'], $loop_options['system_prompt'], $loop_options['live_attachments'] );
 
 		if ( '' !== $system_prompt ) {
 			$context                  = self::normalize_assoc_array( $loop_options['context'] ?? array() );

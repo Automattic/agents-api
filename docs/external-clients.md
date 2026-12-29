@@ -338,6 +338,15 @@ on the sender's message and returned as file parts in task and conversation
 history. Inline data is available to the receiving runtime for the live turn
 only; it is not saved or returned in history.
 
+The default chat handler sends images and PDFs as file parts when the selected
+model supports the inputs. It includes UTF-8 plain text, Markdown, CSV, and JSON
+as named text parts. It reads URL attachments only from the local Media Library,
+using the acting person's read permissions on each turn; it never fetches URLs
+over HTTP. Each model turn considers the four newest files across the prompt
+and history, with a 5 MiB limit per image or PDF and a 32 KiB
+limit per text file. When a file cannot be included, the model sees a notice with
+its name, media type, and URL when available.
+
 #### A2A agent directory
 
 The well-known card defaults to the first human-facing agent in registration

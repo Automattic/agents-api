@@ -84,6 +84,64 @@ namespace WordPress\AiClient\Tools\DTO {
 	}
 }
 
+// phpcs:disable Universal.Namespaces.OneDeclarationPerFile, Universal.Namespaces.DisallowCurlyBraceSyntax -- SDK doubles for the isolated smoke test.
+namespace WordPress\AiClient\Files\DTO {
+	class File {
+		public string $data_uri;
+
+		public function __construct( string $data_uri, string $mime_type ) {
+			$this->data_uri = str_replace( 'data:application/octet-stream;', 'data:' . $mime_type . ';', $data_uri );
+		}
+	}
+}
+
+namespace WordPress\AiClient\Messages\Enums {
+	class ModalityEnum {
+		public function __construct( public string $value ) {}
+
+		public static function text(): self {
+			return new self( 'text' );
+		}
+
+		public static function image(): self {
+			return new self( 'image' );
+		}
+
+		public static function document(): self {
+			return new self( 'document' );
+		}
+	}
+}
+
+namespace WordPress\AiClient\Providers\Models\Enums {
+	class OptionEnum {
+		public static function inputModalities(): self {
+			return new self();
+		}
+	}
+}
+
+namespace WordPress\AiClient\Providers\Models\DTO {
+	class ModelMetadata {
+		public function __construct( public array $input_combinations ) {}
+	}
+
+	class RequiredOption {
+		public function __construct( public object $option, public array $value ) {}
+	}
+
+	class ModelRequirements {
+		public function __construct( public array $capabilities, public array $options ) {}
+
+		public function areMetBy( ModelMetadata $metadata ): bool {
+			$values = array_column( $this->options[0]->value, 'value' );
+			sort( $values );
+			return in_array( $values, $metadata->input_combinations, true );
+		}
+	}
+}
+// phpcs:enable Universal.Namespaces.OneDeclarationPerFile, Universal.Namespaces.DisallowCurlyBraceSyntax
+
 namespace WordPress\AiClient\Providers\Models\Contracts {
 	if ( ! interface_exists( __NAMESPACE__ . '\\ModelInterface' ) ) {
 		interface ModelInterface {}
@@ -163,6 +221,46 @@ namespace {
 	 */
 	class Agents_API_Fake_Model implements \WordPress\AiClient\Providers\Models\Contracts\ModelInterface {
 		public function __construct( public string $provider_id, public string $model_id ) {}
+
+		public function metadata(): \WordPress\AiClient\Providers\Models\DTO\ModelMetadata {
+			return new \WordPress\AiClient\Providers\Models\DTO\ModelMetadata( 'vision-model' === $this->model_id ? array( array( 'image', 'text' ), array( 'document', 'text' ), array( 'document', 'image', 'text' ) ) : array( array( 'text' ) ) );
+		}
+	}
+
+	function attachment_url_to_postid( string $url ): int {
+		return $GLOBALS['attachment_ids'][ $url ] ?? 0;
+	}
+
+	function wp_get_upload_dir(): array {
+		return array( 'basedir' => sys_get_temp_dir() );
+	}
+
+	function get_post_type( int $id ): string {
+		return isset( $GLOBALS['attachment_mimes'][ $id ] ) ? 'attachment' : 'post';
+	}
+
+	function user_can( int $user_id, string $capability, int $id ): bool {
+		return 17 === $user_id && 'read_post' === $capability && 3 !== $id;
+	}
+
+	function wp_get_post_parent_id( int $id ): int {
+		return 6 === $id ? 3 : 0;
+	}
+
+	function post_password_required( int $id ): bool {
+		return 0 === $id;
+	}
+
+	function get_post_meta( int $id, string $key, bool $single ): array {
+		return 1 === $id && '_wp_attachment_metadata' === $key && $single ? array( 'original_image' => 'photo.png' ) : array();
+	}
+
+	function get_post_mime_type( int $id ): string {
+		return $GLOBALS['attachment_mimes'][ $id ];
+	}
+
+	function get_attached_file( int $id, bool $unfiltered ): string {
+		return $unfiltered ? $GLOBALS['attachment_paths'][ $id ] : '';
 	}
 
 	$failures = array();
@@ -413,7 +511,55 @@ namespace {
 	agents_api_smoke_assert_equals( array( 'query' ), $model_parameters['required'] ?? array(), 'function declaration excludes authoritative parameters from model requirements', $failures, $passes );
 	agents_api_smoke_assert_equals( 600.0, $GLOBALS['__adapter_smoke']['request_timeout'] ?? null, 'run_turn applies the raised 600s agentic per-request timeout to the builder by default', $failures, $passes );
 
-	echo "\n[1a] Structured output maps through the installed public wp-ai-client APIs:\n";
+	echo "\n[1a] Chat attachments become bounded file parts or text notices:\n";
+	$image_uri = 'https://example.test/uploads/photo.png';
+	$text_uri  = 'https://example.test/uploads/notes.md';
+	$bad_uri   = 'https://example.test/uploads/private.txt';
+	$other_uri = 'https://elsewhere.test/uploads/photo-scaled.png';
+	$pdf_uri   = 'https://example.test/uploads/report.pdf';
+	$big_uri   = 'https://example.test/uploads/big.txt';
+	$scaled_uri  = 'https://example.test/uploads/photo-scaled.png';
+	$parent_uri  = 'https://example.test/uploads/parent-private.txt';
+	$missing_uri = 'https://example.test/uploads/missing.txt';
+
+	$GLOBALS['attachment_ids']   = array( $scaled_uri => 1, $text_uri => 2, $bad_uri => 3, $pdf_uri => 4, $big_uri => 5, $parent_uri => 6, $missing_uri => 7 );
+	$GLOBALS['attachment_mimes'] = array( 1 => 'image/png', 2 => 'text/markdown', 3 => 'text/plain', 4 => 'application/pdf', 5 => 'text/plain', 6 => 'text/plain', 7 => 'text/plain' );
+	foreach ( array( 1 => 'png', 2 => '# Notes', 3 => 'private data', 4 => '%PDF-1.7', 5 => str_repeat( 'X', 32769 ) ) as $id => $bytes ) {
+		$path = tempnam( sys_get_temp_dir(), 'agents-attachment-' );
+		file_put_contents( $path, $bytes );
+		$GLOBALS['attachment_paths'][ $id ] = $path;
+	}
+	$GLOBALS['attachment_paths'][7] = $GLOBALS['attachment_paths'][5] . '-missing';
+	try {
+		$image = array( 'uri' => $image_uri, 'name' => 'photo.png', 'mimeType' => 'image/png' );
+		$text  = array( 'url' => $text_uri, 'name' => 'notes.md', 'mimeType' => 'text/markdown' );
+		$pdf   = array( 'uri' => $pdf_uri, 'name' => 'report.pdf', 'mimeType' => 'application/pdf' );
+		$turn  = static function ( string $model, array $prompt, array $history = array() ): array {
+			$adapter = new AgentsAPI\AI\WP_Agent_Default_Provider_Turn_Adapter( 'fake-provider', $model );
+			$adapter->run_turn( new AgentsAPI\AI\WP_Agent_Provider_Turn_Request( array_merge( $history, array( $prompt ) ), context: array( 'principal' => array( 'acting_user_id' => 17 ) ) ) );
+			return array_map( static fn( $part ) => $part->value instanceof \WordPress\AiClient\Files\DTO\File ? $part->value->data_uri : $part->value, $GLOBALS['__adapter_smoke']['prompt_parts'] );
+		};
+		$parts = $turn( 'vision-model', array( 'role' => 'user', 'content' => '', 'attachments' => array( $image, $pdf ) ) );
+		agents_api_smoke_assert_equals( array( 'data:image/png;base64,cG5n', 'data:application/pdf;base64,JVBERi0xLjc=' ), $parts, 'file-only turn passes a scaled image via its original URL and a PDF as SDK files', $failures, $passes );
+		$parts = $turn( 'fake-model', array( 'role' => 'user', 'content' => 'Inspect these', 'attachments' => array( $image, $text ) ) );
+		agents_api_smoke_assert_equals( array( 'Inspect these', "Could not read attachment: photo.png (image/png; $image_uri)", "Attachment: notes.md (text/markdown; $text_uri)\n# Notes" ), $parts, 'unsupported image is described while Markdown is sent as text', $failures, $passes );
+		$parts = $turn( 'vision-model', array( 'role' => 'user', 'content' => '', 'attachments' => array( array( 'uri' => $other_uri ) + $image, array( 'url' => $bad_uri, 'mimeType' => 'text/plain' ), array( 'url' => $big_uri, 'mimeType' => 'text/plain' ) ) ) );
+		agents_api_smoke_assert_equals( array( "Could not read attachment: photo.png (image/png; $other_uri)", "Could not read attachment: private.txt (text/plain; $bad_uri)", "Could not read attachment: big.txt (text/plain; $big_uri)" ), $parts, 'foreign, unreadable and oversized attachments yield notices', $failures, $passes );
+		$parts = $turn( 'vision-model', array( 'role' => 'user', 'content' => '', 'attachments' => array( array( 'url' => $parent_uri, 'mimeType' => 'text/plain' ), array( 'url' => $missing_uri, 'mimeType' => 'text/plain' ) ) ) );
+		agents_api_smoke_assert_equals( array( "Could not read attachment: parent-private.txt (text/plain; $parent_uri)", "Could not read attachment: missing.txt (text/plain; $missing_uri)" ), $parts, 'a private parent or a missing local file prevents reading', $failures, $passes );
+		$history = array( array( 'role' => 'user', 'content' => 'Earlier', 'attachments' => array( $text ) ) );
+		$turn( 'vision-model', array( 'role' => 'user', 'content' => 'Follow-up' ), $history );
+		agents_api_smoke_assert_equals( "Attachment: notes.md (text/markdown; $text_uri)\n# Notes", $GLOBALS['__adapter_smoke']['history'][0]->parts[1]->value ?? null, 'a later turn can read an earlier attachment', $failures, $passes );
+		$parts = $turn( 'vision-model', array( 'role' => 'user', 'content' => '', 'attachments' => array_fill( 0, 4, $text ) ), $history );
+		agents_api_smoke_assert_equals( array( 4, "Could not read attachment: notes.md (text/markdown; $text_uri)" ), array( count( $parts ), $GLOBALS['__adapter_smoke']['history'][0]->parts[1]->value ?? null ), 'newer files take precedence over history at the file limit', $failures, $passes );
+	} finally {
+		unset( $GLOBALS['attachment_paths'][7] );
+		foreach ( $GLOBALS['attachment_paths'] as $path ) {
+			unlink( $path );
+		}
+	}
+
+	echo "\n[1b] Structured output maps through the installed public wp-ai-client APIs:\n";
 	$GLOBALS['__adapter_smoke']                = array();
 	$GLOBALS['__adapter_smoke']['next_result'] = $make_result( '{"items":[1,2]}', array(), array( 1, 1, 2 ) );
 	$structured_request = new AgentsAPI\AI\WP_Agent_Provider_Turn_Request(
