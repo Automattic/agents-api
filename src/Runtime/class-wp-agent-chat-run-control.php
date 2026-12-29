@@ -269,7 +269,8 @@ class WP_Agent_Chat_Run_Control {
 	 *
 	 * An agent has one active run per session. Different agents, named by the
 	 * `agent` metadata, can work at the same time; a run without one has the
-	 * session to itself.
+	 * session to itself. An agent that others call back waits until every agent
+	 * it called on is done.
 	 *
 	 * @param string              $run_id     Run ID.
 	 * @param string              $session_id Session ID.
@@ -391,7 +392,7 @@ class WP_Agent_Chat_Run_Control {
 							$pending['entry']['input']['session_id'] = $target;
 						}
 					}
-					$active = self::active_session_claim( $state['runs'], $session_id, $run_id, self::run_agent( array( 'metadata' => $metadata ) ) );
+					$active = self::active_session_claim( $state['runs'], $session_id, $run_id, self::run_agent( array( 'metadata' => $metadata ) ), self::int_value( $metadata['hops'] ?? 0 ) > 0 );
 					if ( '' !== $claim_token && null !== $active ) {
 						return self::enqueue_routed_message( $state, $active, $run_id, $session_id, $canonical_owner, $pending, $cap, $defer );
 					}
@@ -705,11 +706,12 @@ class WP_Agent_Chat_Run_Control {
 		if ( $terminal && function_exists( 'do_action' ) ) {
 			do_action( 'agents_chat_run_terminal', $result, $workspace );
 		}
+		$waiting = is_array( $waiting ) ? array_values( $waiting ) : array();
 		if ( is_array( $continuation ) ) {
-			do_action( 'agents_chat_run_continue', $result, $workspace, $continuation );
-		}
-		if ( is_array( $waiting ) && array() !== $waiting ) {
-			do_action( 'agents_chat_turns_ready', array_values( $waiting ), $workspace );
+			// Its reply can call on an agent that already waits, which still answers once.
+			do_action( 'agents_chat_run_continue', $result, $workspace, $continuation + array( 'waiting' => $waiting ) );
+		} elseif ( array() !== $waiting ) {
+			do_action( 'agents_chat_turns_ready', $waiting, $workspace );
 		}
 		return WP_Agent_Run_Control::string_keyed_array( $result );
 	}
@@ -1589,18 +1591,20 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * The active run that this agent has to wait for.
+	 * The active run that this agent has to wait for: its own, or one it called
+	 * on when $called_back, so it hears from all of those agents at once.
 	 *
 	 * @param array<string,array<string,mixed>> $runs Workspace runs.
 	 */
-	private static function active_session_claim( array $runs, string $session_id, string $run_id, string $agent ): ?string {
+	private static function active_session_claim( array $runs, string $session_id, string $run_id, string $agent, bool $called_back = false ): ?string {
 		foreach ( $runs as $id => $run ) {
-			$other = self::run_agent( $run );
-			if ( '' !== $agent && '' !== $other && $agent !== $other ) {
-				continue;
-			}
+			$other    = self::run_agent( $run );
 			$status   = $run['status'] ?? null;
 			$metadata = $run['metadata'] ?? null;
+			$reports  = $called_back && is_array( $metadata ) && ( $metadata['called_by'] ?? null ) === $agent;
+			if ( '' !== $agent && '' !== $other && $agent !== $other && ! $reports ) {
+				continue;
+			}
 			$active   = in_array( $status, array( self::STATUS_RUNNING, self::STATUS_CANCELLING ), true )
 				|| ( is_array( $metadata ) && ! empty( $metadata['routed_turn'] ) && ! self::has_let_go( $status ) );
 			if ( $active && (string) $id !== $run_id && ( $run['session_id'] ?? null ) === $session_id && ! empty( $run['_claim_token'] ) ) {

@@ -547,6 +547,33 @@ $assert( array( array( 'bot-a' ), array() ), $working(), 'A is still working' );
 $write( $pair['bot-a'], 'set-chat-run-status', array( 'status' => 'completed' ) );
 $assert( array( 'one more for B', 'Answer from A', 'Answer from B', 'Reply from bot-b' ), array_slice( array_column( WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'], 'content' ), -4 ), 'every reply is kept, including one written while another was being edited' );
 
+// A splits a job between B and C. It hears from both at once, and a person still gets through to it.
+$ends = static fn ( array $turn, array $to ) => array( $write( $turn, 'append-chat-run-messages', array( 'messages' => array( array( 'role' => 'assistant', 'content' => 'Part of ' . $turn['agent'], 'metadata' => array( 'mentions' => array_map( $mention, $to ) ) ) ) ) ), $write( $turn, 'set-chat-run-status', array( 'status' => 'completed' ) ) );
+foreach ( array(
+	'both call A back' => array( array( 'bot-a' ), array( 'bot-a', 'bot-b', 'bot-c', 'bot-a' ) ),
+	'only the first does' => array( array(), array( 'bot-a', 'bot-b', 'bot-c', 'bot-a' ) ),
+) as $label => [ $last_calls, $expected ] ) {
+	$called = array();
+	$queue = array( 'bot-a', 'bot-b', 'bot-c' );
+	$run( 'chat', $chat + array( 'message' => 'split this', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+	$ends( $held['bot-a'], array( 'bot-b', 'bot-c' ) );
+	$parts = $held;
+	$ends( $parts['bot-b'], array( 'bot-a' ) );
+	$assert( array( array( 'bot-c' ), array( 'bot-a' ) ), $working(), $label . ': A comes after C' );
+	$ends( $parts['bot-c'], $last_calls );
+	$assert( array( $expected, array( array( 'bot-a' ), array() ) ), array( $called, $working() ), $label . ': A sums up once, when both are done' );
+	$ends( $held['bot-a'], array() );
+	$assert( $expected, $called, $label . ': nothing is left for A' );
+}
+$run( 'chat', $chat + array( 'message' => 'split again', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+$ends( $held['bot-a'], array( 'bot-b' ) );
+$called = array();
+$run( 'chat', $chat + array( 'message' => 'one question', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+$assert( array( 'bot-a' ), $called, 'a person does not wait for the agents that A called on' );
+$ends( $held['bot-a'], array() );
+$ends( $held['bot-b'], array() );
+$queue = false;
+
 // Agents that nobody named still answer in turn, so each can see what was said before it.
 $run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'always' ) ) );
 $called = array();
