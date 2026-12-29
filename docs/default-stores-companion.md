@@ -229,13 +229,21 @@ Normal channel response rules and pauses apply. Responders act for the original
 person, keep their tool limits, and run one hop deeper. The mention depth limit
 counts across conversations. The sending agent can mention itself in another
 conversation, including a new thread. If the hop limit prevents replies, the
-post still stays in the target.
+post still stays in the target, and the origin conversation shows a short notice.
 
 The receipt contains `session_id`, `message_id`, and `responders`. When a thread
 starts, `session_id` identifies the thread and `message_session_id` identifies
 where the original post lives. Reusing a key within the same run does not post
 again. When a reader can also read the origin conversation, the post includes
 `metadata.origin` with its `session_id`, `agent`, and `run_id`.
+
+The sending agent gets one turn back in the origin conversation after its own
+turn and all the work it starts end, including hand-offs and runs that fail or
+are cancelled. A send with no responders does not cause a callback. The agent
+can decline if it has nothing more to do. The callback respects current access
+and pauses. Target replies appear in prompt context, not in the origin
+transcript. The context warns the agent not to repeat private details when
+someone in the origin can't read a target.
 
 #### Follow a thread
 

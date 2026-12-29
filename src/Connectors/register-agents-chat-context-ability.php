@@ -7,6 +7,8 @@
 
 namespace AgentsAPI\AI\Connectors;
 
+use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_context;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_owned_session;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_string_value;
@@ -39,6 +41,9 @@ add_action(
 							'type'        => 'string',
 							'description' => 'Conversation session the caller can read. For a channel-owned session, the stored connector, channel and thread title are used.',
 						),
+						'run_id'         => array( 'type' => 'string' ),
+						'claim_token'    => array( 'type' => 'string' ),
+						'workspace'      => agents_chat_workspace_schema(),
 						'client_context' => array(
 							'type'                 => 'object',
 							'description'          => 'Client hints, the same shape as agents/chat client_context: client_name, client_label, source.',
@@ -64,7 +69,8 @@ add_action(
 				'meta'                => array(
 					'show_in_rest' => true,
 					'annotations'  => array(
-						'readonly'   => true,
+						// Use POST so a run claim never appears in the URL.
+						'readonly'   => false,
 						'idempotent' => true,
 					),
 				),
@@ -80,8 +86,10 @@ add_action(
  * @return array{text:string,tools:string[]|null}|\WP_Error
  */
 function agents_compose_chat_context( array $input ): array|\WP_Error {
-	$session    = null;
-	$session_id = agents_conversation_sessions_string_value( $input['session_id'] ?? '' );
+	$session     = null;
+	$run_context = null;
+	$targets     = array();
+	$session_id  = agents_conversation_sessions_string_value( $input['session_id'] ?? '' );
 	if ( '' !== trim( $session_id ) ) {
 		$context = agents_conversation_sessions_context( $input );
 		if ( is_wp_error( $context ) ) {
@@ -91,18 +99,42 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 		if ( is_wp_error( $session ) ) {
 			return $session;
 		}
+		$token = agents_chat_optional_string( $input['claim_token'] ?? null );
+		$run   = agents_chat_optional_string( $input['run_id'] ?? null );
+		$agent = agents_chat_optional_string( $input['agent'] ?? null );
+		if ( null !== $token && null !== $run && null !== $agent ) {
+			$run_context = WP_Agent_Chat_Run_Control::context_from_input( array( 'principal' => $context['principal'] ) + $input, true );
+			if ( is_wp_error( $run_context ) ) {
+				return $run_context;
+			}
+			$workspace   = $run_context['workspace'];
+			$run_context = null;
+			$callback    = WP_Agent_Chat_Run_Control::send_callback( $run, $token, $session_id, $agent, $workspace );
+			if ( null !== $callback ) {
+				// The replies are for the person who asked, whoever composes this turn.
+				$previous_user = get_current_user_id();
+				$run_context   = agents_chat_restore_routing_source( $callback['source'] );
+				wp_set_current_user( $previous_user );
+				$targets = $callback['targets'];
+				if ( null !== $run_context ) {
+					$run_context['workspace'] = $workspace;
+				}
+			}
+		}
 	}
 
 	$client_context = is_array( $input['client_context'] ?? null ) ? $input['client_context'] : array();
 	return array(
 		'text'  => agents_chat_compose_context(
 			array(
-				'agent'          => $input['agent'] ?? null,
-				'session_id'     => '' === $session_id ? null : $session_id,
-				'client_context' => agents_chat_strip_runtime_tool_declaration_fields( agents_chat_string_keyed_array( $client_context ) ),
+				'agent'                 => $input['agent'] ?? null,
+				'session_id'            => '' === $session_id ? null : $session_id,
+				'client_context'        => agents_chat_strip_runtime_tool_declaration_fields( agents_chat_string_keyed_array( $client_context ) ),
+				'_agents_send_callback' => $targets,
 			),
 			$session,
-			(bool) apply_filters( 'agents_api_chat_context_from_cli', false )
+			(bool) apply_filters( 'agents_api_chat_context_from_cli', false ),
+			$run_context
 		),
 		'tools' => agents_chat_tools( array( 'agent' => $input['agent'] ?? null ) ),
 	);
