@@ -501,10 +501,13 @@ An open question appears as `TASK_STATE_INPUT_REQUIRED` in `GetTask`,
 `description` is optional; `max_files: 0` means no files. `allow_text` means
 clients may offer a custom answer in addition to the choices. `state` is
 `open`, `answered`, or `cancelled` (including expired or ended runs). Only the
-latest question on a run can be open. Existing runtimes can keep writing
-`input_required` messages with `metadata.kind` of `question`, `actions`, or
-`file_request`; the server normalizes those on read. Missing or malformed
-question data is shown as plain text. Approval requests are separate.
+latest question on a run can be open.
+
+A runtime asks by appending a message of type `input_required` to its run, with
+the question as `content` and what it accepts in `payload.input_required`:
+`choices`, `multiple`, `allow_text` and `max_files`, all optional, but at least
+one way to answer. Ask several questions one after another. Without a valid
+`payload.input_required` the message is shown as plain text. Approval requests are separate.
 
 Send the chosen labels or custom answer in the usual text parts, or files in
 file parts, using `SendMessage` with `message.taskId` set to the asking task.

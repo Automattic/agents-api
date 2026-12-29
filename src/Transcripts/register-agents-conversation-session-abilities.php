@@ -710,7 +710,7 @@ function agents_get_conversation_session( array $input ) {
 				}
 			}
 			$id = agents_conversation_sessions_string_value( $message['id'] ?? '' );
-			unset( $metadata['kind'], $metadata['request_id'], $metadata['question'], $metadata['buttons'], $metadata['prompt'], $metadata['max_files'], $metadata['input_required'] );
+			unset( $metadata['input_required'] );
 			if ( isset( $questions[ $id ] ) ) {
 				$metadata['input_required'] = $questions[ $id ];
 			} else {

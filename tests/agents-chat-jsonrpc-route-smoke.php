@@ -691,19 +691,19 @@ $run_ability = static function ( string $name, array $input ) {
 	return $ability['permission_callback']( $input ) ? $ability['execute_callback']( $input ) : new WP_Error( 'forbidden', 'Ability permission denied.' );
 };
 $question_cases = array(
-	'question' => array( $owner, array( 'kind' => 'question', 'request_id' => 'internal', 'question' => array( 'question' => 'Pick one', 'header' => 'Internal header', 'options' => array( array( 'label' => 'Yes', 'description' => 'Go ahead' ) ), 'multiple' => true, 'custom' => true ) ), 'answered', true,
-		array( 'text' => 'Pick one', 'choices' => array( array( 'label' => 'Yes', 'description' => 'Go ahead' ) ), 'multiple' => true, 'allow_text' => true, 'max_files' => 0 ) ),
-	'actions' => array( $channel_owner ?? $owner, array( 'kind' => 'actions', 'buttons' => array( array( 'label' => 'Yes' ) ) ), 'answered', false,
+	'question' => array( $owner, array( 'choices' => array( array( 'label' => 'Yes', 'description' => 'Go ahead' ) ), 'multiple' => true, 'allow_text' => true ), 'answered', true,
+		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes', 'description' => 'Go ahead' ) ), 'multiple' => true, 'allow_text' => true, 'max_files' => 0 ) ),
+	'actions' => array( $channel_owner ?? $owner, array( 'choices' => array( array( 'label' => 'Yes' ) ) ), 'answered', false,
 		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes' ) ), 'multiple' => false, 'allow_text' => false, 'max_files' => 0 ) ),
-	'files' => array( $channel_owner ?? $owner, array( 'kind' => 'file_request', 'prompt' => 'Upload a file', 'max_files' => 2 ), 'cancelled', false,
-		array( 'text' => 'Upload a file', 'choices' => array(), 'multiple' => false, 'allow_text' => false, 'max_files' => 2 ) ),
-	'ended' => array( $owner, array( 'kind' => 'actions', 'buttons' => array( array( 'label' => 'Yes' ) ) ), 'cancelled', false,
+	'files' => array( $channel_owner ?? $owner, array( 'max_files' => 2 ), 'cancelled', false,
+		array( 'text' => 'Choose', 'choices' => array(), 'multiple' => false, 'allow_text' => false, 'max_files' => 2 ) ),
+	'ended' => array( $owner, array( 'choices' => array( array( 'label' => 'Yes' ) ) ), 'cancelled', false,
 		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes' ) ), 'multiple' => false, 'allow_text' => false, 'max_files' => 0 ) ),
-	'expired' => array( $owner, array( 'kind' => 'actions', 'buttons' => array( array( 'label' => 'Yes' ) ) ), 'cancelled', false,
+	'expired' => array( $owner, array( 'choices' => array( array( 'label' => 'Yes' ) ) ), 'cancelled', false,
 		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes' ) ), 'multiple' => false, 'allow_text' => false, 'max_files' => 0 ) ),
-	'invalid' => array( $owner, array( 'kind' => 'actions', 'buttons' => array( array( 'label' => false ) ) ), null, false, null ),
+	'invalid' => array( $owner, array( 'choices' => array( array( 'label' => false ) ) ), null, false, null ),
 );
-foreach ( $question_cases as $case => [ $question_owner, $metadata, $closed, $via_ability, $expected ] ) {
+foreach ( $question_cases as $case => [ $question_owner, $request, $closed, $via_ability, $expected ] ) {
 	$session_id = 'interactive-' . $case;
 	$run_id     = 'question-' . $case;
 	$parent = 'channel' === $question_owner['type'] ? 'discord-thread' : null;
@@ -711,7 +711,7 @@ foreach ( $question_cases as $case => [ $question_owner, $metadata, $closed, $vi
 	$run = $run_ability( 'start-chat-run', array( 'agent' => 'support-agent', 'session_id' => $session_id, 'run_id' => $run_id ) );
 	$claim = array( 'run_id' => $run_id, 'claim_token' => $run['claim_token'] );
 	$append = $run_ability( 'append-chat-run-messages', $claim + array( 'messages' => array( array(
-		'role' => 'assistant', 'type' => 'input_required', 'version' => 1, 'payload' => array(), 'content' => 'Choose', 'metadata' => $metadata,
+		'role' => 'assistant', 'type' => 'input_required', 'version' => 1, 'payload' => array( 'input_required' => $request ), 'content' => 'Choose',
 	) ) ) );
 	$id = $append['messages'][0]['id'];
 	$get = static fn(): array => $v1_call( 'GetTask', array( 'id' => $run_id ), '1.0' )['result'] ?? array();
