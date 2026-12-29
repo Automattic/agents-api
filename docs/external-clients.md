@@ -153,6 +153,11 @@ opened to the site. Each ability's permission callback still decides access.
 GMT time of the last message in the main conversation, or `null` if it has none.
 Thread replies and channel renames don't change it.
 
+They also return `viewer_access`, what the signed-in person can do with the
+channel: `can_update` (members and settings), `can_delete` and `can_leave`, with
+their own `member` identity. It is `null` for agent tokens. Use it to decide which
+actions to show without another request; each ability still checks access.
+
 Channel membership and agent access are separate. Membership decides who can
 read a channel; WordPress decides who can chat with each agent (an access grant,
 `manage_options`, or the `agents_chat_permission` filter). Adding someone to a
