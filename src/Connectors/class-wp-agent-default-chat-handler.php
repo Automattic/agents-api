@@ -388,6 +388,11 @@ class WP_Agent_Default_Chat_Handler {
 			};
 		}
 
+		// The transcript contains URL references only. Give the adapter the live
+		// list separately so inline files never pass through transcript persistence.
+		if ( is_array( $input['attachments'] ?? null ) && array() !== $input['attachments'] ) {
+			$loop_options['live_attachments'] = $input['attachments'];
+		}
 		$result = WP_Agent_Conversation_Loop::run_conversation( $messages, $tool_declarations, $provider, $model, $loop_options );
 		$output = self::to_canonical_output( $session_id, $result, $runtime_profile );
 		if ( $runtime_context['judge'] && self::is_decline( $result ) ) {

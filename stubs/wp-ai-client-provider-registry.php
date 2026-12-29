@@ -13,7 +13,7 @@
  * @see https://github.com/WordPress/php-ai-client
  */
 
-// phpcs:disable Generic.Files.OneObjectStructurePerFile.MultipleFound -- Grouped stub file.
+// phpcs:disable Generic.Files.OneObjectStructurePerFile.MultipleFound, Universal.Namespaces.OneDeclarationPerFile, Universal.Namespaces.DisallowCurlyBraceSyntax -- Grouped SDK stubs, never loaded at runtime.
 
 namespace WordPress\AiClient {
 
@@ -48,5 +48,73 @@ namespace WordPress\AiClient\Providers {
 namespace WordPress\AiClient\Providers\Models\Contracts {
 
 	interface ModelInterface {
+		public function metadata(): \WordPress\AiClient\Providers\Models\DTO\ModelMetadata;
+	}
+}
+
+namespace WordPress\AiClient\Providers\Models\DTO {
+
+	use WordPress\AiClient\Providers\Models\Enums\OptionEnum;
+
+	class ModelMetadata {
+	}
+
+	class ModelRequirements {
+		/**
+		 * @param array<mixed>          $capabilities Required capabilities.
+		 * @param list<RequiredOption> $options      Required options.
+		 */
+		public function __construct( array $capabilities, array $options ) {
+			unset( $capabilities, $options );
+		}
+
+		public function areMetBy( ModelMetadata $metadata ): bool {
+			unset( $metadata );
+			return false;
+		}
+	}
+
+	class RequiredOption {
+		/** @param mixed $value Required value. */
+		public function __construct( OptionEnum $name, $value ) {
+			unset( $name, $value );
+		}
+	}
+}
+
+namespace WordPress\AiClient\Providers\Models\Enums {
+
+	class OptionEnum {
+		public static function inputModalities(): self {
+			return new self();
+		}
+	}
+}
+
+namespace WordPress\AiClient\Messages\Enums {
+
+	class ModalityEnum {
+		public string $value;
+
+		public static function text(): self {
+			return new self();
+		}
+
+		public static function image(): self {
+			return new self();
+		}
+
+		public static function document(): self {
+			return new self();
+		}
+	}
+}
+
+namespace WordPress\AiClient\Files\DTO {
+
+	class File {
+		public function __construct( string $file, ?string $mime_type = null ) {
+			unset( $file, $mime_type );
+		}
 	}
 }

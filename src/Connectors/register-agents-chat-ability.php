@@ -777,7 +777,7 @@ function agents_chat_input_schema(): array {
 			'session_owner'         => agents_chat_session_owner_schema(),
 			'attachments'           => array(
 				'type'        => 'array',
-				'description' => 'Connector-side attachments (images, voice notes, files, link previews). Shape is runtime-defined; runtimes ignore unknown attachment types. Only HTTP(S) file references are kept in the transcript.',
+				'description' => 'Connector-side attachments. The default handler reads supported local Media Library files and live inline files, and describes attachments it cannot read. Only HTTP(S) file references are kept in the transcript.',
 				'default'     => array(),
 				'items'       => array( 'type' => 'object' ),
 			),

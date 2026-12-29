@@ -1226,12 +1226,16 @@ namespace {
 	$empty = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => '   ' ) );
 	agents_api_smoke_assert_equals( 'agents_chat_empty_message', $empty instanceof WP_Error ? $empty->get_error_code() : '', 'empty message is rejected', $failures, $passes );
 	$reset_provider();
-	$GLOBALS['__adapter_smoke']['results_by_turn'] = array( 1 => $make_result( 'Attachments unavailable.', array(), array( 1, 1, 2 ) ) );
+	$GLOBALS['__adapter_smoke']['results_by_turn'] = array( 1 => $make_result( 'I read the note.', array(), array( 1, 1, 2 ) ) );
+	$principal_store->sessions['file-session'] = array( 'session_id' => 'file-session', 'agent_slug' => 'kitchen-brain', 'messages' => array() );
 	$file_only = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array(
 		'agent'       => 'kitchen-brain',
-		'attachments' => array( array( 'bytes' => 'aW1hZ2U=' ) ),
+		'session_id'  => 'file-session',
+		'attachments' => array( array( 'bytes' => 'aGVsbG8=', 'name' => 'note.txt', 'mimeType' => 'text/plain' ) ),
 	) );
-	agents_api_smoke_assert_equals( array( 'Attachments unavailable.', 'The user sent attachments that this runtime cannot read.' ), array( is_array( $file_only ) ? $file_only['reply'] : null, $GLOBALS['__adapter_smoke']['parts'][0]->value ?? null ), 'native text-only provider receives a prompt for an inline-only turn', $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'I read the note.', "Attachment: note.txt (text/plain; no URL)\nhello" ), array( is_array( $file_only ) ? $file_only['reply'] : null, $GLOBALS['__adapter_smoke']['parts'][0]->value ?? null ), 'native provider reads an inline-only text file', $failures, $passes );
+	$stored_file_turn = $principal_store->get_session( 'file-session' );
+	agents_api_smoke_assert_equals( array( '', false ), array( $stored_file_turn['messages'][0]['content'] ?? null, str_contains( (string) wp_json_encode( $stored_file_turn ), 'aGVsbG8=' ) ), 'the stored file-only message has no inline bytes or synthetic prompt text', $failures, $passes );
 	$reset_provider();
 	$client_confirm = static function ( array $declarations, $agent, array $context ): array {
 		if ( in_array( $context['agent_slug'] ?? '', array( 'kitchen-brain', 'rules-brain' ), true ) ) {
