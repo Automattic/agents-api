@@ -74,6 +74,8 @@ Each agent has at most one active run in a session. Different agents can work in
 
 Agents mentioned in a message start together. A runtime that accepts a turn and answers later (`status: queued`) works alongside the others; a runtime that answers within the request is called in order. Agents that answer because of their response policy, without a mention, take turns so that each can see the replies before its own.
 
+An agent can call on several others in its reply. When one of them calls it back, it waits until all of them are done, and then answers once. A message from a person does not wait for that.
+
 In a routed conversation, a message for a busy agent is appended at once and its turn starts when that agent's run ends or starts waiting for its agent, including after cancellation. Several messages waiting for the same agent are answered in one turn. If every selected agent is busy, `agents/chat` returns `session_id`, `queued: true`, `message_appended: true`, and an empty `responders` list, with no `reply` or new `run_id`. Synchronous REST and JSON-RPC return HTTP 202; JSON-RPC puts the receipt flags in the submitted Task's metadata. If some of them could start, `responders` lists those.
 
 Waiting turns are separate from `agents/queue-chat-message`, which sends input to one active run. Use `agents_chat_pending_message_limit` to change how many turns can wait for one run (default 20). A full queue, and a second message to a busy agent in a session that isn't routed, return `409 agents_chat_run_session_busy`.
