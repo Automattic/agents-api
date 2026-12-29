@@ -25,6 +25,7 @@ final class WP_Agent_Resolution_Actor {
 		public readonly bool $autonomous,
 		public readonly string $request_context,
 		public readonly string $resolved_at,
+		public readonly bool $automatic = false,
 	) {}
 
 	/**
@@ -53,9 +54,28 @@ final class WP_Agent_Resolution_Actor {
 	}
 
 	/**
+	 * A person whose approval mode decides for them.
+	 *
+	 * @param int $user_id Person.
+	 */
+	public static function automatic( int $user_id ): self {
+		return new self(
+			WP_Agent_Execution_Principal::OWNER_TYPE_USER,
+			(string) $user_id,
+			WP_Agent_Execution_Principal::AUTH_SOURCE_USER,
+			$user_id,
+			null,
+			false,
+			WP_Agent_Execution_Principal::REQUEST_CONTEXT_RUNTIME,
+			gmdate( 'Y-m-d\TH:i:s\Z' ),
+			true,
+		);
+	}
+
+	/**
 	 * Export provenance for private audit storage, not public display.
 	 *
-	 * @return array{actor_type:?string,actor_key:?string,auth_source:string,acting_user_id:int,effective_agent_id:?string,autonomous:bool,request_context:string,resolved_at:string}
+	 * @return array{actor_type:?string,actor_key:?string,auth_source:string,acting_user_id:int,effective_agent_id:?string,autonomous:bool,request_context:string,resolved_at:string,automatic:bool}
 	 */
 	public function to_array(): array {
 		return array(
@@ -67,6 +87,7 @@ final class WP_Agent_Resolution_Actor {
 			'autonomous'         => $this->autonomous,
 			'request_context'    => $this->request_context,
 			'resolved_at'        => $this->resolved_at,
+			'automatic'          => $this->automatic,
 		);
 	}
 }

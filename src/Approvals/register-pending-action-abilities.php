@@ -389,7 +389,8 @@ function agents_pending_action_can_read_session( string $session_id, int $person
 /**
  * Export an action from the built-in store without its private audit data.
  *
- * `allowed_decisions` lists what the caller may decide now.
+ * `allowed_decisions` lists what the caller may decide now. `automatic` is true when the person's
+ * approval mode decided, rather than the person.
  *
  * @param array{action:WP_Agent_Pending_Action,user_id:int,ability_name:string} $record Stored action.
  * @return array<string,mixed>
@@ -400,11 +401,13 @@ function agents_pending_action_public_array( array $record ): array {
 		$principal->capability_ceiling,
 		static fn() => WP_Agent_Default_Pending_Action_Resolver::allowed_decisions( $record, WP_Agent_Resolution_Actor::from_principal( $principal ) )
 	);
+	$actor = $record['action']->get_resolution_metadata()['actor'] ?? null;
 	return array_replace(
 		$record['action']->to_array(),
 		array(
 			'resolution_metadata' => array(),
 			'allowed_decisions'   => $allowed,
+			'automatic'           => is_array( $actor ) && true === ( $actor['automatic'] ?? null ),
 		)
 	);
 }
