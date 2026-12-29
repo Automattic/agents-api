@@ -66,7 +66,13 @@ class WP_Agent_Ability_Dispatcher {
 			$agent = $parent['agent'];
 		}
 
-		$chat_claim ??= ( $parent['agent'] ?? null ) === $agent ? self::current_chat_claim() : null;
+		if ( null === $chat_claim ) {
+			if ( null === $parent ) {
+				$chat_claim = self::host_chat_claim( $agent, '' !== $session_id ? $session_id : self::current_session_id() );
+			} elseif ( $parent['agent'] === $agent ) {
+				$chat_claim = self::current_chat_claim();
+			}
+		}
 		if ( 'agents/send-message' === $ability_name && null !== $chat_claim ) {
 			$parameters['run_id'] = $chat_claim['run_id'];
 		}
@@ -110,6 +116,38 @@ class WP_Agent_Ability_Dispatcher {
 	/** @return array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope}|null Runtime-bound chat claim. */
 	public static function current_chat_claim(): ?array {
 		return self::$model_calls[ count( self::$model_calls ) - 1 ]['chat_claim'] ?? null;
+	}
+
+	/**
+	 * Return the claimed chat turn an agent is running in a conversation, as its host knows it.
+	 *
+	 * @return array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope}|null
+	 */
+	public static function host_chat_claim( string $agent, string $session_id ): ?array {
+		if ( '' === $agent || '' === $session_id ) {
+			return null;
+		}
+		/**
+		 * Filters the claimed chat turn an agent is running in a conversation.
+		 *
+		 * For hosts whose runtime calls abilities or composes chat context outside the
+		 * conversation loop. Return only a claim the host was handed for this agent and
+		 * session, never one from ability input. Agents API checks it against the run.
+		 *
+		 * @param mixed  $claim      Null, or an array with `run_id`, `token` and an optional `workspace` scope.
+		 * @param string $agent      Agent slug.
+		 * @param string $session_id Conversation session ID.
+		 */
+		$claim = apply_filters( 'agents_api_current_chat_claim', null, $agent, $session_id );
+		if ( ! is_array( $claim ) || ! is_string( $claim['run_id'] ?? null ) || ! is_string( $claim['token'] ?? null ) || '' === $claim['run_id'] || '' === $claim['token'] ) {
+			return null;
+		}
+		$workspace = $claim['workspace'] ?? null;
+		return array(
+			'run_id'    => $claim['run_id'],
+			'token'     => $claim['token'],
+			'workspace' => $workspace instanceof \AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope ? $workspace : null,
+		);
 	}
 
 	/** Return the trusted principal for the active model dispatch, if supplied by its host. */
