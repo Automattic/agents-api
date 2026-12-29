@@ -345,7 +345,10 @@ $outside = AgentsAPI\AI\Approvals\WP_Agent_Pending_Action::from_array( array( 'a
 $assert( true, AgentsAPI\AI\Approvals\agents_get_pending_action_store()->store( $outside ), 'a runtime saves its own action' );
 $assert( null, AgentsAPI\AI\Approvals\agents_maybe_approve_pending_action( $outside, $connector ), 'and says when a guest asked for it' );
 $assert( 'pending', $get( 'outside' )['status'], 'so it waits' );
+$propose( 'task-own' );
+wp_register_ability( 'demo/held-by-plugin', array( 'label' => 'Held', 'description' => 'Held', 'category' => 'demo', 'permission_callback' => static fn(): bool => true, 'execute_callback' => static fn() => AgentsAPI\AI\Approvals\agents_get_pending_action_store()->get( 'task-own' )->to_approval_envelope() ) );
 $choice = 'approve';
+$assert( 'handled', $as_agent( ALICE, 'demo/held-by-plugin', array() ), 'an ability that holds its own action is settled too' );
 $assert( array( 'published' => 'hosted' ), $as_agent( ADMIN, 'demo/publish', array( 'post' => 'hosted' ) ), 'and a host can decide to approve' );
 $GLOBALS['wpdb']->query( "DELETE FROM wp_agents_api_pending_actions WHERE action_id = 'publish-broken'" );
 $assert( array( 'agents_pending_action_apply_failed', 'failed' ), array( $as_agent( ADMIN, 'demo/publish', array( 'post' => 'broken' ) ), $get( 'publish-broken' )['status'] ), 'a failure is reported to the agent, not asked about' );

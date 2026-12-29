@@ -9,6 +9,7 @@ namespace AgentsAPI\AI\Approvals;
 
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use AgentsAPI\AI\WP_Agent_Message;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -129,6 +130,26 @@ function agents_get_approval_mode_ability( array $input = array() ): array {
 function agents_set_approval_mode_ability( array $input ): array {
 	agents_set_approval_mode( get_current_user_id(), agents_pending_action_string_input( $input, 'mode' ), agents_pending_action_string_input( $input, 'agent' ) );
 	return agents_get_approval_mode_ability( $input );
+}
+
+/**
+ * Settle a tool or ability result that asks for approval, when the person has that approved for them.
+ *
+ * Covers plugins that save an action themselves and return its `approval_required` envelope.
+ * `WP_Agent_Ability_Dispatcher::dispatch_for_model()` does this already; a runtime that runs tools
+ * another way calls it on each result.
+ *
+ * @param mixed                             $result    Result.
+ * @param WP_Agent_Execution_Principal|null $principal See `agents_maybe_approve_pending_action()`.
+ * @return mixed What applying the action returned, which can be a WP_Error, or `$result` unchanged.
+ */
+function agents_maybe_approve_result( $result, ?WP_Agent_Execution_Principal $principal = null ) {
+	$payload = is_array( $result ) && WP_Agent_Message::TYPE_APPROVAL_REQUIRED === ( $result['type'] ?? null ) ? ( $result['payload'] ?? null ) : null;
+	$id      = is_array( $payload ) ? ( $payload['action_id'] ?? null ) : null;
+	$action  = is_string( $id ) ? agents_get_pending_action_store()?->get( $id ) : null;
+	$settled = null === $action ? null : agents_maybe_approve_pending_action( $action, $principal );
+
+	return null === $settled ? $result : $settled['result'];
 }
 
 add_action(
