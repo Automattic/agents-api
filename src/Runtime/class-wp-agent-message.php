@@ -464,7 +464,8 @@ class WP_Agent_Message {
 				continue;
 			}
 			$uri = $attachment['uri'] ?? $attachment['url'] ?? null;
-			if ( ! is_string( $uri ) || ! preg_match( '~^https?://~i', $uri ) || false === filter_var( $uri, FILTER_VALIDATE_URL ) ) {
+			// WordPress keeps accented and non-Latin file names in upload URLs, which FILTER_VALIDATE_URL refuses.
+			if ( ! is_string( $uri ) || ! preg_match( '~^https?://[^\s/?#]+[^\x00-\x20\x7F]*$~iD', $uri ) ) {
 				continue;
 			}
 			$fields  = array( isset( $attachment['uri'] ) ? 'uri' : 'url', 'name', 'mimeType', 'filename', 'mediaType', 'mime', 'mime_type', 'type' );

@@ -849,7 +849,7 @@ foreach ( $v1_cases as $v1_case ) {
 	agents_api_smoke_assert_equals( $v1_expected, $v1_actual, 'A2A 1.0: ' . $v1_case['label'], $failures, $passes );
 }
 
-$url_file     = array( 'uri' => 'https://example.com/screenshot.png', 'name' => 'screenshot.png', 'mimeType' => 'image/png' );
+$url_file     = array( 'uri' => 'https://example.com/écran.png', 'name' => 'écran.png', 'mimeType' => 'image/png' );
 $inline_file  = array( 'bytes' => 'aW1hZ2U=', 'name' => 'inline.png', 'mimeType' => 'image/png' );
 $legacy_part  = static fn( array $file ): array => array( 'kind' => 'file', 'file' => $file );
 $v1_file      = array( 'url' => $url_file['uri'], 'filename' => $url_file['name'], 'mediaType' => $url_file['mimeType'] );
