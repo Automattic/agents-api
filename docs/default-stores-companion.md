@@ -210,6 +210,33 @@ an agent gets them only for threads it started. Stores without message threads m
 message thread returns `parent_session_id` and `origin_item_id` so the original
 message can be found again.
 
+#### Send a message during an agent turn
+
+`agents/send-message` takes `message`, an `idempotency_key`, optional structured
+`mentions`, and exactly one target: a native `channel_id` or a channel
+`session_id` on this site. The runtime binds `run_id` to the calling turn; the
+model does not choose it. The ability refuses unknown or ended turns and turns
+belonging to another agent. It does not post to bridged or fixed direct channels.
+
+A channel target posts in the main conversation. Set `start_thread: true` to
+start a thread from the post, with an optional `title`. Both the agent and the
+asking person need posting access before anything is created. The agent needs
+target membership or must be the thread's assigned agent. The person must be
+able to chat with every mentioned agent. The post shows the agent as author and
+records the asking person separately as `metadata.acting_user_id`.
+
+Normal channel response rules and pauses apply. Responders act for the original
+person, keep their tool limits, and run one hop deeper. The mention depth limit
+counts across conversations. The sending agent can mention itself in another
+conversation, including a new thread. If the hop limit prevents replies, the
+post still stays in the target.
+
+The receipt contains `session_id`, `message_id`, and `responders`. When a thread
+starts, `session_id` identifies the thread and `message_session_id` identifies
+where the original post lives. Reusing a key within the same run does not post
+again. When a reader can also read the origin conversation, the post includes
+`metadata.origin` with its `session_id`, `agent`, and `run_id`.
+
 #### Follow a thread
 
 In native channels, you follow a thread when you start it, post in it, or are
