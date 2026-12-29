@@ -363,6 +363,10 @@ so it can vary per conversation) changes the limit. Later agent replies are kept
 as context and not dispatched. Routed runs record their hop count in
 `metadata.hops` (0 for a direct answer to the user).
 
+An agent that calls on others by name hears back once, when all of them are done.
+They don't have to mention it. When none of them does, its turn is a judged one, so
+it can decline if the answers were all it needed. That turn counts as a hop.
+
 ### Superseded direction
 
 An earlier resolution favored a separate `wordpress/agents-api-default-stores`
