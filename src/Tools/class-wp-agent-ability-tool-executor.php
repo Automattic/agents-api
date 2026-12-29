@@ -81,11 +81,11 @@ class WP_Agent_Ability_Tool_Executor implements WP_Agent_Tool_Executor {
 				)
 			);
 		}
-		$claim = $context['_agents_run_claim_token'] ?? null;
-		$run   = $context['run_id'] ?? null;
+		$claim        = $context['_agents_run_claim_token'] ?? null;
+		$run          = $context['run_id'] ?? null;
 		$scope        = $context['_agents_run_workspace'] ?? null;
 		$claimed_chat = is_string( $run ) && is_string( $claim ) && '' !== $claim;
-		$result = WP_Agent_Ability_Dispatcher::dispatch_for_model(
+		$result       = WP_Agent_Ability_Dispatcher::dispatch_for_model(
 			$ability_name,
 			$parameters,
 			WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR,
@@ -156,8 +156,8 @@ class WP_Agent_Ability_Tool_Executor implements WP_Agent_Tool_Executor {
 		}
 
 		if ( $principal instanceof WP_Agent_Execution_Principal ) {
-			$allowed = $authorization_policy->can( $principal, $required_capability );
-			$reason  = 'capability_not_permitted';
+			$allowed       = $authorization_policy->can( $principal, $required_capability );
+			$reason        = 'capability_not_permitted';
 			$safe_metadata = $principal->to_safe_metadata();
 		} else {
 			$allowed       = false;
