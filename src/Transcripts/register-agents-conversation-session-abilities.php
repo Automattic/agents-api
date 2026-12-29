@@ -628,6 +628,27 @@ function agents_conversation_search_input_with_principal( array $input ): array 
 }
 
 /**
+ * The agents working on a conversation now, and those whose turn comes after.
+ *
+ * @param string              $session_id Conversation the caller may read.
+ * @param array<string,mixed> $input      Canonical input.
+ * @return array{active_agents:list<string>,next_agents:list<string>}
+ */
+function agents_conversation_session_working_agents( string $session_id, array $input ): array {
+	// Like a chat turn, use the site's runs unless the caller names a workspace.
+	$workspace = isset( $input['workspace'] ) ? agents_conversation_sessions_workspace( $input ) : null;
+	try {
+		return WP_Agent_Chat_Run_Control::session_agents( $session_id, $workspace instanceof WP_Agent_Workspace_Scope ? $workspace : null );
+	} catch ( \RuntimeException $error ) {
+		// The run store can't read this workspace. The conversation still can be.
+		return array(
+			'active_agents' => array(),
+			'next_agents'   => array(),
+		);
+	}
+}
+
+/**
  * @param array<string, mixed> $input Ability input.
  * @return array<string, mixed>|\WP_Error
  */
@@ -671,17 +692,7 @@ function agents_get_conversation_session( array $input ) {
 	} else {
 		$session['viewer'] = $principal->acting_user_id > 0 ? 'user:' . $principal->acting_user_id : null;
 	}
-	// Like a chat turn, use the site's runs unless the caller names a workspace.
-	$workspace = isset( $input['workspace'] ) ? agents_conversation_sessions_workspace( $input ) : null;
-	try {
-		$agents = WP_Agent_Chat_Run_Control::session_agents( agents_conversation_sessions_string_value( $session['session_id'] ), $workspace instanceof WP_Agent_Workspace_Scope ? $workspace : null );
-	} catch ( \RuntimeException $error ) {
-		// The run store can't read this workspace. The conversation still can be.
-		$agents = array(
-			'active_agents' => array(),
-			'next_agents'   => array(),
-		);
-	}
+	$agents = agents_conversation_session_working_agents( agents_conversation_sessions_string_value( $session['session_id'] ), $input );
 	return array( 'session' => $agents + $session );
 }
 

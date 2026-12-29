@@ -512,7 +512,7 @@ foreach ( array( '2026-01-02T12:00:00Z' => array( 'latest' ), '2026-01-02T13:00:
 }
 $filtered = $list( array( 'contextId' => 'latest', 'historyLength' => 3 ) )['result'];
 $task     = $filtered['tasks'][0];
-agents_api_smoke_assert_equals( array( 1, 'latest', 'completed', '2026-01-02T12:00:00+00:00', array( 'title' => null, 'source' => 'studio', 'messageCount' => 4 ) ), array( $filtered['totalSize'], $task['contextId'], $task['status']['state'], $task['status']['timestamp'], $task['metadata'] ), 'ListTasks filters and projects the session summary', $failures, $passes );
+agents_api_smoke_assert_equals( array( 1, 'latest', 'completed', '2026-01-02T12:00:00+00:00', array( 'title' => null, 'source' => 'studio', 'messageCount' => 4, 'activeAgents' => array(), 'nextAgents' => array() ) ), array( $filtered['totalSize'], $task['contextId'], $task['status']['state'], $task['status']['timestamp'], $task['metadata'] ), 'ListTasks filters and projects the session summary', $failures, $passes );
 agents_api_smoke_assert_equals( array( array( 'user', 'agent' ), array( '2', 'm-4' ), 'Latest question', array( 'author' => 'Reader', 'createdAt' => '2026-01-02T12:00:00+00:00' ) ), array( array_column( $task['history'], 'role' ), array_column( $task['history'], 'messageId' ), $task['history'][0]['parts'][0]['text'], (array) $task['history'][0]['metadata'] ), 'ListTasks returns the transcript tail with A2A roles and message metadata', $failures, $passes );
 agents_api_smoke_assert_equals( array( 'agent' => 'support-agent' ), (array) $task['history'][1]['metadata'], 'ListTasks names the agent that wrote each agent message', $failures, $passes );
 $joined = $list( array( 'contextId' => 'wrong-agent', 'historyLength' => 1 ) )['result'];

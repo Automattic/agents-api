@@ -19,6 +19,7 @@ use function AgentsAPI\AI\agents_api_numeric_to_int;
 use function AgentsAPI\AI\agents_api_scalar_to_string;
 use function AgentsAPI\Core\Database\Chat\agents_channel_read_permission;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_session_summary;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_session_working_agents;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_array_value;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_context;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_owned_session;
@@ -355,6 +356,12 @@ function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_siz
 			'messageCount' => agents_api_numeric_to_int( $session['message_count'] ?? null ),
 		);
 
+		if ( null !== $context_id ) {
+			// The route's workspace is an access hint, so read the site's runs.
+			$agents                           = agents_conversation_session_working_agents( $id, array() );
+			$task['metadata']['activeAgents'] = $agents['active_agents'];
+			$task['metadata']['nextAgents']   = $agents['next_agents'];
+		}
 		$channel = agents_a2a_task_channel( $session, $channels );
 		if ( null !== $channel ) {
 			$task['metadata']['channel'] = $channel;
