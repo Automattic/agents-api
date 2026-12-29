@@ -475,6 +475,7 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 			'_agents_routed_turn'    => true,
 			'_agents_reply_to_agent' => $turn['depth'] > 0,
 			'_agents_hops'           => $turn['depth'],
+			'_agents_next_agents'    => array_column( $turns, 'agent_slug' ),
 			'_agents_original_agent' => $turn_input['agent'] ?? null,
 		) );
 		$result        = agents_chat_dispatch_turn( $runtime_input, $turn_context, $prepare, $pending_ingress, $previous );

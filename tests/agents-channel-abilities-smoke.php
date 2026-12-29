@@ -495,6 +495,11 @@ $seen = array();
 $queue = true;
 $result = $run( 'chat', $chat + array( 'message' => 'async fan-out', 'mentions' => array_map( $mention, array( 'bot-a', 'bot-b' ) ) ) );
 $assert( array( 'bot-a' ), $called, 'B waits while A is queued' );
+$working = static function () use ( $run, $routed ): array {
+	$session = $run( 'get-conversation-session', array( 'session_id' => $routed['session_id'] ) )['session'];
+	return array( $session['active_agents'], $session['next_agents'] );
+};
+$assert( array( array( 'bot-a' ), array( 'bot-b' ) ), $working(), 'readers see that A is working and B is next' );
 $assert( array( 'queued', 'queued' ), is_array( $result ) ? array_column( $result['responders'], 'status' ) : $result, 'reports both queued responders' );
 $receipts = array();
 foreach ( array( 'm2', 'm3' ) as $text ) {
@@ -549,6 +554,7 @@ $assert( array( 'bot-a' ), $called, 'B waits while A may still be working' );
 $assert( 'waiting_for_agent', $status( $offline, 'waiting_for_agent' )['status'] ?? null, 'the integration reports that A cannot be reached' );
 $status( $offline, 'waiting_for_agent' );
 $assert( array( 'bot-a', 'bot-b' ), $called, 'B takes its turn exactly once' );
+$assert( array( array(), array() ), $working(), 'an agent that cannot be reached is not shown as working' );
 $assert( 'waiting_for_agent', $run( 'get-chat-run', $of_run( $offline ) )['status'] ?? null, 'clients see that the run is waiting' );
 $assert( true, in_array( 'waiting_for_agent', array_column( array_column( $run( 'list-chat-run-events', $of_run( $offline ) )['events'], 'metadata' ), 'status' ), true ), 'its events say so' );
 $assert( array( 'TASK_STATE_SUBMITTED', 'The agent is offline. It will answer when it is back.' ), $task_status( $offline ), 'its A2A task stays open and says why' );
