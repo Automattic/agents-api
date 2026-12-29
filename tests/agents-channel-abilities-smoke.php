@@ -423,7 +423,7 @@ $reply_mentions = array();
 AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) use ( &$called, &$seen, &$queue, &$claim, &$held, &$reply_mentions, &$judged_by ): array {
 	$called[] = $input['agent'];
 	$seen[] = WP_Agent_Conversation_Sessions::get_store()->get_session( $input['session_id'] )['messages'];
-	if ( ! empty( $input['judge'] ) ) {
+	if ( ! empty( $input['judge'] ) && ( ! is_array( $queue ) || ! in_array( $input['agent'], $queue, true ) ) ) {
 		$judged_by = $input['judge_criteria'];
 		return array( 'session_id' => $input['session_id'], 'reply' => '', 'declined' => true );
 	}
@@ -465,6 +465,11 @@ $reply_mentions = array( 'bot-a' => array( $mention( 'bot-b' ) ), 'bot-b' => arr
 $called = array();
 $run( 'chat', $chat + array( 'message' => 'bounded chain' ) );
 $assert( array( 'bot-a', 'bot-b', 'bot-a', 'bot-b' ), $called, 'structured reply mentions route up to three hops' );
+
+$reply_mentions = array( 'bot-a' => array( $mention( 'bot-b' ) ), 'bot-b' => array( $mention( 'bot-c' ) ) );
+$called = array();
+$run( 'chat', $chat + array( 'message' => 'chain', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+$assert( array( 'bot-a', 'bot-b', 'bot-c', 'bot-b' ), $called, 'C answers B, which called on it, not A' );
 
 $reply_mentions = array( 'bot-a' => array( $mention( 'bot-b' ) ) );
 $called = array();
@@ -550,18 +555,21 @@ $assert( array( 'one more for B', 'Answer from A', 'Answer from B', 'Reply from 
 // A splits a job between B and C. It hears from both at once, and a person still gets through to it.
 $ends = static fn ( array $turn, array $to ) => array( $write( $turn, 'append-chat-run-messages', array( 'messages' => array( array( 'role' => 'assistant', 'content' => 'Part of ' . $turn['agent'], 'metadata' => array( 'mentions' => array_map( $mention, $to ) ) ) ) ) ), $write( $turn, 'set-chat-run-status', array( 'status' => 'completed' ) ) );
 foreach ( array(
-	'both call A back' => array( array( 'bot-a' ), array( 'bot-a', 'bot-b', 'bot-c', 'bot-a' ) ),
-	'only the first does' => array( array(), array( 'bot-a', 'bot-b', 'bot-c', 'bot-a' ) ),
-) as $label => [ $last_calls, $expected ] ) {
+	'both call A back' => array( array( 'bot-a' ), array( 'bot-a' ), false ),
+	'only the first does' => array( array( 'bot-a' ), array(), false ),
+	'neither does' => array( array(), array(), true ),
+) as $label => [ $first_calls, $last_calls, $may_decline ] ) {
+	$expected = array( 'bot-a', 'bot-b', 'bot-c', 'bot-a' );
 	$called = array();
 	$queue = array( 'bot-a', 'bot-b', 'bot-c' );
 	$run( 'chat', $chat + array( 'message' => 'split this', 'mentions' => array( $mention( 'bot-a' ) ) ) );
 	$ends( $held['bot-a'], array( 'bot-b', 'bot-c' ) );
 	$parts = $held;
-	$ends( $parts['bot-b'], array( 'bot-a' ) );
+	$ends( $parts['bot-b'], $first_calls );
 	$assert( array( array( 'bot-c' ), array( 'bot-a' ) ), $working(), $label . ': A comes after C' );
 	$ends( $parts['bot-c'], $last_calls );
 	$assert( array( $expected, array( array( 'bot-a' ), array() ) ), array( $called, $working() ), $label . ': A sums up once, when both are done' );
+	$assert( $may_decline, $held['bot-a']['judge'], $label . ': A may stay quiet only when nobody named it' );
 	$ends( $held['bot-a'], array() );
 	$assert( $expected, $called, $label . ': nothing is left for A' );
 }
@@ -602,6 +610,8 @@ $assert( array( 'bot-a', 'bot-b', 'bot-c', 'bot-a' ), $called, 'A is called righ
 remove_filter( 'agents_chat_pending_message_limit', $full, 20 );
 $ends( $held['bot-a'], array() );
 $ends( $parts['bot-c'], array() );
+$assert( 5, count( $called ), 'and again after the last one' );
+$ends( $held['bot-a'], array() );
 
 $run( 'chat', $chat + array( 'message' => 'split again', 'mentions' => array( $mention( 'bot-a' ) ) ) );
 $ends( $held['bot-a'], array( 'bot-b' ) );
@@ -610,6 +620,8 @@ $run( 'chat', $chat + array( 'message' => 'one question', 'mentions' => array( $
 $assert( array( 'bot-a' ), $called, 'a person does not wait for the agents that A called on' );
 $ends( $held['bot-a'], array() );
 $ends( $held['bot-b'], array() );
+$assert( array( 'bot-a', 'bot-a' ), $called, 'A still hears from B after that' );
+$ends( $held['bot-a'], array() );
 $queue = false;
 
 // Agents that nobody named still answer in turn, so each can see what was said before it.
@@ -668,7 +680,7 @@ $assert( true, $run( 'chat', $chat + array( 'message' => 'while A is back' ) )['
 $run( 'append-chat-run-messages', array( 'run_id' => $offline['run_id'], 'claim_token' => $offline['_agents_run_claim_token'], 'messages' => array( array( 'role' => 'assistant', 'content' => 'Late answer', 'metadata' => array( 'mentions' => array( $mention( 'bot-c' ) ) ) ) ) ) );
 $assert( array( array( 'bot-b', 'Reply from bot-b' ), array( 'user', 'and now?' ), array( 'bot-a', 'Answer to the new message' ), array( 'user', 'while A is back' ), array( 'bot-a', 'Late answer' ) ), $tail( 5 ), 'A answers last, under its own name' );
 $status( $offline, 'completed' );
-$assert( array( 'bot-c', 'bot-a' ), $called, 'the late answer calls on C, then the waiting message is answered' );
+$assert( array( 'bot-c', 'bot-a', 'bot-a' ), $called, 'the late answer calls on C, A hears back, then the waiting message is answered' );
 
 // Cancelled while waiting: the run ends at once and hands nothing on again.
 $wait = static function () use ( $run, $chat, $ask_both, $status, &$queue, &$claim, &$called ): array {
