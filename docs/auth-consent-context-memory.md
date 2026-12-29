@@ -58,7 +58,7 @@ For `agent`, the last three also take `*`: every agent people can chat with (`hu
 
 To give someone access to agents together with a channel, use an invite: see `agents/create-invite` in [External clients](external-clients.md).
 
-`chat_tools` names the only tools the agent may run when it answers the principal: empty for none, null for no limit. It is for a runtime that runs tools with its own access to the site, such as a coding agent with a shell, which would otherwise lend that access to anyone who can chat. Administrators aren't limited. Everyone else gets none unless the `agents_chat_tools` filter allows some. The runtime enforces the list outside the model.
+`chat_tools` names the only tools the agent may run when it answers the principal: empty for none, null for no limit. It is for a runtime that runs tools with its own access to the site, such as a coding agent with a shell, which would otherwise lend that access to anyone who can chat. Administrators aren't limited and everyone else gets none, unless the `agents_chat_tools` filter says otherwise. A site uses it to allow some tools, or to keep an agent to its own `tool_policy` whoever asks. The runtime enforces the list outside the model.
 
 Write abilities return `WP_Error` for an unknown agent, an invalid role or user id, a missing access store, a change that wasn't saved (`agents_access_store_failed`), and — for revocation — `agents_access_last_admin` when the revoke would remove the agent's last remaining `admin` grant. A grant export shape is `{ grant_id, agent_id, user_id, role, workspace_id, granted_by_user_id, granted_at, metadata, audience_id }`.
 

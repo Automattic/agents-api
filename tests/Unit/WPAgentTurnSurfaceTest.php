@@ -99,9 +99,9 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 		);
 
 		$composed = agents_compose_chat_context( $input );
-		$this->assertSame( array( 'text' => 'You are replying in Slack: #ops > thread "Outage". This channel is about https://shop.example' ), $composed );
+		$this->assertSame( 'You are replying in Slack: #ops > thread "Outage". This channel is about https://shop.example', $composed['text'] );
 		$this->assertSame( $composed['text'], $this->chat( $input ) );
-		$this->assertSame( array( 'text' => 'You are replying in Acme Desk.' ), agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'client_context' => array( 'client_name' => 'acme-desk', 'client_label' => 'Acme Desk' ) ) ) );
+		$this->assertSame( 'You are replying in Acme Desk.', agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'client_context' => array( 'client_name' => 'acme-desk', 'client_label' => 'Acme Desk' ) ) )['text'] );
 		$this->assertInstanceOf( \WP_Error::class, agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'session_id' => $session ) ) );
 	}
 

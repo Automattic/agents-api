@@ -1403,6 +1403,12 @@ $listed = array_column( json_decode( WP_CLI::$output, true )['members'], 'overri
 $assert( json_decode( $cli_update['policy'], true ), $listed['agent:bot-a'] ?? null, 'member list shows the saved thread override' );
 $context_cli( array(), $cli_context );
 $cli_text = json_decode( WP_CLI::$output, true )['text'];
+$assert( null, json_decode( WP_CLI::$output, true )['tools'], 'an agent an administrator runs is not limited by default' );
+$limit_bot_a = static fn( ?array $tools, array $input ): ?array => 'bot-a' === $input['agent'] ? array( 'read' ) : $tools;
+add_filter( 'agents_chat_tools', $limit_bot_a, 10, 2 );
+$context_cli( array(), $cli_context + array( 'agent' => 'bot-a' ) );
+$assert( array( 'read' ), json_decode( WP_CLI::$output, true )['tools'], 'the site can keep an agent to its own tools, whoever asks' );
+remove_filter( 'agents_chat_tools', $limit_bot_a );
 $assert( true, str_contains( $cli_text, 'Response settings for agent:bot-a here: ' . $cli_update['policy'] ) && str_contains( $cli_text, "wp --user=1 agents members update --session=$native_session --member=agent:bot-a" ) && str_contains( $cli_text, "--channel={$native['id']} --member=agent:bot-a" ), 'CLI context shows the resolved policy and both update scopes to the admin' );
 $assert( false, str_contains( $run( 'compose-chat-context', array( 'session_id' => $native_session ) )['text'], 'Response settings for' ), 'calling the ability outside the command does not advertise CLI settings' );
 $GLOBALS['channel_smoke_user'] = 2;
