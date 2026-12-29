@@ -131,7 +131,7 @@ add_filter(
  * @return array<string,mixed>|\WP_Error Canonical output, or WP_Error if no runtime is registered.
  */
 function agents_chat_dispatch( array $input ) {
-	unset( $input['_agents_routed_turn'], $input['_agents_reply_to_agent'], $input['_agents_called_by'], $input['_agents_hops'], $input['_agents_next_agents'], $input['_agents_run_owner'], $input['_agents_original_agent'], $input['judge'], $input['judge_criteria'] );
+	unset( $input['_agents_routed_turn'], $input['_agents_reply_to_agent'], $input['_agents_called_by'], $input['_agents_called_by_run'], $input['_agents_hops'], $input['_agents_next_agents'], $input['_agents_run_owner'], $input['_agents_original_agent'], $input['judge'], $input['judge_criteria'] );
 	$serialized_principal = is_array( $input['principal'] ?? null );
 	$principal            = agents_chat_principal_from_input( $input );
 	if ( is_wp_error( $principal ) ) {
@@ -309,9 +309,12 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		$metadata['judge']       = true === ( $input['judge'] ?? false );
 		$metadata['next_agents'] = is_array( $input['_agents_next_agents'] ?? null ) ? $input['_agents_next_agents'] : array();
 		$metadata['hops']        = is_int( $input['_agents_hops'] ?? null ) ? $input['_agents_hops'] : 0;
+		if ( ! empty( $input['_agents_called_by'] ) ) {
+			$metadata['called_by']     = $input['_agents_called_by'];
+			$metadata['called_by_run'] = agents_chat_optional_string( $input['_agents_called_by_run'] ?? null ) ?? '';
+		}
 		if ( ! empty( $input['_agents_reply_to_agent'] ) ) {
 			$metadata['reply_to_user_id'] = 0;
-			$metadata['called_by']        = agents_chat_optional_string( $input['_agents_called_by'] ?? null ) ?? '';
 		}
 	}
 	if ( ! empty( $input['_a2a_turn'] ) ) {

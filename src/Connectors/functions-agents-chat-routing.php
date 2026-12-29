@@ -231,7 +231,7 @@ function agents_chat_transcript_authors( array $messages ): array {
  * @param array{roster:list<array{member:string,policy?:array<string,mixed>}>,messages:array<mixed>,paused:bool,threads:?string,direct?:list<string>,main?:bool} $routing Resolved roster and transcript.
  * @param array{author:string,mentions:list<array{type:string,id:string}>,roles?:list<string>,is_owner?:bool,hops?:int,hop_limit?:int} $facts Trusted message facts.
  * @param int $depth Agent-triggered hops since the user message.
- * @return array{turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string}>,add:list<array{member:string,policy:array{respond:string}}>}
+ * @return array{turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string}>,add:list<array{member:string,policy:array{respond:string}}>}
  */
 function agents_chat_response_plan( array $input, array $routing, array $facts, int $depth ): array {
 	$pair = $routing['direct'] ?? array();
@@ -409,7 +409,7 @@ function agents_chat_add_members( array $routing, array $add ): bool {
  *
  * @param array<mixed> $input Original transport input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
+ * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
  * @param callable|null $prepare Write to execute once the message is in the conversation.
  * @param array{append:callable(callable(\Closure():void):void):bool,target?:callable(callable(\Closure():void):void):(string|\WP_Error)}|null $ingress Message these turns answer, when it still has to be appended.
  * @return array<string,mixed>|\WP_Error
@@ -432,7 +432,7 @@ function agents_chat_run_responders( array $input, array $context, array $turns,
  *
  * @param array<mixed> $input Original transport input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
+ * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Ordered plan.
  * @param callable|null $prepare Write to execute once the message is in the conversation.
  * @param array{append:callable(callable(\Closure():void):void):bool,target?:callable(callable(\Closure():void):void):(string|\WP_Error)}|null $ingress Message to append.
  * @return array<string,mixed>|\WP_Error
@@ -483,6 +483,7 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 				'_agents_routed_turn'    => true,
 				'_agents_reply_to_agent' => $turn['depth'] > 0,
 				'_agents_called_by'      => $turn['caller'] ?? '',
+				'_agents_called_by_run'  => $turn['caller_run'] ?? '',
 				'_agents_hops'           => $turn['depth'],
 				'_agents_next_agents'    => array_column( $turns, 'agent_slug' ),
 				'_agents_original_agent' => $turn_input['agent'] ?? null,
@@ -527,7 +528,7 @@ function agents_chat_run_responder_chain( array $input, array $context, array $t
 			if ( is_wp_error( $unprepared ) ) {
 				return $unprepared;
 			}
-			$turns = $goes_on ? $turns : array();
+			$turns = $goes_on || ! empty( $result['already_heard'] ) ? $turns : array();
 			continue;
 		}
 		$prepare = null;
@@ -650,8 +651,8 @@ function agents_chat_record_reply( array $input, array $context, array $result )
  *
  * @param array<mixed> $input Original chat input.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted run context.
- * @param array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string} $turn Previous turn.
- * @return list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string}>
+ * @param array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string} $turn Previous turn.
+ * @return list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string}>
  */
 function agents_chat_reply_turns( array $input, array $context, array $turn ): array {
 	/**
@@ -682,7 +683,10 @@ function agents_chat_reply_turns( array $input, array $context, array $turn ): a
 		'hops'      => $turn['depth'],
 		'hop_limit' => max( 0, $hop_limit ),
 	), $turn['depth'] + 1 );
-	$turns = array_map( static fn( array $next ): array => $next + array( 'caller' => $turn['agent_slug'] ), $plan['turns'] );
+	$turns = array_map( static fn( array $next ): array => $next + array(
+		'caller'     => $turn['agent_slug'],
+		'caller_run' => $turn['run_id'],
+	), $plan['turns'] );
 	return agents_chat_add_members( $routing, $plan['add'] ) ? $turns : array();
 }
 
@@ -690,9 +694,9 @@ function agents_chat_reply_turns( array $input, array $context, array $turn ): a
  * Queue the turns a reply leads to. An agent that is already waiting keeps its one turn: by then
  * the reply is in the transcript it reads. Being called on means it can no longer decline.
  *
- * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Waiting turns.
- * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $reply_turns Turns the reply leads to.
- * @return list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>
+ * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $turns Waiting turns.
+ * @param list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}> $reply_turns Turns the reply leads to.
+ * @return list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>
  */
 function agents_chat_queue_reply_turns( array $turns, array $reply_turns ): array {
 	foreach ( $reply_turns as $reply_turn ) {
@@ -743,14 +747,14 @@ function agents_chat_restore_routing_source( array $source ): ?array {
 /**
  * Start turns whose agent is free again, once this request isn't starting any others.
  *
- * @param list<array{input:array<mixed>,principal:?array<string,mixed>,user_id:int,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>}> $items Waiting turns, oldest first.
+ * @param list<array{input:array<mixed>,principal:?array<string,mixed>,user_id:int,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>}> $items Waiting turns, oldest first.
  * @param WP_Agent_Workspace_Scope|null $workspace Run workspace.
  * @param int $chains 1 when this request begins to start turns, -1 when it is done.
  */
 function agents_chat_start_waiting( array $items, ?WP_Agent_Workspace_Scope $workspace = null, int $chains = 0 ): void {
 	/** @var int $active */
 	static $active = 0;
-	/** @var list<array{0:list<array{input:array<mixed>,principal:?array<string,mixed>,user_id:int,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>}>,1:?WP_Agent_Workspace_Scope}> $ready */
+	/** @var list<array{0:list<array{input:array<mixed>,principal:?array<string,mixed>,user_id:int,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>}>,1:?WP_Agent_Workspace_Scope}> $ready */
 	static $ready = array();
 	$active      += $chains;
 	if ( array() !== $items ) {
@@ -767,7 +771,7 @@ function agents_chat_start_waiting( array $items, ?WP_Agent_Workspace_Scope $wor
  * Several messages for the same agent are answered in one turn, since it reads
  * them all in the conversation.
  *
- * @param list<array{input:array<mixed>,principal:?array<string,mixed>,user_id:int,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>}> $items Waiting turns, oldest first.
+ * @param list<array{input:array<mixed>,principal:?array<string,mixed>,user_id:int,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>}> $items Waiting turns, oldest first.
  * @param WP_Agent_Workspace_Scope|null $workspace Run workspace.
  */
 function agents_chat_start_ready_turns( array $items, ?WP_Agent_Workspace_Scope $workspace ): void {
@@ -784,6 +788,7 @@ function agents_chat_start_ready_turns( array $items, ?WP_Agent_Workspace_Scope 
 		if ( isset( $turns[ $slug ] ) ) {
 			$turn['judge'] = $turn['judge'] && $turns[ $slug ]['judge'];
 			$turn['depth'] = min( $turn['depth'], $turns[ $slug ]['depth'] );
+			$turn         += $turns[ $slug ];
 		}
 		$turns[ $slug ] = $turn;
 		$after          = agents_chat_queue_reply_turns( $after, array_map( static fn( array $next ): array => $next + array( 'source' => $source ), $item['turns'] ) );
@@ -817,7 +822,7 @@ function agents_chat_start_ready_turns( array $items, ?WP_Agent_Workspace_Scope 
  *
  * @param array<string,mixed> $run Run that let go of the session.
  * @param WP_Agent_Workspace_Scope|null $workspace Run workspace.
- * @param array{input:array<mixed>,principal:?array<string,mixed>,turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},user_id:int,waiting?:list<array{input:array<mixed>,principal:?array<string,mixed>,user_id:int,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>}>} $continuation Private continuation.
+ * @param array{input:array<mixed>,principal:?array<string,mixed>,turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},user_id:int,waiting?:list<array{input:array<mixed>,principal:?array<string,mixed>,user_id:int,turn:array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},turns:list<array{agent_slug:string,run_id:string,judge:bool,criteria?:string,depth:int,together:bool,caller?:string,caller_run?:string,source?:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}>}>} $continuation Private continuation.
  */
 function agents_chat_resume_responders( array $run, ?WP_Agent_Workspace_Scope $workspace, array $continuation ): void {
 	$input         = $continuation['input'];
@@ -841,6 +846,7 @@ function agents_chat_resume_responders( array $run, ?WP_Agent_Workspace_Scope $w
 				foreach ( $reply_turns as $key => $reply_turn ) {
 					if ( $reply_turn['agent_slug'] === $item['turn']['agent_slug'] ) {
 						$waiting[ $index ]['turn']['judge'] = $item['turn']['judge'] && $reply_turn['judge'];
+						$waiting[ $index ]['turn']['depth'] = min( $item['turn']['depth'], $reply_turn['depth'] );
 						unset( $reply_turns[ $key ] );
 					}
 				}

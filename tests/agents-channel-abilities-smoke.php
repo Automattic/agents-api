@@ -565,6 +565,44 @@ foreach ( array(
 	$ends( $held['bot-a'], array() );
 	$assert( $expected, $called, $label . ': nothing is left for A' );
 }
+$split = static function ( array $to ) use ( &$called, &$held, &$queue, $run, $chat, $mention, $ends ): array {
+	$called = array();
+	$queue = array( 'bot-a', 'bot-b', 'bot-c' );
+	$run( 'chat', $chat + array( 'message' => 'split this', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+	$ends( $held['bot-a'], $to );
+	return $held;
+};
+$parts = $split( array( 'bot-b', 'bot-c' ) );
+$together = static function ( array $ended ) use ( &$parts, $ends ): void {
+	if ( $ended['run_id'] === $parts['bot-c']['run_id'] ) {
+		$ends( $parts['bot-b'], array( 'bot-a' ) );
+	}
+};
+add_action( 'agents_chat_run_terminal', $together );
+$ends( $parts['bot-c'], array( 'bot-a' ) );
+$ends( $held['bot-a'], array() );
+$assert( array( 'bot-a', 'bot-b', 'bot-c', 'bot-a' ), $called, 'A sums up once when both end at the same time' );
+
+$queue = array( 'bot-c' );
+$run( 'chat', $chat + array( 'message' => 'C is busy', 'mentions' => array( $mention( 'bot-c' ) ) ) );
+$busy = $held['bot-c'];
+$parts = $split( array( 'bot-b', 'bot-c' ) );
+$ends( $parts['bot-b'], array( 'bot-a' ) );
+$ends( $busy, array() );
+$assert( array( 'bot-a', 'bot-b', 'bot-c' ), $called, 'A also waits for an agent that was busy when it called on it' );
+$ends( $held['bot-c'], array( 'bot-a' ) );
+$ends( $held['bot-a'], array() );
+$assert( array( 'bot-a', 'bot-b', 'bot-c', 'bot-a' ), $called, 'and then sums up once' );
+
+$parts = $split( array( 'bot-b', 'bot-c' ) );
+$full = static fn () => 0;
+add_filter( 'agents_chat_pending_message_limit', $full, 20 );
+$ends( $parts['bot-b'], array( 'bot-a' ) );
+$assert( array( 'bot-a', 'bot-b', 'bot-c', 'bot-a' ), $called, 'A is called right away when no more turns can wait' );
+remove_filter( 'agents_chat_pending_message_limit', $full, 20 );
+$ends( $held['bot-a'], array() );
+$ends( $parts['bot-c'], array() );
+
 $run( 'chat', $chat + array( 'message' => 'split again', 'mentions' => array( $mention( 'bot-a' ) ) ) );
 $ends( $held['bot-a'], array( 'bot-b' ) );
 $called = array();

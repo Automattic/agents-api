@@ -392,7 +392,24 @@ class WP_Agent_Chat_Run_Control {
 							$pending['entry']['input']['session_id'] = $target;
 						}
 					}
-					$active = self::active_session_claim( $state['runs'], $session_id, $run_id, self::run_agent( array( 'metadata' => $metadata ) ), self::int_value( $metadata['hops'] ?? 0 ) > 0 );
+					$agent       = self::run_agent( array( 'metadata' => $metadata ) );
+					$called_back = null !== $pending && self::int_value( $metadata['hops'] ?? 0 ) > 0;
+					$active      = self::active_session_claim( $state['runs'], $session_id, $run_id, $agent );
+					if ( $called_back ) {
+						if ( self::has_heard( $state['runs'], $session_id, $agent, self::string_value( $metadata['called_by_run'] ?? '' ) ) ) {
+							return array(
+								'state'  => $state,
+								'result' => array(
+									'session_id'       => $session_id,
+									'queued'           => true,
+									'already_heard'    => true,
+									'message_appended' => true,
+									'responders'       => array(),
+								),
+							);
+						}
+						$active ??= self::called_run( $state['runs'], $session_id, $agent, $cap );
+					}
 					if ( '' !== $claim_token && null !== $active ) {
 						return self::enqueue_routed_message( $state, $active, $run_id, $session_id, $canonical_owner, $pending, $cap, $defer );
 					}
@@ -413,6 +430,9 @@ class WP_Agent_Chat_Run_Control {
 						'_owner'       => $canonical_owner,
 						'_claim_token' => $claim_token,
 					);
+					if ( self::int_value( $metadata['hops'] ?? 0 ) > 0 ) {
+						$run['_heard'] = self::ended_calls( $state['runs'], $session_id, self::run_agent( $run ) );
+					}
 					if ( $lease > 0 ) {
 						$run['_lease_seconds'] = $lease;
 						$run['_lease_until']   = time() + $lease;
@@ -1591,20 +1611,18 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * The active run that this agent has to wait for: its own, or one it called
-	 * on when $called_back, so it hears from all of those agents at once.
+	 * The active run that this agent has to wait for.
 	 *
 	 * @param array<string,array<string,mixed>> $runs Workspace runs.
 	 */
-	private static function active_session_claim( array $runs, string $session_id, string $run_id, string $agent, bool $called_back = false ): ?string {
+	private static function active_session_claim( array $runs, string $session_id, string $run_id, string $agent ): ?string {
 		foreach ( $runs as $id => $run ) {
-			$other    = self::run_agent( $run );
-			$status   = $run['status'] ?? null;
-			$metadata = $run['metadata'] ?? null;
-			$reports  = $called_back && is_array( $metadata ) && ( $metadata['called_by'] ?? null ) === $agent;
-			if ( '' !== $agent && '' !== $other && $agent !== $other && ! $reports ) {
+			$other = self::run_agent( $run );
+			if ( '' !== $agent && '' !== $other && $agent !== $other ) {
 				continue;
 			}
+			$status   = $run['status'] ?? null;
+			$metadata = $run['metadata'] ?? null;
 			$active   = in_array( $status, array( self::STATUS_RUNNING, self::STATUS_CANCELLING ), true )
 				|| ( is_array( $metadata ) && ! empty( $metadata['routed_turn'] ) && ! self::has_let_go( $status ) );
 			if ( $active && (string) $id !== $run_id && ( $run['session_id'] ?? null ) === $session_id && ! empty( $run['_claim_token'] ) ) {
@@ -1612,6 +1630,52 @@ class WP_Agent_Chat_Run_Control {
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * The run that an agent which is called back waits for: one with a turn that this agent called on,
+	 * now or next. The agent then hears from all of them at once. A run that can't hold more turns doesn't count.
+	 *
+	 * @param array<string,array<string,mixed>> $runs Workspace runs.
+	 */
+	private static function called_run( array $runs, string $session_id, string $agent, int $cap ): ?string {
+		foreach ( $runs as $id => $run ) {
+			$waiting = is_array( $run['_waiting_turns'] ?? null ) ? $run['_waiting_turns'] : array();
+			if ( ( $run['session_id'] ?? null ) !== $session_id || self::has_let_go( $run['status'] ?? null ) || empty( $run['_claim_token'] ) || count( $waiting ) >= $cap ) {
+				continue;
+			}
+			$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
+			$callers  = array_column( array_filter( array_column( $waiting, 'turn' ), 'is_array' ), 'caller' );
+			if ( ( $metadata['called_by'] ?? null ) === $agent || in_array( $agent, $callers, true ) ) {
+				return (string) $id;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * The ended runs that this agent called on. A turn that starts now reads their replies.
+	 *
+	 * @param array<string,array<string,mixed>> $runs Workspace runs.
+	 * @return list<string> Run IDs.
+	 */
+	private static function ended_calls( array $runs, string $session_id, string $agent ): array {
+		$ended = array_filter( $runs, static fn( array $run ): bool => ( $run['session_id'] ?? null ) === $session_id && self::is_terminal_status( $run['status'] ?? null ) && is_array( $run['metadata'] ?? null ) && ( $run['metadata']['called_by'] ?? null ) === $agent );
+		return array_map( 'strval', array_keys( $ended ) );
+	}
+
+	/**
+	 * Whether an agent was already called back after this run ended, for example by a run that ended at the same time.
+	 *
+	 * @param array<string,array<string,mixed>> $runs Workspace runs.
+	 */
+	private static function has_heard( array $runs, string $session_id, string $agent, string $run_id ): bool {
+		foreach ( $runs as $run ) {
+			if ( ( $run['session_id'] ?? null ) === $session_id && self::run_agent( $run ) === $agent && in_array( $run_id, is_array( $run['_heard'] ?? null ) ? $run['_heard'] : array(), true ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static function transcript_write_failed(): \WP_Error {
