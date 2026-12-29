@@ -7,20 +7,11 @@
 
 namespace AgentsAPI\AI\Connectors;
 
-use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
-use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
-use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
-use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
-use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 
 use function AgentsAPI\Core\Database\Chat\agents_channel_object_schema;
-use function AgentsAPI\Core\Database\Chat\agents_conversation_session_owner_allowed;
-use function AgentsAPI\Core\Database\Chat\agents_conversation_session_owner_forbidden;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_row_owner;
-use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_session_matches_owner;
-use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_session_matches_workspace;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -61,7 +52,7 @@ add_action( 'wp_abilities_api_init', static function (): void {
 				'items' => array( 'type' => 'object' ),
 			),
 		), array( 'session_id', 'message_id', 'responders' ) ),
-		'permission_callback' => static fn(): bool => null !== WP_Agent_Ability_Dispatcher::current_chat_claim(),
+		'permission_callback' => __NAMESPACE__ . '\\agents_chat_send_permission',
 		'execute_callback'    => __NAMESPACE__ . '\\agents_send_message',
 		'meta'                => array( 'annotations' => array( 'idempotent' => true ) ),
 	) );
@@ -72,43 +63,16 @@ add_action( 'wp_abilities_api_init', static function (): void {
  * @return array<string,mixed>|\WP_Error
  */
 function agents_send_message( array $input ): array|\WP_Error {
-	$claim = WP_Agent_Ability_Dispatcher::current_chat_claim();
-	$call  = WP_Agent_Ability_Dispatcher::current_model_call();
-	if ( null === $claim || null === $call || ( $input['run_id'] ?? null ) !== $claim['run_id'] ) {
-		return new \WP_Error( 'agents_send_run_forbidden', 'A runtime-bound turn is required.', array( 'status' => 403 ) );
-	}
-	$workspace = $claim['workspace'] ?? agents_a2a_site_workspace();
-	if ( $workspace->to_array() !== agents_a2a_site_workspace()->to_array() ) {
-		return new \WP_Error( 'agents_send_invalid_workspace', 'Send only supports the current site.' );
-	}
-	$sender = WP_Agent_Chat_Run_Control::send_source( $claim['run_id'], $claim['token'], $call['agent'], $claim['workspace'] );
-	if ( is_wp_error( $sender ) ) {
-		return $sender;
-	}
-	$previous_user = get_current_user_id();
-	try {
-		$context = agents_chat_restore_routing_source( $sender['source'] );
-		$person  = $context['principal'] ?? null;
-		if ( null === $person ) {
-			return new \WP_Error( 'agents_send_no_person', 'This turn has no asking person who can read the site.' );
-		}
-		return \WP_Agent_Capability_Scope::run( $person->capability_ceiling, static fn() => agents_send_message_to_target( $input, $sender, $person, $claim ) );
-	} finally {
-		wp_set_current_user( $previous_user );
-	}
+	return agents_chat_with_send_source( static fn( array $source ) => agents_send_message_to_target( $input, $source ), $input );
 }
 
 /**
  * @param array<string,mixed> $input Ability input.
- * @param array{session_id:string,agent:string,hops:int,chain:string,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}} $sender Stored sender facts.
- * @param \AgentsAPI\AI\WP_Agent_Execution_Principal $person Original asking person.
- * @param array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope} $claim Bound run.
+ * @param array{sender:array{session_id:string,agent:string,hops:int,chain:string,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},person:\AgentsAPI\AI\WP_Agent_Execution_Principal,claim:array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope},workspace:\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,store:\AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store,channels:WP_Agent_Channel_Store} $source Trusted send context.
  * @return array<string,mixed>|\WP_Error
  */
-function agents_send_message_to_target( array $input, array $sender, \AgentsAPI\AI\WP_Agent_Execution_Principal $person, array $claim ): array|\WP_Error {
-	if ( ! WP_Agent_Channel_Owner_Access::is_site_user( $person ) ) {
-		return new \WP_Error( 'agents_send_no_person', 'This turn has no asking person who can read the site.' );
-	}
+function agents_send_message_to_target( array $input, array $source ): array|\WP_Error {
+	list( 'sender' => $sender, 'person' => $person, 'claim' => $claim, 'workspace' => $workspace, 'store' => $store, 'channels' => $channels ) = $source;
 	$id           = agents_chat_optional_string( $input['session_id'] ?? null );
 	$channel_id   = $input['channel_id'] ?? null;
 	$start_thread = true === ( $input['start_thread'] ?? false );
@@ -117,42 +81,24 @@ function agents_send_message_to_target( array $input, array $sender, \AgentsAPI\
 	if ( ( null === $id ) === ( null === $channel_id ) || ( null !== $channel_id && ( ! is_int( $channel_id ) || $channel_id < 1 ) ) || ( $start_thread && null === $channel_id ) || null === $message || null === $key || strlen( $key ) > 128 ) {
 		return new \WP_Error( 'agents_send_invalid_input', 'Send a message with an idempotency key to one session or channel. Only a channel target can start a thread.', array( 'status' => 400 ) );
 	}
-	$workspace = $claim['workspace'] ?? agents_a2a_site_workspace();
-	$store     = WP_Agent_Conversation_Sessions::get_store( array( 'principal' => $person ) );
-	$channels  = WP_Agent_Channel_Owner_Access::store();
-	if ( ! $store instanceof WP_Agent_Table_Conversation_Store || null === $channels || ! WP_Agent_Conversation_Member_Store::enabled() ) {
-		return new \WP_Error( 'agents_send_store_unavailable', 'Send requires the built-in channel stores.' );
-	}
-	$origin       = $store->get_session( $sender['session_id'], false );
-	$origin_owner = null === $origin ? null : agents_conversation_sessions_row_owner( $origin );
-	if ( null === $origin || null === $origin_owner || ! agents_conversation_sessions_session_matches_workspace( $origin, $workspace ) || null === WP_Agent_Chat_Run_Control::get_run( $claim['run_id'], $claim['workspace'], $origin_owner ) ) {
-		return new \WP_Error( 'agents_send_run_forbidden', 'The calling turn has no conversation on this site.', array( 'status' => 403 ) );
-	}
 	$session = null === $id ? null : $store->get_session( $id, false );
 	$owner   = null === $channel_id ? agents_conversation_sessions_row_owner( $session ?? array() ) : array(
 		'type' => 'channel',
 		'key'  => (string) $channel_id,
 	);
 	$channel = 'channel' === ( $owner['type'] ?? null ) ? $channels->get_channel( (int) $owner['key'] ) : null;
-	if ( null === $owner || null === $channel || '' !== $channel['connector'] || array() !== WP_Agent_Channel_Store::direct_pair( $channel ) || ( null !== $id && ( null === $session || ! agents_conversation_sessions_session_matches_workspace( $session, $workspace ) ) ) ) {
-		return new \WP_Error( 'agents_send_invalid_target', 'The target must be a native channel or channel conversation on this site.', array( 'status' => 400 ) );
+	if ( null === $owner || null === $channel ) {
+		return agents_chat_send_invalid_target();
 	}
 	if ( null === $id ) {
 		$id      = agents_chat_optional_string( $channel['main_session_id'] ?? null );
 		$session = null === $id ? null : $store->get_session( $id, false );
 	}
-	if ( null !== $session && ( ! agents_conversation_sessions_session_matches_owner( $session, $owner ) || ! agents_conversation_sessions_session_matches_workspace( $session, $workspace ) ) ) {
-		return new \WP_Error( 'agents_send_invalid_target', 'The target conversation does not belong to this channel on this site.' );
+	$allowed = agents_chat_send_target( $person, $sender['agent'], $workspace, $owner, $channel, $id, $session );
+	if ( is_wp_error( $allowed ) ) {
+		return $allowed;
 	}
-	$members = new WP_Agent_Conversation_Member_Store();
-	$roster  = $members->maybe_install_schema() ? $members->resolve( WP_Agent_Conversation_Member_Store::scopes( $owner, $id ?? '' ), agents_chat_optional_string( $session['agent_slug'] ?? null ) ?? '' ) : null;
-	if ( ! agents_conversation_session_owner_allowed( $person, $owner, 'append', $session ) || ! in_array( 'agent:' . $sender['agent'], array_column( $roster ?? array(), 'member' ), true ) ) {
-		return agents_conversation_session_owner_forbidden( 'channel' );
-	}
-	$routing_input = array(
-		'agent'      => '',
-		'session_id' => $id,
-	) + $sender['source']['input'];
+	$routing_input = agents_chat_send_routing_input( $sender['source']['input'], $id );
 	$mentions      = agents_chat_mentions( $input['mentions'] ?? null );
 	foreach ( $mentions as $mention ) {
 		if ( 'agent' === $mention['type'] && ! agents_chat_sender_can_chat( $mention['id'], $routing_input ) ) {

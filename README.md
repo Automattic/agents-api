@@ -34,6 +34,7 @@ Agents API sits between tool/action discovery and product-specific automation. I
 - Opt-in mediated tool result truncation for oversized transcript payloads.
 - Opt-in between-turn interrupt sources for cancel, redirect, or additional instruction messages.
 - Canonical chat run-control contracts for run IDs, run status, best-effort cancellation, and queued messages.
+- Runtime-bound `agents/send-message` and [`agents/list-send-targets`](docs/default-stores-companion.md#discover-where-an-agent-can-send) abilities for native channels and threads.
 - Canonical ability discovery and dispatch meta-abilities for large tool surfaces.
 - Agent package and package-artifact contracts.
 - Shared `wp_guideline` / `wp_guideline_type` storage substrate polyfill when Core/Gutenberg do not provide it.
