@@ -194,8 +194,8 @@ main conversation’s page that has a thread. The summary has `session_id`,
 `title`, `message_count`, and `last_activity_at`. Both this summary and native
 channel thread listings also return:
 
-- `last_message`: the latest text reply’s `role`, `author`, plain-text `preview`
-  (up to 200 characters), and `created_gmt`. It is `null` if there is no text
+- `last_message`: the latest text reply’s `message_id`, `role`, `author`, plain-text
+  `preview` (up to 200 characters), and `created_gmt`. It is `null` if there is no text
   reply. The copied original is never the preview.
 - `participants`: up to five distinct people or agents who wrote text in the thread,
   latest first. The original author counts; tool calls and other non-text items do not.
@@ -286,6 +286,10 @@ list just the threads you follow, newest activity first. `limit` and `offset`
 apply after filtering. Posting updates `last_activity_at`; following and
 reading do not. Following does not change membership or access. If you lose
 access to the channel, its threads no longer appear in your list.
+
+Each thread in a `followed_only` list also has `active_agents` and `next_agents`,
+as in `agents/get-conversation-session`. When both are empty, an agent’s
+`last_message` is finished, so a client can alert people about it.
 
 #### Find conversations shared directly with you
 

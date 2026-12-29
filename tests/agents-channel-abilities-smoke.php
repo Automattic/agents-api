@@ -1092,6 +1092,17 @@ $GLOBALS['channel_smoke_user'] = 2;
 $assert( array( false ), array_column( $run( 'list-conversation-sessions', $follow_owner )['sessions'], 'is_following' ), 'a reader does not automatically follow' );
 $run( 'chat', $target + array( 'message' => 'First post by Bob' ) );
 $assert( array( $starter ), $followed_ids(), 'posting through chat follows the thread' );
+// A followed thread tells a finished reply from one still being written.
+$runs = AgentsAPI\AI\WP_Agent_Chat_Run_Control::class;
+$runs::start_run( 'followed-run', $starter, array( 'agent' => 'bot-a' ), null, $follow_owner['session_owner'] );
+$transcripts->append_messages( $starter, array( array( 'id' => 'followed-reply', 'role' => 'assistant', 'content' => 'Working on', 'metadata' => array( 'agent_slug' => 'bot-a' ) ) ) );
+$followed_state = static function () use ( $run, $follow_only ): array {
+	$row = $run( 'list-conversation-sessions', $follow_only )['sessions'][0];
+	return array( $row['last_message']['message_id'], $row['active_agents'], $row['next_agents'] );
+};
+$assert( array( 'followed-reply', array( 'bot-a' ), array() ), $followed_state(), 'the list names the latest reply and the agent still working' );
+$runs::finish_run( 'followed-run', 'completed' );
+$assert( array( 'followed-reply', array(), array() ), $followed_state(), 'nobody is working once the reply is finished' );
 $GLOBALS['channel_smoke_user'] = 3;
 $assert( array(), $followed_ids(), 'an uninvolved member still follows nothing' );
 $GLOBALS['channel_smoke_user'] = 1;

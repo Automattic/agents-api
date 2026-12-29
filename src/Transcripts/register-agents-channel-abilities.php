@@ -322,8 +322,9 @@ function agents_thread_detail_properties(): array {
 	return array(
 		'last_message' => array(
 			'type'       => array( 'object', 'null' ),
-			'required'   => array( 'role', 'author', 'preview', 'created_gmt' ),
+			'required'   => array( 'message_id', 'role', 'author', 'preview', 'created_gmt' ),
 			'properties' => array(
+				'message_id'  => array( 'type' => 'string' ),
 				'role'        => array( 'type' => 'string' ),
 				'author'      => $author,
 				'preview'     => array(
