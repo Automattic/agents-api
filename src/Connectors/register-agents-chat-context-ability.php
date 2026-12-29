@@ -69,7 +69,8 @@ add_action(
 				'meta'                => array(
 					'show_in_rest' => true,
 					'annotations'  => array(
-						'readonly'   => true,
+						// Use POST so a run claim never appears in the URL.
+						'readonly'   => false,
 						'idempotent' => true,
 					),
 				),
