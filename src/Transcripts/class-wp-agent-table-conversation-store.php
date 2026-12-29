@@ -2102,6 +2102,38 @@ KEY user_id (user_id,following)
 		return true;
 	}
 
+	/**
+	 * Replace one stored message, leaving every other row to its own writer.
+	 *
+	 * @param array<string,mixed> $message Canonical message with the ID it was stored under.
+	 */
+	public function update_message( string $session_id, array $message ): bool {
+		$columns = array();
+		foreach ( array( 'content', 'payload', 'metadata' ) as $part ) {
+			$columns[] = wp_json_encode( $message[ $part ] ?? null, JSON_PRESERVE_ZERO_FRACTION );
+		}
+		$columns[] = wp_json_encode( $message, JSON_PRESERVE_ZERO_FRACTION );
+		$item_id   = self::string_value( $message['id'] ?? '' );
+		if ( '' === $item_id || in_array( false, $columns, true ) ) {
+			return false;
+		}
+		return $this->transaction(
+			function () use ( $session_id, $message, $columns, $item_id ): bool {
+				$row = $this->lock_transcript_row( $session_id );
+				if ( null === $row ) {
+					return false;
+				}
+				if ( '' !== self::string_value( $row['messages'] ?? '' ) && false !== get_option( self::ROW_MIGRATION_OPTION ) && ! $this->convert_legacy_row( $row ) ) {
+					return false;
+				}
+				$db = $this->db();
+				$id = self::int_value( $row['id'] );
+				return false !== $this->execute( $db->prepare( 'UPDATE %i SET role = %s, type = %s, content = %s, payload = %s, metadata = %s, envelope = %s WHERE session_id = %d AND item_id = %s', $this->messages_table_name(), self::string_value( $message['role'] ?? '' ), self::string_value( $message['type'] ?? '' ), ...array( ...$columns, $id, $item_id ) ) )
+					&& false !== $this->execute( $db->prepare( 'UPDATE %i SET updated_gmt = %s WHERE id = %d', $this->table_name(), self::now(), $id ) );
+			}
+		);
+	}
+
 	/** Check the old boundary for the growing whole-transcript path with one indexed lookup. */
 	private function matches_transcript_boundary( int $id, int $count, mixed $incoming ): bool {
 		$db  = $this->db();

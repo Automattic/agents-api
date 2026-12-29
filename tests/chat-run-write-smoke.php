@@ -241,10 +241,10 @@ $GLOBALS['__agents_api_smoke_caps']['manage_options'] = true;
 $observed = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
 agents_api_smoke_assert_equals( 'running', $observed['status'] ?? null, 'accepted-pending run stays open (not terminalized by dispatch)', $failures, $passes );
 $contending_turn = AgentsAPI\AI\Connectors\agents_chat_run_claimed(
-	array( 'agent' => 'next-agent', 'session_id' => 'session-ext', 'message' => 'Wait for the previous turn' ),
+	array( 'agent' => 'demo-agent', 'session_id' => 'session-ext', 'message' => 'Wait for the previous turn' ),
 	static fn() => throw new LogicException( 'A second handler must not run before the pending turn finishes.' )
 );
-agents_api_smoke_assert_equals( 'agents_chat_run_session_busy', $contending_turn instanceof WP_Error ? $contending_turn->get_error_code() : null, 'a pending external turn keeps another agent from starting in the session', $failures, $passes );
+agents_api_smoke_assert_equals( 'agents_chat_run_session_busy', $contending_turn instanceof WP_Error ? $contending_turn->get_error_code() : null, 'a pending external turn keeps the same agent from starting again in the session', $failures, $passes );
 
 // --- Claim-bound authorization ----------------------------------------------
 $permission = 'AgentsAPI\AI\Connectors\agents_chat_run_write_claim_permission';

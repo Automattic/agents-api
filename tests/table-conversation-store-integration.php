@@ -376,6 +376,23 @@ $expired_race = integration_pair(
 );
 integration_assert( 1 === count( array_filter( array_column( $expired_race, 'token' ) ) ), 'two connections racing to reclaim an expired lock: exactly one wins' );
 
+$shared_id = $store->create_session( $workspace, 7 );
+$store->append_messages( $shared_id, array( array( 'id' => 'draft', 'role' => 'assistant', 'content' => 'Draft' ) ) );
+$shared = integration_pair(
+	static function ( int $index ) use ( $shared_id ): array {
+		$child_store = new WP_Agent_Table_Conversation_Store( integration_connection() );
+		$written     = 0;
+		for ( $step = 1; $step <= 50; ++$step ) {
+			$written += (int) ( 0 === $index
+				? $child_store->update_message( $shared_id, array( 'id' => 'draft', 'role' => 'assistant', 'content' => 'Edit ' . $step ) )
+				: $child_store->append_messages( $shared_id, array( array( 'id' => 'reply-' . $step, 'role' => 'assistant', 'content' => 'Reply ' . $step ) ) ) );
+		}
+		return array( 'written' => $written );
+	}
+);
+$shared_messages = $store->get_session( $shared_id )['messages'];
+integration_assert( array( 50, 50 ) === array_column( $shared, 'written' ) && 51 === count( $shared_messages ) && 'Edit 50' === $shared_messages[0]['content'], 'one agent editing its reply keeps every reply another agent adds meanwhile' );
+
 $thread_owner = array( 'type' => 'channel', 'key' => '7' );
 $thread_main  = $store->create_session_for_owner( $workspace, $thread_owner );
 integration_assert( $store->append_messages( $thread_main, array( array( 'id' => 'start', 'role' => 'user', 'content' => 'Start here' ) ) ), 'seed a message to start a thread from' );
