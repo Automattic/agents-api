@@ -616,6 +616,7 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 | `agents/create-conversation-session` | Create an empty session for the current principal. |
 | `agents/update-conversation-session-title` | Update the stored display title. |
 | `agents/delete-conversation-session` | Idempotently delete the session. |
+| `agents/upload-file` | Save a file to the Media Library as the signed-in user with `upload_files` and return attachment metadata and a URL accessible to anyone who has it. See [External Clients](external-clients.md#upload-a-conversation-file). |
 
 The backing store is resolved through `WP_Agent_Conversation_Sessions::get_store()`, which accepts a direct `conversation_store` context value or the `wp_agent_conversation_store` filter. This keeps the contract storage-neutral: runtimes can use posts, custom tables, remote stores, files, or in-memory fakes as long as they implement the interface.
 

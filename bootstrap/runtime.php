@@ -41,6 +41,7 @@ require_once $agents_api_root . 'src/Transcripts/register-agents-channel-abiliti
 require_once $agents_api_root . 'src/Transcripts/register-agents-member-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-pause-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-invite-abilities.php';
+require_once $agents_api_root . 'src/Transcripts/register-agents-upload-file-ability.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-invite-page.php';
 require_once $agents_api_root . 'src/Abilities/functions-ability-dispatch.php';
 require_once $agents_api_root . 'src/Tools/register-agent-ability-meta-abilities.php';
