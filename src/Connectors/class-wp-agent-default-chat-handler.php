@@ -452,11 +452,24 @@ class WP_Agent_Default_Chat_Handler {
 	 * @return array<int,array<string,mixed>>|\WP_Error
 	 */
 	public static function input_messages( array $input ) {
+		if ( ! agents_chat_turn_has_content( $input ) ) {
+			return new \WP_Error( 'agents_chat_empty_message', 'Supply non-empty text, attachments, or paired tool call/results.', array( 'status' => 400 ) );
+		}
+
 		$messages = array();
-		$message  = is_string( $input['message'] ?? null ) ? trim( $input['message'] ) : '';
-		if ( '' !== $message ) {
-			$mentions   = agents_chat_mentions( $input['mentions'] ?? null );
-			$messages[] = WP_Agent_Message::text( 'user', $message, array() === $mentions ? array() : array( 'mentions' => $mentions ) );
+		if ( agents_chat_turn_has_content( array_diff_key( $input, array( 'input_messages' => true ) ) ) ) {
+			$mentions = agents_chat_mentions( $input['mentions'] ?? null );
+			$text     = agents_chat_optional_string( $input['message'] ?? null ) ?? '';
+			$metadata = array() === $mentions ? array() : array( 'mentions' => $mentions );
+			if ( '' === $text ) {
+				$metadata['_agents_attachment_only'] = true;
+			}
+			$message     = WP_Agent_Message::text( 'user', $text, $metadata );
+			$attachments = WP_Agent_Message::url_attachments( $input['attachments'] ?? null );
+			if ( array() !== $attachments ) {
+				$message['attachments'] = $attachments;
+			}
+			$messages[] = $message;
 		}
 
 		if ( is_array( $input['input_messages'] ?? null ) && array() !== $input['input_messages'] ) {
@@ -476,10 +489,6 @@ class WP_Agent_Default_Chat_Handler {
 			foreach ( $typed_messages as $typed_message ) {
 				$messages[] = self::mark_inbound( $typed_message, WP_Agent_Message::INBOUND_UNVERIFIED );
 			}
-		}
-
-		if ( array() === $messages ) {
-			return new \WP_Error( 'agents_chat_empty_message', 'Message or input_messages must contain at least one message.', array( 'status' => 400 ) );
 		}
 
 		return $messages;

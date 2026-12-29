@@ -385,9 +385,6 @@ function agents_chat_route_message( array $input, array $context, array $routing
 		$owner             = $context['owner'];
 		$workspace         = $context['workspace'] ?? agents_a2a_site_workspace();
 		$created           = false;
-		if ( is_array( $input['attachments'] ?? null ) ) {
-			$messages[0]['attachments'] = $input['attachments'];
-		}
 		$pending['target'] = static function ( callable $defer ) use ( $store, $workspace, $owner, $id, $origin, $messages, $input, $send, $principal, &$created ): string|\WP_Error {
 			if ( ! WP_Agent_Conversation_Events::append( $store, $id, array_values( $messages ), array( 'run_id' => $input['run_id'] ), $defer, $owner ) ) {
 				return new \WP_Error( 'agents_chat_transcript_write_failed', 'The conversation store rejected the message.' );

@@ -310,6 +310,14 @@ If a runtime supports image attachments, advertise its MIME types with
 image MIME types, `WP_Agent`). Input file parts are forwarded as canonical
 attachments. Text is always advertised.
 
+Both send methods accept file-only turns. In A2A 1.0, use a part with `url`
+(or base64 `raw`) and optional `filename` and `mediaType`. In A2A 0.3, use
+`kind: "file"` with a `file` object containing `uri` (or base64 `bytes`) and
+optional `name` and `mimeType`. Use absolute HTTP(S) URLs. URL files are saved
+on the sender's message and returned as file parts in task and conversation
+history. Inline data is available to the receiving runtime for the live turn
+only; it is not saved or returned in history.
+
 #### A2A agent directory
 
 The well-known card defaults to the first human-facing agent in registration
@@ -429,7 +437,8 @@ unless it supplies its own or turns that off. The bundled table and posts stores
 custom stores implement that interface to support client-chosen ids.
 
 Call `GetTask` with `params: {"id":"<task-id>"}` on the same endpoint to
-recover current state and this run's agent replies in `history`. An unknown or
+recover current state, the sender's messages with URL files, and this run's
+agent replies in `history`. An unknown or
 unreadable task returns `TaskNotFoundError` (`-32001`). A queued runtime should
 return a canonical pending outcome, then append or update reply messages and
 set run status using the claim-bound chat-run write abilities. Task recovery is

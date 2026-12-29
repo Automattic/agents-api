@@ -253,8 +253,11 @@ abstract class WP_Agent_Connector {
 		}
 
 		$message_text = trim( $this->extract_message( $data ) );
-		if ( '' === $message_text ) {
-			return new WP_Error( 'empty_message', 'No message text to process.' );
+		if ( ! agents_chat_turn_has_content( array(
+			'message'     => $message_text,
+			'attachments' => '' === $message_text ? $this->extract_attachments( $data ) : array(),
+		) ) ) {
+			return new WP_Error( 'empty_message', 'No message text or attachments to process.' );
 		}
 
 		$this->session_id = $this->lookup_session_id();

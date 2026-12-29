@@ -443,7 +443,34 @@ class WP_Agent_Message {
 			}
 		}
 
+		$attachments = self::url_attachments( $source['attachments'] ?? null );
+		if ( array() !== $attachments ) {
+			$envelope['attachments'] = $attachments;
+		}
+
 		return $envelope;
+	}
+
+	/**
+	 * Project attachments to transcript-safe file references. Never copy inline data.
+	 *
+	 * @param mixed $attachments Attachments on a chat input or message.
+	 * @return list<array<string,string>> HTTP(S) file references.
+	 */
+	public static function url_attachments( mixed $attachments ): array {
+		$files = array();
+		foreach ( is_array( $attachments ) ? $attachments : array() as $attachment ) {
+			if ( ! is_array( $attachment ) ) {
+				continue;
+			}
+			$uri = $attachment['uri'] ?? $attachment['url'] ?? null;
+			if ( ! is_string( $uri ) || ! preg_match( '~^https?://~i', $uri ) || false === filter_var( $uri, FILTER_VALIDATE_URL ) ) {
+				continue;
+			}
+			$fields  = array( isset( $attachment['uri'] ) ? 'uri' : 'url', 'name', 'mimeType', 'filename', 'mediaType', 'mime', 'mime_type', 'type' );
+			$files[] = array_filter( array_intersect_key( $attachment, array_fill_keys( $fields, true ) ), 'is_string' );
+		}
+		return $files;
 	}
 
 	/**
