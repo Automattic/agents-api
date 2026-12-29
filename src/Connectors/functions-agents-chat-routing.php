@@ -677,7 +677,7 @@ function agents_chat_reply_turns( array $input, array $context, array $turn ): a
 		}
 	}
 	// The router applies each member's `agents` policy and stops the chain at the hop limit.
-	$plan = agents_chat_response_plan( $input, $routing, array(
+	$plan  = agents_chat_response_plan( $input, $routing, array(
 		'author'    => 'agent:' . $turn['agent_slug'],
 		'mentions'  => $mentions,
 		'hops'      => $turn['depth'],
