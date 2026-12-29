@@ -1522,6 +1522,17 @@ $assert( 'Ability permission denied.', $cli_error, 'denied CLI update reports th
 $context_cli( array(), $cli_context );
 $assert( false, str_contains( json_decode( WP_CLI::$output, true )['text'], 'Response settings for' ), 'a read-only member does not see the settings section' );
 
+// The access listed with each channel matches what the write abilities allow.
+$viewer_access = static fn( int $id, array $caller = array() ): ?array => array_column( $run( 'list-channels', $caller )['channels'], 'viewer_access', 'id' )[ $id ];
+$access_of     = static fn( int $user, bool $update, bool $delete, bool $leave ): array => array( 'member' => 'user:' . $user, 'can_update' => $update, 'can_delete' => $delete, 'can_leave' => $leave );
+$assert( $access_of( 2, false, false, true ), $viewer_access( $native['id'] ), 'a member can only leave' );
+$assert( $access_of( 2, false, false, true ), $run( 'get-channel', array( 'id' => $native['id'] ) )['channel']['viewer_access'], 'reading one channel gives the same access as listing it' );
+$assert( $access_of( 2, false, false, false ), $viewer_access( $channel['id'] ), 'a bridged channel cannot be left' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( $access_of( 1, true, true, true ), $viewer_access( $native['id'] ), 'the creator can change, delete and leave' );
+$assert( null, $run( 'get-channel', $bot_a + array( 'id' => $channel['id'] ) )['channel']['viewer_access'], 'an agent token gets no personal access' );
+$GLOBALS['channel_smoke_user'] = 2;
+
 $leave = $native_scope + array( 'operation' => 'remove', 'member' => 'user:2' );
 $member_execute = $GLOBALS['channel_smoke_abilities']['agents/update-member']['execute_callback'];
 $remove_other = $native_scope + array( 'operation' => 'remove', 'member' => 'user:1' );
@@ -1629,6 +1640,7 @@ $bob_display    = array( 'member' => 'user:2', 'name' => 'Bob', 'avatar_url' => 
 $alice_display  = array( 'member' => 'user:1', 'name' => 'Person 1', 'avatar_url' => 'https://avatars.test/1' );
 $listed = array_column( $run( 'list-channels' )['channels'], null, 'id' );
 $assert( array( $bob_display, $bob_display, $bob_display ), array( $between_people['direct_member'], $listed[ $between_people['id'] ]['direct_member'], $run( 'get-channel', $direct_input )['channel']['direct_member'] ), 'the opener sees the other person in all results' );
+$assert( $access_of( 1, false, false, false ), $between_people['viewer_access'], 'a direct channel between people is fixed' );
 $assert( 'agents_direct_channel_delete_forbidden', $run( 'delete-channel', $direct_input ), 'the opener cannot delete a direct channel between people' );
 $direct_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $between_people['id'] ) );
 $direct_main  = $run( 'create-conversation-session', $direct_owner + array( 'main' => true ) )['session']['session_id'];
@@ -1656,6 +1668,7 @@ $assert( 'permission_denied', $run( 'open-direct-channel', array( 'member' => 'u
 $GLOBALS['channel_smoke_user'] = 2;
 $with_agent = $run( 'open-direct-channel', array( 'member' => 'agent:bot-a' ) )['channel'];
 $assert( array( 'member' => 'agent:bot-a', 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a' ), $with_agent['direct_member'], 'the person sees the paired agent' );
+$assert( $access_of( 2, false, true, false ), $with_agent['viewer_access'], 'a direct channel with an agent can be deleted' );
 $agent_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $with_agent['id'] ) );
 $agent_main  = $run( 'create-conversation-session', $agent_owner + array( 'main' => true ) )['session']['session_id'];
 $called      = array();

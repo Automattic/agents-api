@@ -79,6 +79,27 @@ add_action(
 					),
 					array( 'type' => array( 'object', 'null' ) )
 				),
+				'viewer_access'     => array_replace(
+					agents_channel_object_schema(
+						array(
+							'member'     => $member,
+							'can_update' => array(
+								'type'        => 'boolean',
+								'description' => 'Whether the caller can change the members and settings.',
+							),
+							'can_delete' => array( 'type' => 'boolean' ),
+							'can_leave'  => array(
+								'type'        => 'boolean',
+								'description' => 'Whether the caller can remove themselves as a member.',
+							),
+						),
+						array( 'member', 'can_update', 'can_delete', 'can_leave' )
+					),
+					array(
+						'type'        => array( 'object', 'null' ),
+						'description' => 'What the signed-in caller can do with the channel. Null for agent tokens. Returned when listing, reading or opening a channel.',
+					)
+				),
 				'metadata'          => $metadata,
 				'last_activity_gmt' => array( 'type' => array( 'string', 'null' ) ),
 				'main_activity_gmt' => array(
@@ -573,11 +594,12 @@ function agents_open_direct_channel_permission( array $input ): bool {
  * @return array{channel:array<string,mixed>}|\WP_Error
  */
 function agents_open_direct_channel( array $input ): array|\WP_Error {
-	if ( ! agents_open_direct_channel_permission( $input ) ) {
+	$principal = agents_conversation_sessions_principal( $input );
+	if ( null === $principal || ! agents_open_direct_channel_permission( $input ) ) {
 		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
 	}
-	$self   = 'user:' . get_current_user_id();
-	$member = agents_conversation_sessions_string_value( $input['member'] ?? '' );
+	$self      = 'user:' . get_current_user_id();
+	$member    = agents_conversation_sessions_string_value( $input['member'] ?? '' );
 	if ( ! WP_Agent_Response_Policy::is_member( $member ) || $member === $self ) {
 		return new \WP_Error( 'agents_direct_channel_invalid_member', 'Choose a person or agent other than yourself.', array( 'status' => 400 ) );
 	}
@@ -599,7 +621,7 @@ function agents_open_direct_channel( array $input ): array|\WP_Error {
 	$channel = $store->open_direct_channel( $self, $member );
 	return null === $channel
 		? new \WP_Error( 'agents_channel_record_failed', 'The direct channel and its members could not be saved.' )
-		: array( 'channel' => agents_channel_display_rows( array( $channel ), $self )[0] );
+		: array( 'channel' => agents_channel_display_rows( array( $channel ), $principal, $input )[0] );
 }
 
 /**
@@ -765,7 +787,7 @@ function agents_list_channels( array $input ) {
 	$limit  = max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 50 ) ) );
 	$rows   = $store->list_channels( $ids, $cursor, $limit + 1, $slug );
 	return array(
-		'channels'    => agents_channel_display_rows( array_slice( $rows, 0, $limit ), null === $slug ? 'user:' . $principal->acting_user_id : 'agent:' . $slug ),
+		'channels'    => agents_channel_display_rows( array_slice( $rows, 0, $limit ), $principal, $input ),
 		'next_cursor' => count( $rows ) > $limit ? $cursor + $limit : null,
 	);
 }
@@ -784,20 +806,23 @@ function agents_get_channel( array $input ) {
 		return agents_conversation_session_owner_forbidden( $owner['type'] );
 	}
 	$channel = WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $owner['key'] );
-	$slug    = WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
 	return null === $channel ? new \WP_Error( 'agents_channel_not_found', 'Channel not found.', array( 'status' => 404 ) ) : array(
-		'channel' => agents_channel_display_rows( array( $channel ), null === $slug ? 'user:' . $principal->acting_user_id : 'agent:' . $slug )[0],
+		'channel' => agents_channel_display_rows( array( $channel ), $principal, $input )[0],
 	);
 }
 
 /**
  * Add viewer-specific display details, loading user records in a batch for a page.
  *
- * @param list<array<string,mixed>> $rows Readable channels.
- * @param string                    $viewer Member identity of the caller.
+ * @param list<array<string,mixed>>   $rows      Readable channels.
+ * @param WP_Agent_Execution_Principal $principal Caller.
+ * @param array<string,mixed>          $input     Ability input that identified the caller.
  * @return list<array<string,mixed>>
  */
-function agents_channel_display_rows( array $rows, string $viewer ): array {
+function agents_channel_display_rows( array $rows, WP_Agent_Execution_Principal $principal, array $input ): array {
+	$slug     = WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
+	$viewer   = null === $slug ? 'user:' . $principal->acting_user_id : 'agent:' . $slug;
+	$rows     = agents_channel_viewer_access( $rows, $principal, $input );
 	$others   = array();
 	$user_ids = array();
 	foreach ( $rows as $index => $row ) {
@@ -834,6 +859,50 @@ function agents_channel_display_rows( array $rows, string $viewer ): array {
 			'member'     => $other,
 			'name'       => $known ? agents_member_name( $other ) : '',
 			'avatar_url' => $known ? agents_member_avatar_url( $other ) : '',
+		);
+	}
+	return $rows;
+}
+
+/**
+ * Add what the signed-in caller can do with each channel, by the rules the write abilities apply.
+ *
+ * @param list<array<string,mixed>>   $rows      Readable channels.
+ * @param WP_Agent_Execution_Principal $principal Caller.
+ * @param array<string,mixed>          $input     Ability input that identified the caller.
+ * @return list<array<string,mixed>>
+ */
+function agents_channel_viewer_access( array $rows, WP_Agent_Execution_Principal $principal, array $input ): array {
+	$person = WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN !== $principal->auth_source && $principal->acting_user_id > 0;
+	$member = 'user:' . $principal->acting_user_id;
+	$store  = new WP_Agent_Conversation_Member_Store();
+	$ready  = WP_Agent_Conversation_Member_Store::enabled() && $store->maybe_install_schema();
+	$joined = $person && $ready ? $store->channel_ids_for_member( $member ) : array();
+	foreach ( $rows as $index => $row ) {
+		if ( ! $person ) {
+			$rows[ $index ]['viewer_access'] = null;
+			continue;
+		}
+		$id      = agents_conversation_sessions_int_value( $row['id'] ?? 0 );
+		$allowed = agents_update_channel_permission( array( 'id' => $id ) + $input );
+		$leave   = array(
+			'scope'     => array(
+				'type' => WP_Agent_Channel_Owner_Access::OWNER_TYPE,
+				'id'   => $id,
+			),
+			'member'    => $member,
+			'operation' => 'remove',
+		);
+
+		$leaving = in_array( $id, $joined, true ) ? agents_member_scope( $leave + $input, true, false, true ) : null;
+		$pair    = WP_Agent_Channel_Store::direct_pair( $row );
+
+		$rows[ $index ]['viewer_access'] = array(
+			'member'     => $member,
+			'can_update' => $allowed && $ready && array() === $pair,
+			// A direct channel between two people can't be deleted. An agent sorts first in a pair.
+			'can_delete' => $allowed && '' === ( $row['connector'] ?? null ) && ( array() === $pair || str_starts_with( $pair[0], 'agent:' ) ),
+			'can_leave'  => is_array( $leaving ) && true === ( $leaving['leaving'] ?? false ),
 		);
 	}
 	return $rows;
