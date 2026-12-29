@@ -417,17 +417,19 @@ $called = array();
 $seen = array();
 $queue = false;
 $claim = null;
+$held = array();
 $judged_by = null;
 $reply_mentions = array();
-AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) use ( &$called, &$seen, &$queue, &$claim, &$reply_mentions, &$judged_by ): array {
+AgentsAPI\AI\Connectors\register_chat_handler( static function ( array $input ) use ( &$called, &$seen, &$queue, &$claim, &$held, &$reply_mentions, &$judged_by ): array {
 	$called[] = $input['agent'];
 	$seen[] = WP_Agent_Conversation_Sessions::get_store()->get_session( $input['session_id'] )['messages'];
 	if ( ! empty( $input['judge'] ) ) {
 		$judged_by = $input['judge_criteria'];
 		return array( 'session_id' => $input['session_id'], 'reply' => '', 'declined' => true );
 	}
-	if ( $queue && 'bot-a' === $input['agent'] ) {
+	if ( is_array( $queue ) ? in_array( $input['agent'], $queue, true ) : $queue && 'bot-a' === $input['agent'] ) {
 		$claim = $input;
+		$held[ $input['agent'] ] = $input;
 		if ( 'offline' === $queue ) {
 			wp_get_ability( 'agents/set-chat-run-status' )->execute( array( 'run_id' => $input['run_id'], 'claim_token' => $input['_agents_run_claim_token'], 'status' => 'waiting_for_agent' ) );
 		}
@@ -494,19 +496,20 @@ $called = array();
 $seen = array();
 $queue = true;
 $result = $run( 'chat', $chat + array( 'message' => 'async fan-out', 'mentions' => array_map( $mention, array( 'bot-a', 'bot-b' ) ) ) );
-$assert( array( 'bot-a' ), $called, 'B waits while A is queued' );
+$assert( array( 'bot-a', 'bot-b' ), $called, 'B answers while A is still working' );
 $working = static function () use ( $run, $routed ): array {
 	$session = $run( 'get-conversation-session', array( 'session_id' => $routed['session_id'] ) )['session'];
 	return array( $session['active_agents'], $session['next_agents'] );
 };
-$assert( array( array( 'bot-a' ), array( 'bot-b' ) ), $working(), 'readers see that A is working and B is next' );
-$assert( array( 'queued', 'queued' ), is_array( $result ) ? array_column( $result['responders'], 'status' ) : $result, 'reports both queued responders' );
+$assert( array( array( 'bot-a' ), array() ), $working(), 'readers see that A is working and nobody comes after it' );
+$assert( array( 'queued', 'completed' ), is_array( $result ) ? array_column( $result['responders'], 'status' ) : $result, 'reports how far each responder is' );
 $receipts = array();
 foreach ( array( 'm2', 'm3' ) as $text ) {
 	$receipts[] = $run( 'chat', $chat + array( 'message' => $text, 'mentions' => array( $mention( 'bot-a' ) ) ) );
 }
 $receipt = array( 'session_id' => $routed['session_id'], 'queued' => true, 'message_appended' => true, 'responders' => array() );
-$assert( array( $receipt, $receipt ), $receipts, 'busy routed chat accepts messages without starting responders' );
+$assert( array( $receipt, $receipt ), $receipts, 'messages for a busy agent are accepted without starting it again' );
+$assert( array( array( 'bot-a' ), array() ), $working(), 'an agent that is already working is not also next' );
 $stored = WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'];
 $tail = array_slice( $stored, -2 );
 $assert( array( 'm2', 'm3' ), array_column( $tail, 'content' ), 'queued messages are appended immediately in arrival order' );
@@ -522,10 +525,38 @@ if ( null !== $claim ) {
 	$queue = false;
 	$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
 	$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
-	$assert( array( 'bot-a', 'bot-b', 'bot-a' ), $called, 'B finishes the original chain, then A handles both queued messages once' );
-	$assert( 'Async A', isset( $seen[1] ) ? end( $seen[1] )['content'] : null, 'B sees A’s async reply' );
-	$assert( array( 'm2', 'm3', 'Async A', 'Reply from bot-b' ), array_slice( array_column( $seen[2] ?? array(), 'content' ), -4 ), 'coalesced A sees both queued messages and the preceding replies but not the rejected message' );
+	$assert( array( 'bot-a', 'bot-b', 'bot-a' ), $called, 'A handles both waiting messages in one turn' );
+	$assert( array( 'Reply from bot-b', 'm2', 'm3', 'Async A' ), array_slice( array_column( $seen[2] ?? array(), 'content' ), -4 ), 'that turn sees both messages and the replies so far, but not the rejected message' );
 }
+
+// Both runtimes hold their turn: the agents work side by side, and each keeps its own order.
+$called = array();
+$queue = array( 'bot-a', 'bot-b' );
+$result = $run( 'chat', $chat + array( 'message' => 'side by side', 'mentions' => array_map( $mention, array( 'bot-a', 'bot-b' ) ) ) );
+$pair = $held;
+$assert( array( array( 'bot-a', 'bot-b' ), array() ), $working(), 'both tagged agents work at the same time' );
+$assert( true, $run( 'chat', $chat + array( 'message' => 'one more for B', 'mentions' => array( $mention( 'bot-b' ) ) ) )['queued'] ?? false, 'a second message for B waits for B' );
+$queue = false;
+$write = static fn ( array $turn, string $ability, array $fields ) => $run( $ability, array( 'run_id' => $turn['run_id'], 'claim_token' => $turn['_agents_run_claim_token'] ) + $fields );
+$draft = $write( $pair['bot-a'], 'append-chat-run-messages', array( 'messages' => array( array( 'role' => 'assistant', 'content' => 'Draft from A' ) ) ) )['messages'][0]['id'];
+$write( $pair['bot-b'], 'append-chat-run-messages', array( 'messages' => array( array( 'role' => 'assistant', 'content' => 'Answer from B' ) ) ) );
+$write( $pair['bot-a'], 'update-chat-run-message', array( 'message_id' => $draft, 'message' => array( 'role' => 'assistant', 'content' => 'Answer from A' ) ) );
+$write( $pair['bot-b'], 'set-chat-run-status', array( 'status' => 'completed' ) );
+$assert( array( 'bot-a', 'bot-b', 'bot-b' ), $called, 'B goes on with its next message without waiting for A' );
+$assert( array( array( 'bot-a' ), array() ), $working(), 'A is still working' );
+$write( $pair['bot-a'], 'set-chat-run-status', array( 'status' => 'completed' ) );
+$assert( array( 'one more for B', 'Answer from A', 'Answer from B', 'Reply from bot-b' ), array_slice( array_column( WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'], 'content' ), -4 ), 'every reply is kept, including one written while another was being edited' );
+
+// Agents that nobody named still answer in turn, so each can see what was said before it.
+$run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'always' ) ) );
+$called = array();
+$queue = true;
+$run( 'chat', $chat + array( 'message' => 'anyone?' ) );
+$assert( array( array( 'bot-a' ), array( array( 'bot-a' ), array( 'bot-b' ) ) ), array( $called, $working() ), 'an unnamed B waits for A and is shown as next' );
+$queue = false;
+$write( $claim, 'set-chat-run-status', array( 'status' => 'completed' ) );
+$assert( array( 'bot-a', 'bot-b' ), $called, 'B follows A' );
+$run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'mention' ) ) );
 
 $called = array();
 $queue = true;
@@ -550,10 +581,10 @@ $queue = true;
 $run( 'chat', $chat + $ask_both + array( 'message' => 'to both' ) );
 $offline = $claim;
 $queue = false;
-$assert( array( 'bot-a' ), $called, 'B waits while A may still be working' );
+$assert( array( 'bot-a', 'bot-b' ), $called, 'B does not wait for A' );
 $assert( 'waiting_for_agent', $status( $offline, 'waiting_for_agent' )['status'] ?? null, 'the integration reports that A cannot be reached' );
 $status( $offline, 'waiting_for_agent' );
-$assert( array( 'bot-a', 'bot-b' ), $called, 'B takes its turn exactly once' );
+$assert( array( 'bot-a', 'bot-b' ), $called, 'reporting it does not start B again' );
 $assert( array( array(), array() ), $working(), 'an agent that cannot be reached is not shown as working' );
 $assert( 'waiting_for_agent', $run( 'get-chat-run', $of_run( $offline ) )['status'] ?? null, 'clients see that the run is waiting' );
 $assert( true, in_array( 'waiting_for_agent', array_column( array_column( $run( 'list-chat-run-events', $of_run( $offline ) )['events'], 'metadata' ), 'status' ), true ), 'its events say so' );
@@ -568,11 +599,11 @@ $run( 'append-chat-run-messages', array( 'run_id' => $busy['run_id'], 'claim_tok
 $status( $busy, 'completed' );
 $assert( 'running', $status( $offline, 'running' )['status'] ?? null, 'A takes the session once it is free' );
 $called = array();
-$assert( true, $run( 'chat', $chat + array( 'message' => 'while A is back', 'mentions' => array( $mention( 'bot-b' ) ) ) )['queued'] ?? false, 'the run is active again, so new messages wait for it' );
+$assert( true, $run( 'chat', $chat + array( 'message' => 'while A is back' ) )['queued'] ?? false, 'the run is active again, so new messages for A wait for it' );
 $run( 'append-chat-run-messages', array( 'run_id' => $offline['run_id'], 'claim_token' => $offline['_agents_run_claim_token'], 'messages' => array( array( 'role' => 'assistant', 'content' => 'Late answer', 'metadata' => array( 'mentions' => array( $mention( 'bot-c' ) ) ) ) ) ) );
-$assert( array( array( 'user', 'to both' ), array( 'bot-b', 'Reply from bot-b' ), array( 'user', 'and now?' ), array( 'bot-a', 'Answer to the new message' ), array( 'user', 'while A is back' ), array( 'bot-a', 'Late answer' ) ), $tail( 6 ), 'A answers last, under its own name' );
+$assert( array( array( 'bot-b', 'Reply from bot-b' ), array( 'user', 'and now?' ), array( 'bot-a', 'Answer to the new message' ), array( 'user', 'while A is back' ), array( 'bot-a', 'Late answer' ) ), $tail( 5 ), 'A answers last, under its own name' );
 $status( $offline, 'completed' );
-$assert( array( 'bot-c', 'bot-b' ), $called, 'the late answer calls on C, then the waiting message is answered' );
+$assert( array( 'bot-c', 'bot-a' ), $called, 'the late answer calls on C, then the waiting message is answered' );
 
 // Cancelled while waiting: the run ends at once and hands nothing on again.
 $wait = static function () use ( $run, $chat, $ask_both, $status, &$queue, &$claim, &$called ): array {
@@ -630,9 +661,9 @@ $run( 'chat', $busy_chat + array( 'message' => 'slow' ) );
 $queue = false;
 $called = array();
 $run( 'chat', $busy_chat + array( 'message' => 'busy, ask B', 'mentions' => array( $mention( 'bot-b' ) ) ) );
-$assert( array(), $called, 'a mention waits for the running turn' );
+$assert( array( 'bot-b' ), $called, 'the mentioned agent answers alongside the running turn' );
 $runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
-$assert( array( 'bot-b' ), $called, 'the mentioned agent answers after it' );
+$assert( array( 'bot-b' ), $called, 'and answers once' );
 foreach ( array( 'idle' => array( 'bot-b' ), 'both' => array( 'bot-a', 'bot-b' ), 'unknown' => array( 'bot-missing' ) ) as $label => $targets ) {
 	$called = array();
 	$solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
@@ -1461,7 +1492,7 @@ $called = array();
 $late_reply = $runtime::append_run_messages( $active['run_id'], $active['_agents_run_claim_token'], array( array( 'role' => 'assistant', 'content' => 'Too late' ) ) );
 $assert( true, is_wp_error( $late_reply ), 'an active turn cannot append after its session is deleted' );
 $ended = $runtime::set_run_status( $active['run_id'], $active['_agents_run_claim_token'], 'failed' );
-$assert( array( 'failed', array(), array() ), array( $ended['status'], $called, $runtime::take_pending_messages( $active['run_id'], null ) ), 'the active run ends and drops queued work without calling another responder' );
+$assert( array( 'failed', array() ), array( $ended['status'], $called ), 'the active run ends and drops queued work without calling another responder' );
 $assert( array( null, null ), array( $store->get_channel( $doomed['id'] ), $transcripts->get_session( $doomed_session ) ), 'late work does not recreate the channel or session' );
 
 // A native turn can also lose its session between claiming it and opening it.

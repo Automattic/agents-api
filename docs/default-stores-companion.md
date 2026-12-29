@@ -319,7 +319,9 @@ they join as `respond: mention`, while the session's own agent keeps answering. 
 mentions and never call a mentioned agent's address themselves.
 
 Routed chat appends the incoming message once and returns ordered `responders`
-with `agent_slug`, `run_id`, and the reply or queued status. An empty list with
+with `agent_slug`, `run_id`, and the reply or status. Mentioned agents work at the
+same time; see [chat run control](connectors-workflows-operations.md#chat-run-control).
+An empty list with
 `message_appended: true` means the message was kept as context without an answer.
 Runtimes receive `_agents_routed_turn: true`: use the stored transcript rather
 than appending the inbound message again. Return a `reply` (optionally with
