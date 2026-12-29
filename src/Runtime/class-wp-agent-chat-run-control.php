@@ -788,6 +788,35 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
+	 * The agents working on a session, and those whose turn comes after them.
+	 * The caller must have checked access to the session.
+	 *
+	 * @return array{active_agents:list<string>,next_agents:list<string>} Agent slugs, in order.
+	 */
+	public static function session_agents( string $session_id, ?WP_Agent_Workspace_Scope $workspace = null ): array {
+		$active = array();
+		$next   = array();
+		foreach ( self::state( $workspace )['runs'] as $run ) {
+			$status = $run['status'] ?? null;
+			if ( ( $run['session_id'] ?? null ) !== $session_id || self::has_let_go( $status ) ) {
+				continue;
+			}
+			$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
+			// A paused run waits on a person, so its agent isn't working.
+			if ( in_array( $status, array( self::STATUS_RUNNING, self::STATUS_CANCELLING, self::STATUS_QUEUED ), true ) ) {
+				$active[] = self::string_value( $metadata['agent'] ?? '' );
+			}
+			foreach ( is_array( $metadata['next_agents'] ?? null ) ? $metadata['next_agents'] : array() as $slug ) {
+				$next[] = self::string_value( $slug );
+			}
+		}
+		return array(
+			'active_agents' => array_values( array_unique( array_filter( $active ) ) ),
+			'next_agents'   => array_values( array_unique( array_filter( $next ) ) ),
+		);
+	}
+
+	/**
 	 * Request cancellation of a stored chat run.
 	 *
 	 * @param string $run_id Run ID.

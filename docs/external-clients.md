@@ -201,6 +201,12 @@ identity is available. An app can compare `session.viewer` with `user:` followed
 by a native message's `metadata.author_id` to mark the reader's own messages.
 Bridged author IDs belong to the external platform, not necessarily WordPress.
 
+`session.active_agents` lists the slugs of the agents working on a turn in the
+conversation now, and `session.next_agents` those whose turn comes after, in
+order. Everyone who can read the conversation gets both, so an app can show who
+is working whoever asked. An agent that waits for an approval, a tool result or
+its own computer isn't active.
+
 Poll `agents/list-mentions` as a signed-in WordPress user to get mentions of
 that user, newest first. Pass `limit` (default 20, maximum 100) and optionally
 `after_gmt` (`Y-m-d H:i:s`, UTC) to return only mentions strictly newer than that

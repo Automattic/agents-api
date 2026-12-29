@@ -15,6 +15,7 @@
 namespace AgentsAPI\Core\Database\Chat;
 
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
+use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_cancel_task;
@@ -627,6 +628,27 @@ function agents_conversation_search_input_with_principal( array $input ): array 
 }
 
 /**
+ * The agents working on a conversation now, and those whose turn comes after.
+ *
+ * @param string              $session_id Conversation the caller may read.
+ * @param array<string,mixed> $input      Canonical input.
+ * @return array{active_agents:list<string>,next_agents:list<string>}
+ */
+function agents_conversation_session_working_agents( string $session_id, array $input ): array {
+	// Like a chat turn, use the site's runs unless the caller names a workspace.
+	$workspace = isset( $input['workspace'] ) ? agents_conversation_sessions_workspace( $input ) : null;
+	try {
+		return WP_Agent_Chat_Run_Control::session_agents( $session_id, $workspace instanceof WP_Agent_Workspace_Scope ? $workspace : null );
+	} catch ( \RuntimeException $error ) {
+		// The run store can't read this workspace. The conversation still can be.
+		return array(
+			'active_agents' => array(),
+			'next_agents'   => array(),
+		);
+	}
+}
+
+/**
  * @param array<string, mixed> $input Ability input.
  * @return array<string, mixed>|\WP_Error
  */
@@ -670,7 +692,8 @@ function agents_get_conversation_session( array $input ) {
 	} else {
 		$session['viewer'] = $principal->acting_user_id > 0 ? 'user:' . $principal->acting_user_id : null;
 	}
-	return array( 'session' => $session );
+	$agents = agents_conversation_session_working_agents( agents_conversation_sessions_string_value( $session['session_id'] ), $input );
+	return array( 'session' => $agents + $session );
 }
 
 /**
@@ -1604,6 +1627,17 @@ function agents_conversation_session_row_schema( bool $include_viewer = false ):
 		$schema['properties']['viewer'] = array(
 			'type'        => array( 'string', 'null' ),
 			'description' => 'Authenticated reader as agent:<slug> or user:<id>, or null when neither identity is available.',
+		);
+
+		$schema['properties']['active_agents'] = array(
+			'type'        => 'array',
+			'items'       => array( 'type' => 'string' ),
+			'description' => 'Slugs of the agents working on a turn in this conversation now.',
+		);
+		$schema['properties']['next_agents']   = array(
+			'type'        => 'array',
+			'items'       => array( 'type' => 'string' ),
+			'description' => 'Slugs of the agents whose turn comes after the active ones, in order.',
 		);
 	}
 	return $schema;
