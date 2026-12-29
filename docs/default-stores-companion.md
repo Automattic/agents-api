@@ -243,7 +243,7 @@ are cancelled. A send with no responders does not cause a callback. The agent
 can decline if it has nothing more to do. The callback respects current access
 and pauses. Target replies appear in prompt context, not in the origin
 transcript. The context warns the agent not to repeat private details when
-people in the origin may not be able to read a target.
+someone in the origin can't read a target.
 
 #### Follow a thread
 

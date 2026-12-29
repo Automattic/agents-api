@@ -85,11 +85,12 @@ message across the chain. The origin shows a notice when this limit or the
 mention depth limit stops work.
 
 The callback reads bounded replies and run outcomes as prompt context, not as
-transcript messages. It omits targets the asking person can no longer read and
-does not start if none are readable, the person cannot post in the origin, or
-an involved conversation is paused or deleted. External runtimes receive the
+transcript messages. It omits targets that are deleted or that the asking person
+can no longer read. It does not start if every target is unreadable, deleted or
+paused, if the person cannot post in the origin, or if the origin is paused or
+deleted. External runtimes receive the
 section in `context_sections`. They can also compose it with
-`wp agents chat-context --agent=<slug> --session-id=<id> --run-id=<id> --claim-token=<token> --user=<person>`.
+`wp agents chat-context --agent=<slug> --session-id=<id> --run-id=<id> --claim-token=<token>`.
 
 In a routed conversation, a message for a busy agent is appended at once and its turn starts when that agent's run ends or starts waiting for its agent, including after cancellation. Ordinary messages waiting for the same agent are answered in one turn. Send work and callbacks keep their own routing context. If every selected agent is busy, `agents/chat` returns `session_id`, `queued: true`, `message_appended: true`, and an empty `responders` list, with no `reply` or new `run_id`. Synchronous REST and JSON-RPC return HTTP 202; JSON-RPC puts the receipt flags in the submitted Task's metadata. If some of them could start, `responders` lists those.
 

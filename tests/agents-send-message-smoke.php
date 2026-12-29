@@ -162,7 +162,6 @@ foreach ( array( 1, 2 ) as $viewer ) {
 wp_set_current_user( 1 );
 $check( true, str_contains( $receipts['context'], 'Target / Task thread' ), 'callback context names the target' );
 $check( true, str_contains( $receipts['context'], 'worker (completed): Done' ), 'callback context includes the attributed reply' );
-$check( true, str_contains( $receipts['context'], 'Do not repeat private details' ), 'callback warns about private targets' );
 $check( true, str_contains( json_encode( $thread['messages'] ), 'mention depth limit' ), 'the blocked send leaves a notice in its origin' );
 
 $token_input = static fn( array $turn ): array => array( 'run_id' => $turn['run_id'], 'claim_token' => $turn['_agents_run_claim_token'] );
@@ -178,6 +177,7 @@ foreach ( array(
 	'failed target' => array( 'failed' ),
 	'cancelled target' => array( 'cancelled' ),
 	'hand-off' => array( 'handoff' ),
+	'hand-off to an agent the send also called' => array( 'handoff' ),
 	'callback limit' => array( 'repeat' ),
 	'no responders' => array( 'none' ),
 	'abandoned hold' => array( 'queued' ),
@@ -185,6 +185,7 @@ foreach ( array(
 	'busy target' => array( 'queued' ),
 	'paused origin' => array( 'queued' ),
 	'paused target' => array( 'queued' ),
+	'one of two targets paused' => array( 'queued', 'queued' ),
 	'asking person loses access' => array( 'queued' ),
 ) as $case => $modes ) {
 	$origin_id = $main( $channel( 'Origin ' . $case, array( 'agent' => 'sender', 'members' => array( 'user:2' ) ) ) );
@@ -203,6 +204,10 @@ foreach ( array(
 			$callbacks[] = $turn['context_sections'];
 			$input = $token_input( $turn ) + array( 'session_id' => $origin_id, 'agent' => 'sender' );
 			$check( true, str_contains( $must( $run( 'compose-chat-context', $input ) )['text'], end( $callbacks ) ), "$case: external runtime composes the same replies" );
+			wp_set_current_user( 2 );
+			$check( true, str_contains( $must( $run( 'compose-chat-context', $input ) )['text'], end( $callbacks ) ), "$case: the runtime's own account composes them too" );
+			$check( 2, get_current_user_id(), "$case: composing keeps the current account" );
+			wp_set_current_user( 1 );
 			$check( false, str_contains( $must( $run( 'compose-chat-context', array_replace( $input, array( 'claim_token' => 'wrong' ) ) ) )['text'], 'Replies to work' ), "$case: callback context needs the run claim" );
 			$check( array( 0, 1, array( 'send' ) ), array( $turn['_agents_hops'], $turn['principal']['acting_user_id'], $turn['allow_only'] ), "$case: callback restores depth, principal, and tools" );
 			if ( 'callback limit' !== $case ) {
@@ -223,6 +228,9 @@ foreach ( array(
 			}
 			foreach ( $modes as $index => $mode ) {
 				$input = array( 'channel_id' => $target['id'], 'start_thread' => true, 'title' => "$case $index", 'idempotency_key' => "task-$index" ) + $base;
+				if ( 'hand-off to an agent the send also called' === $case ) {
+					$input['mentions'][] = array( 'type' => 'agent', 'id' => 'sender' );
+				}
 				if ( 'none' === $mode ) {
 					$input['mentions'] = array();
 				}
@@ -275,10 +283,14 @@ foreach ( array(
 		$state['runs'][ $sender_id ]['_send_waiting']['abandoned'] = time() - 1;
 		update_option( 'agents_api_chat_run_control', $state );
 	}
-	if ( str_starts_with( $case, 'paused ' ) ) {
-		$must( $run( 'pause-conversation', array( 'scope' => array( 'type' => 'session', 'id' => 'paused target' === $case ? $pending['worker-0']['session_id'] : $origin_id ) ) ) );
+	if ( str_contains( $case, 'paused' ) ) {
+		$must( $run( 'pause-conversation', array( 'scope' => array( 'type' => 'session', 'id' => 'paused origin' === $case ? $origin_id : $pending['worker-0']['session_id'] ) ) ) );
 	}
-	foreach ( $pending as $name => $turn ) {
+	// Finishing a turn can start the one that waited for that agent.
+	while ( array() !== $pending ) {
+		$name = array_key_first( $pending );
+		$turn = $pending[ $name ];
+		unset( $pending[ $name ] );
 		$check( 0, count( $callbacks ), "$case: no callback before $name ends" );
 		if ( 'asking person loses access' === $case ) {
 			$GLOBALS['send_revoked_user'] = 1;
@@ -290,6 +302,11 @@ foreach ( array(
 	}
 	$check( in_array( $case, array( 'no responders', 'paused origin', 'paused target', 'asking person loses access' ), true ) ? 0 : 1, count( $callbacks ), "$case: callback count" );
 	if ( isset( $callbacks[0] ) ) {
+		// Person 2 is in every origin and in Target, but not in Busy Target.
+		$check( 'busy target' === $case, str_contains( $callbacks[0], 'Do not repeat private details' ), "$case: warns only when someone can't read the target" );
+		if ( str_starts_with( $case, 'hand-off' ) ) {
+			$check( 'hand-off' === $case ? 1 : 2, substr_count( $callbacks[0], 'sender (completed)' ), "$case: every turn is reported" );
+		}
 		foreach ( $modes as $index => $mode ) {
 			$check( true, str_contains( $callbacks[0], 'busy target' === $case ? 'Target' : "$case $index" ), "$case: names target $index" );
 		}

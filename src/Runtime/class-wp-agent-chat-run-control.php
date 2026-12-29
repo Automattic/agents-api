@@ -1121,19 +1121,29 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * Return private context references only to the holder of this callback turn.
+	 * Return private context references, and who asked, only to the holder of this callback turn.
 	 *
-	 * @return array<string,mixed>
+	 * @return array{targets:array<string,mixed>,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}|null
 	 */
-	public static function send_callback_targets( string $run_id, string $token, string $session_id, string $agent, int $user_id, ?WP_Agent_Workspace_Scope $workspace ): array {
+	public static function send_callback( string $run_id, string $token, string $session_id, string $agent, ?WP_Agent_Workspace_Scope $workspace ): ?array {
 		$run = self::claimed_run_from_state( self::state( $workspace ), $run_id, $token );
 		if ( is_wp_error( $run ) || self::is_terminal_status( $run['status'] ?? null ) || ( $run['session_id'] ?? null ) !== $session_id || self::run_agent( $run ) !== $agent ) {
-			return array();
+			return null;
 		}
 		$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
-		$source   = is_array( $metadata['_send_source'] ?? null ) ? $metadata['_send_source'] : array();
+		$source   = $metadata['_send_source'] ?? null;
 		$targets  = $metadata['_send_callback'] ?? null;
-		return ( $source['user_id'] ?? null ) === $user_id && is_array( $targets ) ? WP_Agent_Run_Control::string_keyed_array( $targets ) : array();
+		if ( ! is_array( $source ) || ! is_array( $source['input'] ?? null ) || ! is_array( $targets ) ) {
+			return null;
+		}
+		return array(
+			'targets' => WP_Agent_Run_Control::string_keyed_array( $targets ),
+			'source'  => array(
+				'input'     => $source['input'],
+				'principal' => is_array( $source['principal'] ?? null ) ? WP_Agent_Run_Control::string_keyed_array( $source['principal'] ) : null,
+				'user_id'   => self::int_value( $source['user_id'] ?? 0 ),
+			),
+		);
 	}
 
 	/**
@@ -1181,7 +1191,6 @@ class WP_Agent_Chat_Run_Control {
 						$inflight[ $key ] = time() + self::SEND_HOLD_SECONDS;
 					} else {
 						unset( $inflight[ $key ] );
-
 					}
 					$state['runs'][ $run_id ]['_sent']          = $sent;
 					$state['runs'][ $run_id ]['_send_inflight'] = $inflight;

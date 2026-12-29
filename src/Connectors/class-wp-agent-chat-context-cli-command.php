@@ -29,7 +29,7 @@ final class WP_Agent_Chat_Context_CLI_Command {
 	 * : Callback run whose context the runtime is composing.
 	 *
 	 * [--claim-token=<token>]
-	 * : Claim token for that run. Select the original asking person with --user.
+	 * : Claim token for that run.
 	 *
 	 * [--workspace=<json>]
 	 * : Canonical workspace object for an explicitly scoped run.

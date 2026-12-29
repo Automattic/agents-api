@@ -69,8 +69,7 @@ add_action(
 				'meta'                => array(
 					'show_in_rest' => true,
 					'annotations'  => array(
-						// Use POST so a run claim never appears in the URL.
-						'readonly'   => false,
+						'readonly'   => true,
 						'idempotent' => true,
 					),
 				),
@@ -107,7 +106,19 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 			if ( is_wp_error( $run_context ) ) {
 				return $run_context;
 			}
-			$targets = WP_Agent_Chat_Run_Control::send_callback_targets( $run, $token, $session_id, $agent, $context['principal']->acting_user_id, $run_context['workspace'] );
+			$workspace   = $run_context['workspace'];
+			$run_context = null;
+			$callback    = WP_Agent_Chat_Run_Control::send_callback( $run, $token, $session_id, $agent, $workspace );
+			if ( null !== $callback ) {
+				// The replies are for the person who asked, whoever composes this turn.
+				$previous_user = get_current_user_id();
+				$run_context   = agents_chat_restore_routing_source( $callback['source'] );
+				wp_set_current_user( $previous_user );
+				$targets = $callback['targets'];
+				if ( null !== $run_context ) {
+					$run_context['workspace'] = $workspace;
+				}
+			}
 		}
 	}
 
