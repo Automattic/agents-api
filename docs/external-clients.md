@@ -453,7 +453,8 @@ Parts use the 1.0 shape without a `kind` discriminator: `{"text": …}`,
 (`TASK_STATE_COMPLETED`, `TASK_STATE_WORKING` while a queued run is pending,
 `TASK_STATE_SUBMITTED` while its agent is offline, which `status.message` says,
 `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, …), and `status.message` can contain
-an agent reply with both `taskId` and `contextId`. Every turn is a new task.
+an agent reply with both `taskId` and `contextId`. A new turn gets a new task;
+an answer to an interactive question stays on the task that asked it.
 Use `message.contextId` to continue a conversation or to create a new one with
 that id. Omit it to start a new conversation: the server generates a `contextId`
 and returns it in the Task. A `message.taskId` must name a readable task in the
@@ -479,10 +480,57 @@ discovery and selection are not part of this A2A contract yet.
 running task through the canonical `agents/cancel-chat-run` path and returns the
 Task. A task in a terminal state returns `TaskNotCancelableError` (`-32002`).
 
+#### Showing and answering interactive questions
+
+An open question appears as `TASK_STATE_INPUT_REQUIRED` in `GetTask`,
+`ListTasks`, and stream status updates. Its message carries the same canonical
+`metadata.input_required` object in A2A history and in the message returned by
+`agents/get-conversation-session`:
+
+```json
+{
+  "text": "Which site should I use?",
+  "choices": [{ "label": "Staging", "description": "Test changes here" }],
+  "multiple": false,
+  "allow_text": true,
+  "max_files": 0,
+  "state": "open"
+}
+```
+
+`description` is optional; `max_files: 0` means no files. `allow_text` means
+clients may offer a custom answer in addition to the choices. `state` is
+`open`, `answered`, or `cancelled` (including expired or ended runs). Only the
+latest question on a run can be open.
+
+A runtime asks by appending a message of type `input_required` to its run, with
+the question as `content` and what it accepts in `payload.input_required`:
+`choices`, `multiple`, `allow_text` and `max_files`, all optional, but at least
+one way to answer. Ask several questions one after another. Without a valid
+`payload.input_required` the message is shown as plain text. Approval requests are separate.
+
+Send the chosen labels or custom answer in the usual text parts, or files in
+file parts, using `SendMessage` with `message.taskId` set to the asking task.
+Clients can send `message.metadata.answer_to` with the question's `messageId`
+to guard against answering a newer question on the same task. An accepted
+answer returns HTTP 202 and the same task. It is queued once for the waiting
+runtime and saved once as a user message with `metadata.answer_to` and the
+answering user's attribution. Closed questions return `UnsupportedOperationError`
+(`-32004`) without starting another turn. To send a regular message instead,
+use `contextId` without `taskId`.
+
+Ability clients can use `agents/queue-chat-message` with `session_id`,
+`run_id`, and optionally `question_id` (the transcript message ID). The same
+queue permissions and size limits apply, including in channels and their
+threads. Runtimes receive accepted answers with `agents/claim-chat-run-input`,
+including `question_id` for matched answers. They do not need to append another
+transcript message for the answer. File URLs are saved to history; inline file
+data is only delivered to the runtime.
+
 #### Listing tasks with `ListTasks`
 
-`ListTasks` lists the caller's own tasks on this agent, most recently updated
-first. Every `id` can be read with `GetTask`. Filter with `contextId`, `status`
+`ListTasks` lists readable tasks on this agent, including shared conversations,
+most recently updated first. Every `id` can be read with `GetTask`. Filter with `contextId`, `status`
 and `statusTimestampAfter`; paginate with `pageSize` (1–100, default 50) and
 `pageToken`. `historyLength` (default 0, capped at 100) and `includeArtifacts`
 (default `false`) add messages and replies. Finished tasks are kept for one day,

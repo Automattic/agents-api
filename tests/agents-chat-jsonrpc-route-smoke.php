@@ -685,6 +685,92 @@ $v1_message = static fn( string $text, array $extra = array() ): array => array(
 		'parts'     => array( array( 'text' => $text ) ),
 	) + $extra,
 );
+// The producer uses the same claim-bound abilities as an external runtime.
+$run_ability = static function ( string $name, array $input ) {
+	$ability = wp_get_ability( 'agents/' . $name );
+	return $ability['permission_callback']( $input ) ? $ability['execute_callback']( $input ) : new WP_Error( 'forbidden', 'Ability permission denied.' );
+};
+$question_cases = array(
+	'question' => array( $owner, array( 'choices' => array( array( 'label' => 'Yes', 'description' => 'Go ahead' ) ), 'multiple' => true, 'allow_text' => true ), 'answered', true,
+		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes', 'description' => 'Go ahead' ) ), 'multiple' => true, 'allow_text' => true, 'max_files' => 0 ) ),
+	'actions' => array( $channel_owner ?? $owner, array( 'choices' => array( array( 'label' => 'Yes' ) ) ), 'answered', false,
+		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes' ) ), 'multiple' => false, 'allow_text' => false, 'max_files' => 0 ) ),
+	'files' => array( $channel_owner ?? $owner, array( 'max_files' => 2 ), 'cancelled', false,
+		array( 'text' => 'Choose', 'choices' => array(), 'multiple' => false, 'allow_text' => false, 'max_files' => 2 ) ),
+	'ended' => array( $owner, array( 'choices' => array( array( 'label' => 'Yes' ) ) ), 'cancelled', false,
+		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes' ) ), 'multiple' => false, 'allow_text' => false, 'max_files' => 0 ) ),
+	'expired' => array( $owner, array( 'choices' => array( array( 'label' => 'Yes' ) ) ), 'cancelled', false,
+		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes' ) ), 'multiple' => false, 'allow_text' => false, 'max_files' => 0 ) ),
+	'invalid' => array( $owner, array( 'choices' => array( array( 'label' => false ) ) ), null, false, null ),
+);
+foreach ( $question_cases as $case => [ $question_owner, $request, $closed, $via_ability, $expected ] ) {
+	$session_id = 'interactive-' . $case;
+	$run_id     = 'question-' . $case;
+	$parent = 'channel' === $question_owner['type'] ? 'discord-thread' : null;
+	$store->create_named_session( $session_id, $workspace, $question_owner, 'support-agent', parent_session_id: $parent );
+	$run = $run_ability( 'start-chat-run', array( 'agent' => 'support-agent', 'session_id' => $session_id, 'run_id' => $run_id ) );
+	$claim = array( 'run_id' => $run_id, 'claim_token' => $run['claim_token'] );
+	$append = $run_ability( 'append-chat-run-messages', $claim + array( 'messages' => array( array(
+		'role' => 'assistant', 'type' => 'input_required', 'version' => 1, 'payload' => array( 'input_required' => $request ), 'content' => 'Choose',
+	) ) ) );
+	$id = $append['messages'][0]['id'];
+	$get = static fn(): array => $v1_call( 'GetTask', array( 'id' => $run_id ), '1.0' )['result'] ?? array();
+	$read = static fn(): array => $run_ability( 'get-conversation-session', array( 'session_id' => $session_id, 'limit' => 1 ) )['session']['messages'][0] ?? array();
+	$question_of = static fn( array $message ): ?array => ( (array) ( $message['metadata'] ?? array() ) )['input_required'] ?? null;
+	$open = null === $expected ? null : $expected + array( 'state' => 'open' );
+	$task = $get();
+	if ( 'channel' === $question_owner['type'] ) {
+		$GLOBALS['__agents_api_smoke_current_user_id'] = 8;
+		$unreadable = $v1_call( 'SendMessage', $v1_message( 'No access', array( 'taskId' => $run_id ) ), '1.0' );
+		$GLOBALS['__agents_api_smoke_current_user_id'] = 7;
+		agents_api_smoke_assert_equals( -32001, $unreadable['error']['code'] ?? null, $case . ': a nonmember cannot answer', $failures, $passes );
+	}
+	agents_api_smoke_assert_equals( array( null === $open ? 'TASK_STATE_WORKING' : 'TASK_STATE_INPUT_REQUIRED', $open, $open ), array( $task['status']['state'] ?? null, $question_of( $task['history'][0] ?? array() ), $question_of( $read() ) ), $case . ': task and session share the normalized question', $failures, $passes );
+	if ( null === $open ) {
+		agents_api_smoke_assert_equals( 'text', $read()['type'], 'invalid input_required falls back to plain text', $failures, $passes );
+		continue;
+	}
+	$list_question = $v1_call( 'ListTasks', array( 'contextId' => $session_id, 'status' => 'TASK_STATE_INPUT_REQUIRED' ), '1.0' );
+	$stream = $v1_call( 'SubscribeToTask', array( 'id' => $run_id ), '1.0' );
+	agents_api_smoke_assert_equals( array( $run_id, 'TASK_STATE_INPUT_REQUIRED', $open ), array( $list_question['result']['tasks'][0]['id'] ?? null, $stream['frames'][1]['result']['statusUpdate']['status']['state'] ?? null, $question_of( $stream['frames'][1]['result']['statusUpdate']['status']['message'] ?? array() ) ), $case . ': status filter and stream see input-required', $failures, $passes );
+	$send_answer = static fn( string $text ): array => $v1_call( 'SendMessage', $v1_message( $text, array( 'taskId' => $run_id ) ), '1.0' );
+	if ( 'answered' === $closed ) {
+		$denied_answer = static fn(): bool => false;
+		add_filter( 'agents_chat_run_enqueue_permission', $denied_answer );
+		agents_api_smoke_assert_equals( true, isset( $send_answer( 'Denied' )['error'] ), $case . ': A2A honors queue permission', $failures, $passes );
+		remove_filter( 'agents_chat_run_enqueue_permission', $denied_answer );
+		agents_api_smoke_assert_equals( true, isset( $send_answer( str_repeat( 'x', WP_Agent_Chat_Run_Control::MAX_QUEUED_ITEM_BYTES ) )['error'] ), $case . ': A2A honors queue size limits', $failures, $passes );
+		// Let a second submission win after the first already read the open question.
+		$queued = null;
+		$race = static function ( bool $allowed ) use ( &$race, &$queued, $via_ability, $run_ability, $session_id, $run_id, $send_answer, $question_owner ): bool {
+			remove_filter( 'agents_chat_run_enqueue_permission', $race );
+			$queued = $via_ability
+				? $run_ability( 'queue-chat-message', array( 'agent' => 'support-agent', 'session_id' => $session_id, 'run_id' => $run_id, 'message' => 'Yes', 'session_owner' => $question_owner ) )
+				: $send_answer( 'Yes' )['result']['task'] ?? array();
+			return $allowed;
+		};
+		add_filter( 'agents_chat_run_enqueue_permission', $race );
+		$loser = $send_answer( 'Lost the race' );
+		remove_filter( 'agents_chat_run_enqueue_permission', $race );
+		agents_api_smoke_assert_equals( array( $run_id, -32004 ), array( $queued['id'] ?? $queued['run_id'] ?? null, $loser['error']['code'] ?? null ), $case . ': overlapping submissions queue only one answer on the original task', $failures, $passes );
+		agents_api_smoke_assert_equals( -32004, $send_answer( 'Duplicate before claim' )['error']['code'] ?? null, $case . ': second answer before claim is refused', $failures, $passes );
+		$claimed = $run_ability( 'claim-chat-run-input', $claim );
+		$answer = $get()['history'][1] ?? array();
+		agents_api_smoke_assert_equals( array( array( 'Yes' ), 0, 'Yes', '7', $id ), array( array_column( $claimed['messages'], 'message' ), $run_ability( 'claim-chat-run-input', $claim )['count'] ?? null, $answer['parts'][0]['text'] ?? null, $answer['metadata']->author_id ?? null, $answer['metadata']->answer_to ?? null ), $case . ': exactly one answer is claimed and saved with its author', $failures, $passes );
+	} elseif ( 'ended' === $case ) {
+		$run_ability( 'set-chat-run-status', $claim + array( 'status' => 'completed' ) );
+	} elseif ( 'expired' === $case ) {
+		$state = WP_Agent_Run_Control::state( 'agents_api_chat_run_control' );
+		$state['runs'][ $run_id ]['_lease_until'] = time() - 1;
+		WP_Agent_Run_Control::save_state( 'agents_api_chat_run_control', $state );
+	} else {
+		$run_ability( 'append-chat-run-events', $claim + array( 'events' => array( array( 'type' => 'question_cancelled', 'metadata' => array( 'message_id' => $id ) ) ) ) );
+	}
+	$rejected = $send_answer( 'Too late' );
+	$closed_question = $expected + array( 'state' => $closed );
+	agents_api_smoke_assert_equals( array( -32004, $closed_question, $closed_question ), array( $rejected['error']['code'] ?? null, $question_of( $get()['history'][0] ?? array() ), $question_of( $read() ) ), $case . ': a closed question cannot reopen or start a new turn', $failures, $passes );
+}
+
 $v1_has_kind = static function ( mixed $value ) use ( &$v1_has_kind ): bool {
 	if ( ! is_array( $value ) ) {
 		return false;

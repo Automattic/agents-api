@@ -228,7 +228,7 @@ function agents_cancel_chat_run( array $input ) {
  * @return array<string, mixed>|\WP_Error
  */
 function agents_queue_chat_message( array $input ) {
-	$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+	$context = WP_Agent_Chat_Run_Control::context_from_input( $input, true );
 	if ( is_wp_error( $context ) ) {
 		return $context;
 	}
@@ -246,12 +246,14 @@ function agents_queue_chat_message( array $input ) {
 		$input['session_owner'] = $context['owner'];
 	}
 
-	$handler = apply_filters( 'wp_agent_chat_message_queue_handler', null, $input );
+	// Question answers must use the claim-bound, atomic queue.
+	$handler = isset( $input['question_id'] ) ? null : apply_filters( 'wp_agent_chat_message_queue_handler', null, $input );
 	if ( is_callable( $handler ) ) {
 		$result = agents_chat_run_control_normalize_result( call_user_func( $handler, $input ), 'agents_chat_message_queue_invalid_result' );
 	} else {
 		try {
-			$result = WP_Agent_Chat_Run_Control::queue_message( $input, $context['workspace'], $context['owner'], $context['conversation_store'] );
+			$input['principal'] = $context['principal'];
+			$result             = WP_Agent_Chat_Run_Control::queue_message( $input, $context['workspace'], $context['owner'], $context['conversation_store'] );
 		} catch ( \InvalidArgumentException | \RuntimeException $error ) {
 			return new \WP_Error( 'agents_chat_message_queue_invalid_result', $error->getMessage() );
 		}
@@ -292,8 +294,13 @@ function agents_chat_run_read_permission( array $input ): bool {
 
 /** @param array<string, mixed> $input Ability input. */
 function agents_chat_run_enqueue_permission( array $input ): bool {
-	$allowed = agents_chat_run_write_permission( $input );
-	$context = WP_Agent_Chat_Run_Control::context_from_input( $input );
+	$context         = WP_Agent_Chat_Run_Control::context_from_input( $input, true );
+	$allowed         = agents_chat_run_write_permission( $input );
+	$principal_owner = is_wp_error( $context ) ? null : $context['principal']?->conversation_owner();
+	if ( ! is_wp_error( $context ) && null !== $principal_owner && $context['owner'] !== $principal_owner ) {
+		// The shared owner was resolved by checking append access, not by trusting input.
+		$allowed = true;
+	}
 	if ( $allowed && ! is_wp_error( $context ) ) {
 		try {
 			$allowed = WP_Agent_Chat_Run_Control::can_queue_message( $input, $context['workspace'], $context['owner'], $context['conversation_store'] );
@@ -658,7 +665,11 @@ function agents_queue_chat_message_input_schema(): array {
 	if ( is_array( $properties['attachments'] ?? null ) ) {
 		$properties['attachments']['maxItems'] = 20;
 	}
-	$schema['properties'] = $properties;
+	$properties['question_id'] = array(
+		'type'      => 'string',
+		'minLength' => 1,
+	);
+	$schema['properties']      = $properties;
 
 	return $schema;
 }

@@ -627,6 +627,10 @@ function agents_chat_run_claim_input_output_schema(): array {
 					'type'       => 'object',
 					'properties' => array(
 						'queued_message_id' => array( 'type' => 'string' ),
+						'question_id'       => array(
+							'type'        => 'string',
+							'description' => 'Transcript ID of the question this answer addresses, when applicable.',
+						),
 						'session_id'        => array( 'type' => 'string' ),
 						'run_id'            => array( 'type' => 'string' ),
 						'agent'             => array( 'type' => 'string' ),

@@ -552,6 +552,50 @@ class WP_Agent_Message {
 	}
 
 	/**
+	 * Read the question an `input_required` message asks from `payload.input_required`.
+	 *
+	 * @param array<mixed> $message Saved transcript item.
+	 * @return array{text:string,choices:list<array{label:string,description?:string}>,multiple:bool,allow_text:bool,max_files:int}|null
+	 *   Null when the message asks nothing a client can answer; show it as text.
+	 */
+	public static function input_question( array $message ): ?array {
+		$payload = $message['payload'] ?? null;
+		$request = is_array( $payload ) ? $payload['input_required'] ?? null : null;
+		$text    = $message['content'] ?? null;
+		if ( self::TYPE_INPUT_REQUIRED !== ( $message['type'] ?? null ) || ! is_array( $request ) || ! is_string( $text ) || '' === trim( $text ) ) {
+			return null;
+		}
+
+		$options    = $request['choices'] ?? array();
+		$multiple   = $request['multiple'] ?? false;
+		$allow_text = $request['allow_text'] ?? false;
+		$max_files  = $request['max_files'] ?? 0;
+		if ( ! is_array( $options ) || ! is_bool( $multiple ) || ! is_bool( $allow_text ) || ! is_int( $max_files ) || $max_files < 0
+			|| ( array() === $options && ! $allow_text && 0 === $max_files )
+		) {
+			return null;
+		}
+
+		$choices = array();
+		foreach ( $options as $option ) {
+			$label       = is_array( $option ) ? $option['label'] ?? null : null;
+			$description = is_array( $option ) ? $option['description'] ?? '' : null;
+			if ( ! is_string( $label ) || '' === trim( $label ) || ! is_string( $description ) ) {
+				return null;
+			}
+			$choices[] = array( 'label' => $label ) + ( '' === $description ? array() : array( 'description' => $description ) );
+		}
+
+		return array(
+			'text'       => $text,
+			'choices'    => $choices,
+			'multiple'   => $multiple,
+			'allow_text' => $allow_text,
+			'max_files'  => $max_files,
+		);
+	}
+
+	/**
 	 * Stamp a turn message with its server-resolved author.
 	 *
 	 * @param array<string,mixed> $message Canonical message.

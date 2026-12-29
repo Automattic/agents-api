@@ -87,7 +87,7 @@ class WP_Agent_Chat_Run_Control {
 	 * Resolve canonical workspace, principal, and conversation store context.
 	 *
 	 * @param array<mixed> $input Ability input.
-	 * @param bool $allow_member_append Resolve shared session ownership for dispatch only.
+	 * @param bool $allow_member_append Resolve shared session ownership for dispatch or enqueue.
 	 * @return array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store}|\WP_Error
 	 */
 	public static function context_from_input( array $input, bool $allow_member_append = false ) {
@@ -763,13 +763,9 @@ class WP_Agent_Chat_Run_Control {
 	 * @param array<string,mixed>|null $owner Canonical conversation owner.
 	 * @return array<string,mixed>|null Normalized run, or null when absent.
 	 */
-	public static function get_run( string $run_id, ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null ): ?array {
-		if ( ! self::can_access_run( $run_id, $workspace, $owner ) ) {
-			return null;
-		}
-
+	public static function get_run( string $run_id, ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null, ?callable $shared_owner = null ): ?array {
 		$run = self::state( $workspace )['runs'][ $run_id ] ?? null;
-		return is_array( $run ) ? self::normalize_run( $run ) : null;
+		return is_array( $run ) && self::run_owner_matches( $run, $owner, $shared_owner ) ? self::normalize_run( $run ) : null;
 	}
 
 	/**
@@ -778,15 +774,98 @@ class WP_Agent_Chat_Run_Control {
 	 * @param array<string,mixed>|null $owner Canonical conversation owner.
 	 * @return list<array<string,mixed>> Normalized runs.
 	 */
-	public static function list_runs( ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null ): array {
+	public static function list_runs( ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null, ?callable $shared_owner = null ): array {
 		$runs = array();
 		foreach ( array_reverse( self::state( $workspace )['runs'] ) as $run ) {
-			if ( self::owner_matches( $run['_owner'] ?? '', $owner ) ) {
+			if ( self::run_owner_matches( $run, $owner, $shared_owner ) ) {
 				$runs[] = self::normalize_run( $run );
 			}
 		}
 		usort( $runs, static fn( array $a, array $b ): int => (int) strtotime( self::string_value( $b['updated_at'] ?? '' ) ) <=> (int) strtotime( self::string_value( $a['updated_at'] ?? '' ) ) );
 		return $runs;
+	}
+
+	/**
+	 * @param array<string,mixed> $run Stored run.
+	 * @param array<string,mixed>|null $owner Principal owner.
+	 * @param (callable(string):(?array{type:string,key:string}))|null $shared_owner Resolve an authorized shared session owner.
+	 */
+	private static function run_owner_matches( array $run, ?array $owner, ?callable $shared_owner ): bool {
+		if ( self::owner_matches( $run['_owner'] ?? '', $owner ) ) {
+			return true;
+		}
+		$shared = null === $shared_owner ? null : $shared_owner( self::string_value( $run['session_id'] ?? null ) );
+		return null !== $shared && self::owner_matches( $run['_owner'] ?? '', $shared );
+	}
+
+	/**
+	 * Project saved questions for an already authorized session, keyed by message ID.
+	 *
+	 * @param array<mixed> $messages Complete saved transcript.
+	 * @return array<string,array<string,mixed>>
+	 */
+	public static function session_questions( string $session_id, array $messages, ?WP_Agent_Workspace_Scope $workspace = null ): array {
+		return self::questions_from_state( self::state( $workspace ), $session_id, $messages );
+	}
+
+	/**
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array<mixed> $messages Complete saved transcript.
+	 * @return array<string,array<string,mixed>>
+	 */
+	private static function questions_from_state( array $state, string $session_id, array $messages ): array {
+		$questions = array();
+		$latest    = array();
+		$answered  = array();
+		$run_ids   = array();
+		foreach ( $messages as $message ) {
+			if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) ) {
+				continue;
+			}
+			$metadata  = $message['metadata'];
+			$run_id    = self::string_value( $metadata['_agents_chat_run_id'] ?? null );
+			$id        = self::string_value( $message['id'] ?? null );
+			$answer_to = $metadata['_agents_answer_to'] ?? null;
+			if ( 'user' === ( $message['role'] ?? null ) && is_string( $answer_to ) ) {
+				$answered[ $run_id ][ $answer_to ] = true;
+			}
+			$question = WP_Agent_Message::input_question( $message );
+			if ( '' !== $id && null !== $question ) {
+				$questions[ $id ]  = $question;
+				$run_ids[ $id ]    = $run_id;
+				$latest[ $run_id ] = $id;
+			}
+		}
+		foreach ( $state['queues'][ $session_id ] ?? array() as $item ) {
+			$run_id = self::string_value( $item['run_id'] ?? null );
+			if ( isset( $latest[ $run_id ] ) ) {
+				$id                         = self::string_value( $item['question_id'] ?? $latest[ $run_id ] );
+				$answered[ $run_id ][ $id ] = true;
+			}
+		}
+		$cancelled = array();
+		foreach ( array_keys( $latest ) as $run_id ) {
+			foreach ( $state['events'][ $run_id ] ?? array() as $event ) {
+				$metadata = $event['metadata'] ?? null;
+				if ( ! is_array( $metadata ) || ! is_string( $metadata['message_id'] ?? null ) ) {
+					continue;
+				}
+				if ( 'question_cancelled' === ( $event['type'] ?? null ) ) {
+					$cancelled[ $run_id ][ $metadata['message_id'] ] = true;
+				} elseif ( 'question_answer_claimed' === ( $event['type'] ?? null ) ) {
+					$answered[ $run_id ][ $metadata['message_id'] ] = true;
+				}
+			}
+		}
+		foreach ( $questions as $id => &$question ) {
+			$run_id            = $run_ids[ $id ];
+			$run               = $state['runs'][ $run_id ] ?? array();
+			$open              = ( $run['session_id'] ?? null ) === $session_id && self::STATUS_RUNNING === ( $run['status'] ?? null )
+				&& ! self::is_cancellation_requested( $run ) && $latest[ $run_id ] === $id && ! isset( $cancelled[ $run_id ][ $id ] );
+			$question['state'] = isset( $answered[ $run_id ][ $id ] ) ? 'answered' : ( $open ? 'open' : 'cancelled' );
+		}
+		unset( $question );
+		return $questions;
 	}
 
 	/**
@@ -945,13 +1024,18 @@ class WP_Agent_Chat_Run_Control {
 			return $canonical_owner;
 		}
 
-		$payload    = array(
+		$conversation_store ??= WP_Agent_Conversation_Sessions::get_store();
+		$publish              = null;
+		$payload              = array(
 			'agent'          => sanitize_title( self::string_value( $input['agent'] ?? null ) ),
 			'message'        => self::string_value( $input['message'] ?? null ),
 			'attachments'    => is_array( $input['attachments'] ?? null ) ? $input['attachments'] : array(),
 			'client_context' => is_array( $input['client_context'] ?? null ) ? $input['client_context'] : array(),
 		);
-		$item_bytes = self::encoded_size( $payload );
+		$item_bytes           = self::encoded_size( $payload );
+		if ( count( $payload['attachments'] ) > 20 ) {
+			return new \WP_Error( 'agents_chat_queue_item_too_large', 'Queued messages are limited to 20 attachments.', array( 'status' => 400 ) );
+		}
 		if ( $item_bytes > self::MAX_QUEUED_ITEM_BYTES ) {
 			return new \WP_Error(
 				'agents_chat_queue_item_too_large',
@@ -962,7 +1046,7 @@ class WP_Agent_Chat_Run_Control {
 
 		try {
 			$result = self::mutate_state(
-			static function ( array $state ) use ( $input, $session_id, $canonical_owner, $payload, $item_bytes ): array {
+			static function ( array $state ) use ( $input, $session_id, $canonical_owner, $payload, $item_bytes, $conversation_store, $owner, &$publish ): array {
 				$target = self::queue_target_from_state( $input, $state, $canonical_owner );
 				if ( $target instanceof \WP_Error ) {
 					return array(
@@ -970,7 +1054,15 @@ class WP_Agent_Chat_Run_Control {
 						'result' => $target,
 					);
 				}
-				if ( self::is_terminal_status( $state['runs'][ $target['run_id'] ]['status'] ?? null ) ) {
+				$run         = $state['runs'][ $target['run_id'] ];
+				$question_id = self::queue_question( $state, $run, $input, $conversation_store );
+				if ( $question_id instanceof \WP_Error ) {
+					return array(
+						'state'  => $state,
+						'result' => $question_id,
+					);
+				}
+				if ( self::is_terminal_status( $run['status'] ?? null ) ) {
 					return array(
 						'state'  => $state,
 						'result' => new \WP_Error( 'agents_chat_run_already_finished', 'Messages cannot be queued for a chat run that has reached a terminal status.', array( 'status' => 409 ) ),
@@ -1002,6 +1094,43 @@ class WP_Agent_Chat_Run_Control {
 					'_owner'            => $canonical_owner,
 				);
 
+				if ( null !== $question_id && null !== $conversation_store ) {
+					if ( '' === trim( $payload['message'] ) && array() === $payload['attachments'] ) {
+						return array(
+							'state'  => $state,
+							'result' => new \WP_Error( 'agents_chat_answer_empty', 'An answer must contain text or files.', array( 'status' => 400 ) ),
+						);
+					}
+					$item['question_id'] = $question_id;
+					$answer              = WP_Agent_Message::normalize( array(
+						'id'          => $queued_id,
+						'role'        => 'user',
+						'content'     => $payload['message'],
+						'attachments' => $payload['attachments'],
+						'created_at'  => $item['created_at'],
+						'metadata'    => array(
+							'_agents_chat_run_id' => $target['run_id'],
+							'_agents_answer_to'   => $question_id,
+						),
+					) );
+					$principal           = $input['principal'] ?? null;
+					$user_id             = $principal instanceof WP_Agent_Execution_Principal ? $principal->acting_user_id : 0;
+					$answer              = WP_Agent_Message::with_turn_author( $answer, '', $user_id );
+					$defer               = static function ( \Closure $notify ) use ( &$publish ): void {
+						$publish = $notify;
+					};
+					$expected_owner      = null === $owner ? null : array(
+						'type' => self::string_value( $owner['type'] ?? null ),
+						'key'  => self::string_value( $owner['key'] ?? null ),
+					);
+					if ( ! WP_Agent_Conversation_Events::append( $conversation_store, $session_id, array( $answer ), $run, $defer, $expected_owner ) ) {
+						return array(
+							'state'  => $state,
+							'result' => self::transcript_write_failed(),
+						);
+					}
+				}
+
 				$session_queue[]                = $item;
 				$state['queues'][ $session_id ] = $session_queue;
 				$position                       = count( $state['queues'][ $session_id ] );
@@ -1029,7 +1158,47 @@ class WP_Agent_Chat_Run_Control {
 		if ( ! is_array( $result ) ) {
 			throw new \RuntimeException( 'Atomic chat queue mutation returned an invalid result.' );
 		}
+		if ( null !== $publish ) {
+			$publish();
+		}
 		return self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) );
+	}
+
+	/**
+	 * Select the latest question under the same lock that admits its answer.
+	 *
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array<string,mixed> $run Target run.
+	 * @param array<string,mixed> $input Queue input.
+	 */
+	private static function queue_question( array $state, array $run, array $input, ?WP_Agent_Conversation_Store $store ): string|\WP_Error|null {
+		$requested = self::string_value( $input['question_id'] ?? null );
+		if ( '' === $requested && in_array( $run['status'] ?? null, array( self::STATUS_APPROVAL_REQUIRED, self::STATUS_RUNTIME_TOOL_PENDING ), true ) ) {
+			return null;
+		}
+		$session_id = self::string_value( $run['session_id'] ?? null );
+		$run_id     = $run['run_id'] ?? null;
+		$session    = $store?->get_session( $session_id );
+		$messages   = is_array( $session['messages'] ?? null ) ? $session['messages'] : array();
+		foreach ( array_reverse( $messages ) as $message ) {
+			if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) || ( $message['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id || null === WP_Agent_Message::input_question( $message ) ) {
+				continue;
+			}
+			$id = self::string_value( $message['id'] ?? null );
+			if ( '' === $id ) {
+				continue;
+			}
+			$question = self::questions_from_state( $state, $session_id, $messages )[ $id ];
+			if ( ( '' === $requested || $requested === $id ) && 'open' === $question['state'] ) {
+				return $id;
+			}
+			return self::question_closed();
+		}
+		return '' === $requested ? null : self::question_closed();
+	}
+
+	public static function question_closed(): \WP_Error {
+		return new \WP_Error( 'agents_chat_question_closed', 'The question is no longer open. It may have been answered or cancelled, or its run has ended.', array( 'status' => 409 ) );
 	}
 
 	/**
@@ -1048,11 +1217,11 @@ class WP_Agent_Chat_Run_Control {
 		try {
 			$result = self::mutate_state(
 			static function ( array $state ) use ( $session_id, $canonical_owner ): array {
-				$items = array_values( array_filter(
+				$items                          = array_values( array_filter(
 					$state['queues'][ $session_id ] ?? array(),
-					static fn( array $item ): bool => self::fingerprint_matches( $item['_owner'] ?? null, $canonical_owner )
+					static fn( array $item ): bool => self::fingerprint_matches( $item['_owner'] ?? null, $canonical_owner ) && ! isset( $item['question_id'] )
 				) );
-				unset( $state['queues'][ $session_id ] );
+				$state['queues'][ $session_id ] = array_values( array_filter( $state['queues'][ $session_id ] ?? array(), static fn( array $item ): bool => isset( $item['question_id'] ) ) );
 				return array(
 					'state'  => $state,
 					'result' => array_map( array( self::class, 'public_queue_item' ), $items ),
@@ -1266,12 +1435,12 @@ class WP_Agent_Chat_Run_Control {
 			return $appended;
 		}
 
-		if ( self::tracks_reply( $target['run'] ) ) {
-			foreach ( $appended as &$message ) {
+		foreach ( $appended as &$message ) {
+			if ( self::tracks_reply( $target['run'] ) || WP_Agent_Message::TYPE_INPUT_REQUIRED === $message['type'] ) {
 				$message['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array() );
 			}
-			unset( $message );
 		}
+		unset( $message );
 		$appended = array_map( static fn( array $message ): array => self::attribute_run_message( $message, $target ), $appended );
 		if ( ! WP_Agent_Conversation_Events::append( $target['store'], $target['session_id'], $appended, $target['run'] ) ) {
 			return new \WP_Error( 'agents_chat_run_transcript_write_failed', 'The conversation store rejected the transcript write.' );
@@ -1353,8 +1522,8 @@ class WP_Agent_Chat_Run_Control {
 				continue;
 			}
 
-			if ( self::tracks_reply( $target['run'] ) ) {
-				if ( ! is_array( $stored['metadata'] ?? null ) || ( $stored['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id ) {
+			if ( self::tracks_reply( $target['run'] ) || WP_Agent_Message::TYPE_INPUT_REQUIRED === $replacement['type'] ) {
+				if ( self::tracks_reply( $target['run'] ) && ( ! is_array( $stored['metadata'] ?? null ) || ( $stored['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id ) ) {
 					break;
 				}
 				$replacement['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $replacement['metadata'] ?? null ) ? $replacement['metadata'] : array() );
@@ -1600,6 +1769,10 @@ class WP_Agent_Chat_Run_Control {
 					$remaining  = array();
 					foreach ( array_values( $state['queues'][ $session_id ] ?? array() ) as $item ) {
 						if ( self::string_value( $item['_owner'] ?? '' ) === $owner && self::string_value( $item['run_id'] ?? '' ) === $run_id ) {
+							if ( isset( $item['question_id'] ) ) {
+								// Keep the claim visible even if another request cached the pre-answer transcript.
+								$state = self::record_event( $state, $run_id, 'question_answer_claimed', array( 'message_id' => $item['question_id'] ) );
+							}
 							$claimed[] = self::public_queue_item( $item );
 							continue;
 						}
