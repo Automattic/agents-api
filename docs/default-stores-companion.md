@@ -245,6 +245,28 @@ and pauses. Target replies appear in prompt context, not in the origin
 transcript. The context warns the agent not to repeat private details when
 someone in the origin can't read a target.
 
+#### Discover where an agent can send
+
+`agents/list-send-targets` uses the same running turn and posting permissions as
+`agents/send-message`. It takes no run ID or claim token from the model and does
+not create conversations. Bridged and fixed direct channels are excluded.
+
+Each entry in `channels` includes `channel_id`, `name`, `parent` (or `null`),
+`session_id` for the main conversation (or `null`), and `paused`. The parent name
+is omitted when the asking person cannot read the parent. `agents` contains
+`{slug, label}` pairs for agents the person can chat with, including the sender
+when permitted. `threads` contains `{session_id, title, last_activity, paused}`
+entries, newest first. Paused targets still accept posts; the pause affects replies.
+If only a thread is available, its channel is shown for context with
+`channel_target: false` and `session_id: null`.
+
+Optional `search` matches channel names and thread titles, case-insensitively. A
+channel name match includes its recent sendable threads; otherwise only matching
+threads are shown. `limit` defaults to 50 channel entries and accepts up to 100.
+Use `next_cursor` as `cursor` when `has_more` is true. The `threads` input defaults
+to 10 per channel and accepts 0–50; `has_more_threads` marks truncated thread
+lists. Setting `threads` to 0 skips thread discovery.
+
 #### Follow a thread
 
 In native channels, you follow a thread when you start it, post in it, or are

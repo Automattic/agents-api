@@ -17,7 +17,12 @@ require_once __DIR__ . '/fixtures/conversation-sqlite.php';
 
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\Tools\WP_Agent_Ability_Tool_Executor;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Pause_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
+
+use function AgentsAPI\AI\Connectors\agents_a2a_site_workspace;
 
 function get_current_user_id(): int { return $GLOBALS['send_user']; }
 function wp_set_current_user( int $id ): void { $GLOBALS['send_user'] = $id; }
@@ -94,11 +99,12 @@ wp_set_current_user( 1 );
 $stop = $channel( 'Hop limit', array( 'agent' => 'worker' ) );
 $stop_id = $main( $stop );
 
-$send = static function ( array $turn, array $input, ?string $agent = null ) {
-	return WP_Agent_Ability_Dispatcher::dispatch_for_model( 'agents/send-message', $input, WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR, $agent ?? $turn['agent'], chat_claim: array(
+$model = static function ( string $ability, array $turn, array $input, ?string $agent = null ) {
+	return WP_Agent_Ability_Dispatcher::dispatch_for_model( 'agents/' . $ability, $input, WP_Agent_Ability_Dispatcher::CALLER_TOOL_EXECUTOR, $agent ?? $turn['agent'], chat_claim: array(
 		'run_id' => $turn['run_id'], 'token' => $turn['_agents_run_claim_token'], 'workspace' => null,
 	) );
 };
+$send = static fn( array $turn, array $input, ?string $agent = null ) => $model( 'send-message', $turn, $input, $agent );
 $receipts = array();
 $turns = array();
 $base = array( 'message' => 'Work on this', 'idempotency_key' => 'task', 'mentions' => array( array( 'type' => 'agent', 'id' => 'worker' ) ) );
@@ -325,4 +331,97 @@ foreach ( array(
 		$check( true, str_contains( $transcript, 'callback limit was reached' ), 'the callback limit leaves a visible notice' );
 	}
 }
+// Compare the public read and write abilities against the same stored targets.
+$channels = new WP_Agent_Channel_Store();
+$members = new WP_Agent_Conversation_Member_Store();
+$store = new WP_Agent_Table_Conversation_Store();
+$private_parent = $denied['agent only'];
+$thread_only = $channels->create_native_channel( 'Discovery thread only', 'channel', $private_parent['id'], WP_Agent_Channel_Store::VISIBILITY_MEMBERS, 2 );
+$allowed = $channel( 'Discovery Allowed', array( 'agent' => 'sender', 'threads' => 'existing-only' ) );
+$bridged = $channels->upsert_channel( 'slack', 'discovery-bridge', 'Discovery bridged' );
+$direct = $channels->open_direct_channel( 'agent:sender', 'user:1' );
+$must( $run( 'update-member', array( 'scope' => array( 'type' => 'channel', 'id' => (string) $allowed['id'] ), 'member' => 'agent:worker', 'operation' => 'set' ) ) );
+$allowed_main = $main( $allowed );
+$store->get_or_create_main_session( agents_a2a_site_workspace(), array( 'type' => 'channel', 'key' => (string) $thread_only['id'] ) );
+$make_thread = static function ( array $channel, string $name ) use ( $store ): string {
+	$id = $store->create_session_for_owner( agents_a2a_site_workspace(), array( 'type' => 'channel', 'key' => (string) $channel['id'] ) );
+	$store->update_title( $id, $name );
+	return $id;
+};
+$matrix = array();
+foreach ( array(
+	'allowed' => array( $allowed, true, true ),
+	'person only' => array( $denied['person only'], false, false ),
+	'agent only' => array( $denied['agent only'], false, false ),
+	'bridged' => array( $bridged, false, false ),
+	'direct' => array( $direct, false, false ),
+	'thread-only member' => array( $thread_only, false, true ),
+) as $label => list( $destination, $channel_allowed, $thread_allowed ) ) {
+	$id = $make_thread( $destination, 'Discovery needle ' . $label );
+	$matrix[ $label ] = array( $destination['id'], $id, $channel_allowed, $thread_allowed );
+}
+$members->update( 'channel', (string) $bridged['id'], 'user:1', array() );
+$members->update( 'channel', (string) $bridged['id'], 'agent:sender', array() );
+$members->update( 'session', $matrix['thread-only member'][1], 'user:1', array() );
+$hidden = $make_thread( $thread_only, 'Discovery hidden sibling' );
+for ( $i = 0; $i < 51; ++$i ) {
+	$latest = $make_thread( $allowed, 'Discovery recent ' . $i );
+}
+$pauses = new WP_Agent_Conversation_Pause_Store();
+$pauses->pause( array( 'type' => 'session', 'id' => $latest ), 1 );
+for ( $i = 0; $i < 101; ++$i ) {
+	$channel( 'Discovery page ' . $i, array( 'agent' => 'sender' ) );
+}
+$check( 'permission_denied', $run( 'list-send-targets', array() ), 'discovery needs a runtime claim' );
+$handler = static function ( array $turn ) use ( $model, $send, $must, $check, $matrix, $hidden, $allowed, $allowed_main, $private_parent, $latest ): array {
+	$list = static fn( array $input = array() ): array => $must( $model( 'list-send-targets', $turn, $input ) );
+	$check( 'agents_send_run_forbidden', $model( 'list-send-targets', $turn, array(), 'worker' ), 'discovery rejects another agent' );
+	$check( 'agents_chat_run_claim_forbidden', $model( 'list-send-targets', array_replace( $turn, array( '_agents_run_claim_token' => 'wrong' ) ), array() ), 'discovery rejects a bad claim' );
+	wp_set_current_user( 2 );
+	$writes = count( $GLOBALS['wpdb']->writes );
+	$first_page = $list( array( 'limit' => 100, 'threads' => 50 ) );
+	$last_page = $list( array( 'cursor' => $first_page['next_cursor'], 'limit' => 100, 'threads' => 50 ) );
+	$groups = array_column( array_merge( $first_page['channels'], $last_page['channels'] ), null, 'channel_id' );
+	$check( $writes, count( $GLOBALS['wpdb']->writes ), 'discovery writes nothing' );
+	$check( 2, get_current_user_id(), 'discovery restores runtime user' );
+	wp_set_current_user( 1 );
+	$row = $groups[ $matrix['thread-only member'][0] ];
+	$check( array( 'channel_id' => $private_parent['id'] ), $row['parent'], 'unreadable parent name is omitted' );
+	$check( null, $row['session_id'], 'thread-only membership does not expose a main session' );
+	$check( false, in_array( $hidden, array_column( $row['threads'], 'session_id' ), true ), 'inaccessible sibling is not listed' );
+	$check( $allowed_main, $groups[ $allowed['id'] ]['session_id'], 'channel exposes its main session' );
+	$check( array( 'sender', 'worker' ), array_column( $groups[ $allowed['id'] ]['agents'], 'slug' ), 'channel agents include the sender' );
+	$GLOBALS['send_deny_worker'] = true;
+	$page = $list( array( 'search' => 'DISCOVERY ALLOWED' ) );
+	unset( $GLOBALS['send_deny_worker'] );
+	$row = $page['channels'][0];
+	$check( array( $allowed['id'], 10, true ), array( $row['channel_id'], count( $row['threads'] ), $row['has_more_threads'] ), 'case-insensitive channel search and default thread bound' );
+	$check( array( array( 'slug' => 'sender', 'label' => 'sender' ) ), $row['agents'], 'chat permission bounds the channel agent list' );
+	$check( array( $latest, true ), array( $row['threads'][0]['session_id'], $row['threads'][0]['paused'] ), 'recent paused thread is listed first' );
+	$check( array(), $list( array( 'search' => 'discovery allowed', 'threads' => 0 ) )['channels'][0]['threads'], 'zero threads omits thread results' );
+	$check( 50, count( $groups[ $allowed['id'] ]['threads'] ), 'thread results are bounded at fifty' );
+	foreach ( array( 50 => array(), 100 => array( 'limit' => 100 ) ) as $bound => $input ) {
+		$page = $list( $input + array( 'search' => 'discovery page', 'threads' => 0 ) );
+		$row = $page['channels'][0];
+		$check( array( $bound, true, true, null ), array( count( $page['channels'] ), $page['has_more'], $row['channel_target'], $row['session_id'] ), 'channel page bound and sendable channel without a main session' );
+	}
+	$first = $list( array( 'search' => 'NEEDLE', 'limit' => 1, 'threads' => 1 ) );
+	$next = $list( array( 'search' => 'NEEDLE', 'limit' => 1, 'threads' => 1, 'cursor' => $first['next_cursor'] ) );
+	$ids = array_merge( array_column( $first['channels'], 'channel_id' ), array_column( $next['channels'], 'channel_id' ) );
+	sort( $ids );
+	$expected = array( $allowed['id'], $matrix['thread-only member'][0] );
+	sort( $expected );
+	$check( array( $expected, true, false ), array( $ids, $first['has_more'], $next['has_more'] ), 'thread title search pages across authorized channel groups' );
+	foreach ( $matrix as $label => list( $id, $thread, $channel_allowed, $thread_allowed ) ) {
+		// The oldest allowed thread is outside the maximum recent window; find it by title.
+		$row = $groups[ $id ] ?? array();
+		$thread_ids = array_merge( ...array_map( static fn( array $group ): array => array_column( $group['threads'], 'session_id' ), $list( array( 'search' => 'Discovery needle ' . $label ) )['channels'] ) );
+		foreach ( array( 'channel_id' => array( $id, $channel_allowed, $row['channel_target'] ?? false ), 'session_id' => array( $thread, $thread_allowed, in_array( $thread, $thread_ids, true ) ) ) as $field => list( $key, $expected, $listed ) ) {
+			$sent = $send( $turn, array( $field => $key, 'message' => 'Discovery probe', 'idempotency_key' => "$label-$field" ) );
+			$check( array( $expected, $expected ), array( $listed, ! is_wp_error( $sent ) ), "$label: $field listing matches send" );
+		}
+	}
+	return array( 'reply' => 'Discovered' );
+};
+$must( $run( 'chat', array( 'session_id' => $origin_id, 'message' => 'Find destinations', 'agent' => 'sender', 'mentions' => array( array( 'type' => 'agent', 'id' => 'sender' ) ) ) ) );
 agents_api_smoke_finish( 'agents-send-message-smoke', $failures, $passes );

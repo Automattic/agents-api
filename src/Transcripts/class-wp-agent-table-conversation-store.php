@@ -1296,7 +1296,7 @@ KEY user_id (user_id,following)
 		$values[] = $offset;
 
 		$rows     = $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) );
-		$details  = null === $channel ? array() : $this->thread_details( array_filter( $rows, static fn ( array $row ): bool => $row['session_id'] !== $main_id ) );
+		$details  = null === $channel || ! empty( $args['summary_only'] ) ? array() : $this->thread_details( array_filter( $rows, static fn ( array $row ): bool => $row['session_id'] !== $main_id ) );
 		$sessions = array();
 		foreach ( $rows as $row ) {
 			$session = $this->session_array( $row, false );
