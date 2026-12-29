@@ -1133,6 +1133,18 @@ $assert( 0, (int) $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( 'SELECT 
 do_action( 'deleted_user', 3 );
 $assert( 0, (int) $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( 'SELECT COUNT(*) FROM %i WHERE user_id = %d', $follow_table, 3 ) ), 'deleting a user removes their follows' );
 
+// A deleted agent leaves every channel and conversation; the others stay.
+$GLOBALS['channel_smoke_user'] = 1;
+$left       = $run( 'create-channel', array( 'name' => 'Deleted agent' ) )['channel'];
+$left_scope = $member_scope( 'channel', $left['id'] );
+foreach ( array( 'agent:bot-a', 'agent:bot-b' ) as $member ) {
+	$run( 'update-member', $left_scope + array( 'operation' => 'set', 'member' => $member ) );
+}
+$agents_in  = static fn (): array => array_values( array_filter( array_column( $run( 'list-members', $left_scope )['members'], 'member' ), static fn ( string $member ): bool => str_starts_with( $member, 'agent:' ) ) );
+$assert( array( 'agent:bot-a', 'agent:bot-b' ), $agents_in(), 'both agents are in the channel' );
+do_action( 'wp_agent_deleted', 'bot-b' );
+$assert( array( 'agent:bot-a' ), $agents_in(), 'a deleted agent is no longer a member' );
+
 // Mentions are private, survive replays, and never grant read access.
 $GLOBALS['channel_smoke_user'] = 1;
 $inbox = $run( 'create-channel', array( 'name' => 'Mention inbox', 'members' => array( 'user:2', 'user:3' ) ) )['channel'];
