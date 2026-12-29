@@ -392,6 +392,10 @@ decides access. All other REST routes (including the abilities listing and other
 ability namespaces) and XML-RPC reject it with a 401. It is listed and revocable
 in the user's profile like any application password.
 
+Clients can call [`agents/upload-file`](docs/external-clients.md#upload-a-conversation-file)
+with a signed-in user's `upload_files` permission. It saves to the Media Library;
+anyone with the returned URL can access the file.
+
 The route speaks A2A 1.0 (spec v1.0.1) when the request sends
 `A2A-Version: 1.0`: `SendMessage`, `SendStreamingMessage`, `GetTask`,
 `ListTasks`, `CancelTask`, and `SubscribeToTask`, with `TASK_STATE_*` and

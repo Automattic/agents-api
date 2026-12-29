@@ -88,6 +88,25 @@ external daemon / mobile client / message relay
 Agents API owns the generic bridge registration, queue-first delivery, pending
 polling, and ack logic so runtimes do not copy product-specific bridge code.
 
+### Upload a conversation file
+
+Call `agents/upload-file` with `POST /wp-abilities/v1/abilities/agents/upload-file/run`
+using the standard Abilities API body:
+
+```json
+{"input":{"filename":"notes.txt","media_type":"text/plain","data":"SGVsbG8="}}
+```
+
+The ability saves to the WordPress Media Library as the signed-in user, who must
+have `upload_files`. It accepts agent-scoped application passwords without
+opening `/wp/v2/media`. WordPress enforces the site's allowed file types and
+upload size limit. Permission, file type or mismatch, size, and invalid base64
+errors are reported separately.
+
+The response contains `attachment_id`, `url`, `filename`, `media_type`, and `size`
+(in bytes). Clients can send the returned URL as a conversation file part.
+**Anyone with the URL can access the file**, even if the conversation is private.
+
 ### A2A JSON-RPC endpoint
 
 Agents API implements the [A2A 1.0](https://github.com/a2aproject/A2A/blob/v1.0.1/docs/specification.md)
