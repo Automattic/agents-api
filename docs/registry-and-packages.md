@@ -107,6 +107,8 @@ request-local WP_Agent or WP_Agent_Package agent
 
 Owner resolution remains host-owned. `WP_Agent` can declare an `owner_resolver` callback and default config, but Agents API does not call that resolver automatically or grant access. A host materializer should resolve an owner explicitly, pass it into `WP_Agent_Materialization_Request`, and persist only the host-approved installed state. This keeps sensitive owner/access semantics auditable instead of inferred from ambient runtime context.
 
+A plugin that stores agents fires `do_action( 'wp_agent_deleted', $slug )` once it has deleted one for good. Agents API then removes the agent from every channel and conversation on the site. Unregistering an agent doesn't, because an agent can be missing for a single request.
+
 Registered-agent materialization timing is explicit. Product plugins register definitions during `wp_agents_api_init`; host runtimes call `wp_materialize_registered_agents()` later in their own bootstrap, CLI, admin, package-install, or reconcile flow. The helper passes the current registry snapshot to the adapter and does not schedule recurring reconciliation by itself.
 
 Adapter identity and duplicate rules:

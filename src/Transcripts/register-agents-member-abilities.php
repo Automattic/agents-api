@@ -23,6 +23,15 @@ add_action( 'deleted_user', $agents_api_delete_user_channels );
 // WordPress switches to the site before this action.
 add_action( 'remove_user_from_blog', $agents_api_delete_user_channels );
 
+// A plugin that stores agents fires `wp_agent_deleted` with the slug once one is gone for good. Being
+// unregistered isn't enough, as an agent can be missing for a single request.
+add_action(
+	'wp_agent_deleted',
+	static function ( string $slug ): void {
+		( new WP_Agent_Conversation_Member_Store() )->delete_agent( $slug );
+	}
+);
+
 add_action(
 	'wp_abilities_api_init',
 	static function (): void {
