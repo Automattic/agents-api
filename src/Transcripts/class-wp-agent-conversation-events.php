@@ -29,6 +29,22 @@ final class WP_Agent_Conversation_Events {
 	 * @param callable(list<mixed>):bool|null $record_authors Trusted channel participant write.
 	 */
 	public static function append( WP_Agent_Conversation_Store $store, string $session_id, array $messages, array $run = array(), ?callable $defer = null, ?array $owner = null, ?callable $record_authors = null ): bool {
+		$run_id = self::nonempty_string( $run['run_id'] ?? null );
+		foreach ( $messages as &$message ) {
+			if ( ! array_key_exists( 'attachments', $message ) ) {
+				continue;
+			}
+			$files = WP_Agent_Message::url_attachments( $message['attachments'] );
+			unset( $message['attachments'] );
+			if ( array() !== $files ) {
+				$message['attachments'] = $files;
+				if ( null !== $run_id && 'user' === ( $message['role'] ?? null ) ) {
+					$message['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array() );
+				}
+			}
+		}
+		unset( $message );
+
 		$listen = self::has_listeners( self::NOTIFY_ACTION );
 		if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
 			$written = $store->append_messages_with_owner( $session_id, $messages, $owner, $record_authors, $appended, self::user_id( self::metadata( $run )['message_author_user_id'] ?? null ) );

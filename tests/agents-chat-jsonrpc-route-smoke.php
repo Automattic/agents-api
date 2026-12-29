@@ -211,7 +211,7 @@ $params = array(
 			array( 'kind' => 'text', 'text' => 'Hello ' ),
 			array( 'type' => 'text', 'text' => 'world' ),
 			array( 'type' => 'text', 'text' => 'SECRET', 'contentType' => 'context' ),
-			array( 'type' => 'file', 'file' => array( 'name' => 'a.png', 'mimeType' => 'image/png' ) ),
+			array( 'type' => 'file', 'file' => array( 'uri' => 'https://example.com/a.png', 'name' => 'a.png', 'mimeType' => 'image/png' ) ),
 		),
 	),
 	'metadata'       => array( 'locale' => 'es' ),
@@ -847,6 +847,60 @@ foreach ( $v1_cases as $v1_case ) {
 	$v1_actual   = $v1_case['check']( $v1_response );
 	$v1_expected = is_callable( $v1_case['expect'] ) ? $v1_case['expect']() : $v1_case['expect'];
 	agents_api_smoke_assert_equals( $v1_expected, $v1_actual, 'A2A 1.0: ' . $v1_case['label'], $failures, $passes );
+}
+
+$url_file     = array( 'uri' => 'https://example.com/écran.png', 'name' => 'écran.png', 'mimeType' => 'image/png' );
+$inline_file  = array( 'bytes' => 'aW1hZ2U=', 'name' => 'inline.png', 'mimeType' => 'image/png' );
+$legacy_part  = static fn( array $file ): array => array( 'kind' => 'file', 'file' => $file );
+$v1_file      = array( 'url' => $url_file['uri'], 'filename' => $url_file['name'], 'mediaType' => $url_file['mimeType'] );
+$file_turn    = array();
+do_action( 'init' );
+WP_Agents_Registry::get_instance()->register( 'support-agent', array( 'label' => 'Support agent' ) );
+$file_handler = static function ( array $input ) use ( $store, &$file_turn ): array {
+	$file_turn = $input;
+	if ( empty( $input['_agents_routed_turn'] ) ) {
+		// An external handler owns non-routed transcript writes.
+		\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events::append( $store, $input['session_id'], array(
+			array( 'role' => 'user', 'content' => $input['message'], 'attachments' => $input['attachments'] ),
+		), array( 'run_id' => $input['run_id'] ) );
+	}
+	return array( 'reply' => 'File received', 'completed' => true );
+};
+register_chat_handler( $file_handler, 1 );
+register_chat_stream_handler( $file_handler, 1 );
+
+foreach ( array(
+	'0.3' => array( 'message/send', 'message/stream', 'tasks/get', $legacy_part( $url_file ), $legacy_part( $inline_file ) ),
+	'1.0' => array( 'SendMessage', 'SendStreamingMessage', 'GetTask', $v1_file, array( 'raw' => $inline_file['bytes'], 'filename' => $inline_file['name'], 'mediaType' => $inline_file['mimeType'] ) ),
+) as $version => list( $send_method, $stream_method, $get_method, $url_part, $inline_part ) ) {
+	foreach ( array( $send_method, $stream_method ) as $method ) {
+		// Use a configured roster on one context to exercise actual routed ingress.
+		$routed     = 'SendStreamingMessage' === $method && extension_loaded( 'pdo_sqlite' );
+		$context_id = 'files-' . str_replace( '/', '-', $method );
+		if ( $routed ) {
+			$store->create_named_session( $context_id, $workspace, array( 'type' => 'user', 'key' => '7' ), 'support-agent' );
+			$members = new \AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store();
+			$members->maybe_install_schema();
+			$members->update( 'session', $context_id, 'agent:support-agent', array( 'respond' => 'always' ) );
+		}
+		$file_turn = array();
+		$v1_call( $method, array( 'message' => array( 'contextId' => $context_id, 'parts' => array( $url_part, $inline_part ) ) ), $version );
+		agents_api_smoke_assert_equals( array( '', array( $url_file, $inline_file ), $routed ), array( $file_turn['message'] ?? null, $file_turn['attachments'] ?? null, ! empty( $file_turn['_agents_routed_turn'] ) ), "$method delivers files without text", $failures, $passes );
+		$messages = $store->get_session( $context_id )['messages'] ?? array();
+		agents_api_smoke_assert_equals( array( array( $url_file ) ), array_column( $messages, 'attachments' ), "$method saves only the URL attachment on the message", $failures, $passes );
+		$get        = $v1_call( $get_method, array( 'id' => $file_turn['run_id'] ?? '' ), $version );
+		$list_files = $v1_call( 'ListTasks', array( 'contextId' => $context_id, 'historyLength' => 10 ), $version );
+		agents_api_smoke_assert_equals( array( array( $url_part ), array( $url_part ) ), array( $get['result']['history'][0]['parts'] ?? null, $list_files['result']['tasks'][0]['history'][0]['parts'] ?? null ), "$method round-trips only the URL file in both history reads", $failures, $passes );
+	}
+}
+
+$inline_only = $v1_call( 'SendMessage', array( 'message' => array( 'contextId' => 'inline-only', 'parts' => array( array( 'raw' => $inline_file['bytes'] ) ) ) ), '1.0' );
+$inline_task = $v1_call( 'GetTask', array( 'id' => $inline_only['result']['task']['id'] ?? '' ), '1.0' );
+agents_api_smoke_assert_equals( array( array( array( 'bytes' => $inline_file['bytes'] ) ), array(), array( 'ROLE_AGENT' ) ), array( $file_turn['attachments'], array_column( $store->get_session( 'inline-only' )['messages'] ?? array(), 'attachments' ), array_column( $inline_task['result']['history'] ?? array(), 'role' ) ), 'an inline-only send reaches the handler but does not contribute a file to storage or history', $failures, $passes );
+
+foreach ( array( array(), array( array( 'url' => 'data:text/plain;base64,aW1hZ2U=' ) ), array( array( 'raw' => '!!!' ) ) ) as $parts ) {
+	$invalid = $v1_call( 'SendMessage', array( 'message' => array( 'parts' => $parts ) ), '1.0' );
+	agents_api_smoke_assert_equals( -32602, $invalid['error']['code'] ?? null, 'empty turns and invalid file-only turns are rejected', $failures, $passes );
 }
 
 agents_api_smoke_finish( 'JSON-RPC chat adapter', $failures, $passes );

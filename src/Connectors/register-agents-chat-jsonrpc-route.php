@@ -13,6 +13,7 @@
 namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\AI\WP_Agent_Message;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -685,9 +686,6 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 	if ( is_wp_error( $input_messages ) ) {
 		return $input_messages;
 	}
-	if ( '' === trim( $text ) && array() === $input_messages ) {
-		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'params.message must contain non-empty text or paired tool call/results.' );
-	}
 
 	$session_id = array_key_exists( 'contextId', $message ) ? $message['contextId'] : '';
 	if ( array_key_exists( 'contextId', $message ) && ( ! is_string( $session_id ) || ! preg_match( '/^[A-Za-z0-9_.:-]{1,128}$/D', $session_id ) || str_starts_with( $session_id, 'pending:' ) ) ) {
@@ -721,6 +719,9 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 	);
 	if ( array() !== $input_messages ) {
 		$input['input_messages'] = $input_messages;
+	}
+	if ( ! agents_chat_turn_has_content( $input ) ) {
+		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'params.message must contain non-empty text, valid files, or paired tool call/results.' );
 	}
 	$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
 	if ( array_key_exists( 'mentions', $metadata ) ) {
@@ -1089,8 +1090,18 @@ function agents_chat_jsonrpc_attachments( array $message ): array {
 		if ( ! is_array( $part ) || 'file' !== ( $part['kind'] ?? $part['type'] ?? null ) ) {
 			continue;
 		}
-		$file          = isset( $part['file'] ) && is_array( $part['file'] ) ? $part['file'] : array();
-		$attachments[] = \AgentsAPI\AI\agents_api_string_keyed_array( $file );
+		$file = is_array( $part['file'] ?? null ) ? $part['file'] : array();
+		if ( isset( $file['uri'] ) ) {
+			$attachments = array_merge( $attachments, WP_Agent_Message::url_attachments( array( array( 'uri' => $file['uri'] ) + $file ) ) );
+			continue;
+		}
+		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Validate the wire encoding; pass the original bytes through.
+		if ( is_string( $file['bytes'] ?? null ) && '' !== trim( $file['bytes'] ) && false !== base64_decode( $file['bytes'], true ) ) {
+			$attachments[] = array( 'bytes' => $file['bytes'] ) + array_filter( array_intersect_key( $file, array(
+				'name'     => true,
+				'mimeType' => true,
+			) ), 'is_string' );
+		}
 	}
 
 	return $attachments;

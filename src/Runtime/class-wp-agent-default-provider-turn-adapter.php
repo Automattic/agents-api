@@ -1071,6 +1071,12 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 			}
 
 			$candidate_parts = self::message_parts( $message );
+			// The text-only adapter cannot consume files. Give an attachment-only
+			// user turn a prompt without writing synthetic text to the transcript.
+			$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+			if ( array() === $candidate_parts && ( ! empty( $message['attachments'] ) || true === ( $metadata['_agents_attachment_only'] ?? false ) ) ) {
+				$candidate_parts = self::text_parts( 'The user sent attachments that this runtime cannot read.' );
+			}
 			if ( ! empty( $candidate_parts ) ) {
 				$prompt_index = $index;
 				$prompt_parts = $candidate_parts;

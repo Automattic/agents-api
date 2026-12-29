@@ -305,6 +305,7 @@ namespace {
 	}
 	class Agents_Chat_Fake_Prompt_Builder {
 		public function with_message_parts( ...$parts ): self {
+			$GLOBALS['__adapter_smoke']['parts'] = $parts;
 			return $this;
 		}
 		public function using_provider( string $provider ): self {
@@ -1224,6 +1225,13 @@ namespace {
 	echo "\n[3] Error contracts: empty message, unknown agent, missing provider:\n";
 	$empty = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array( 'agent' => 'kitchen-brain', 'message' => '   ' ) );
 	agents_api_smoke_assert_equals( 'agents_chat_empty_message', $empty instanceof WP_Error ? $empty->get_error_code() : '', 'empty message is rejected', $failures, $passes );
+	$reset_provider();
+	$GLOBALS['__adapter_smoke']['results_by_turn'] = array( 1 => $make_result( 'Attachments unavailable.', array(), array( 1, 1, 2 ) ) );
+	$file_only = AgentsAPI\AI\Connectors\WP_Agent_Default_Chat_Handler::execute( array(
+		'agent'       => 'kitchen-brain',
+		'attachments' => array( array( 'bytes' => 'aW1hZ2U=' ) ),
+	) );
+	agents_api_smoke_assert_equals( array( 'Attachments unavailable.', 'The user sent attachments that this runtime cannot read.' ), array( is_array( $file_only ) ? $file_only['reply'] : null, $GLOBALS['__adapter_smoke']['parts'][0]->value ?? null ), 'native text-only provider receives a prompt for an inline-only turn', $failures, $passes );
 	$reset_provider();
 	$client_confirm = static function ( array $declarations, $agent, array $context ): array {
 		if ( in_array( $context['agent_slug'] ?? '', array( 'kitchen-brain', 'rules-brain' ), true ) ) {

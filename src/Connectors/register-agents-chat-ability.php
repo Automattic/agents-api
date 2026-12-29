@@ -131,6 +131,10 @@ add_filter(
  * @return array<string,mixed>|\WP_Error Canonical output, or WP_Error if no runtime is registered.
  */
 function agents_chat_dispatch( array $input ) {
+	if ( ! agents_chat_turn_has_content( $input ) ) {
+		do_action( 'agents_chat_dispatch_failed', 'agents_chat_empty_message', $input );
+		return new \WP_Error( 'agents_chat_empty_message', 'Supply non-empty text, attachments, or paired tool call/results.', array( 'status' => 400 ) );
+	}
 	unset( $input['_agents_routed_turn'], $input['_agents_reply_to_agent'], $input['_agents_called_by'], $input['_agents_called_by_run'], $input['_agents_hops'], $input['_agents_next_agents'], $input['_agents_run_owner'], $input['_agents_called_by_session'], $input['_agents_send_as_person'], $input['_agents_send_untrusted_principal'], $input['_agents_original_agent'], $input['judge'], $input['judge_criteria'] );
 	unset( $input['_agents_send_origin'], $input['_agents_send_chain'], $input['_agents_send_callback'], $input['_agents_send_callback_for'], $input['_agents_send_notice'] );
 	$serialized_principal = is_array( $input['principal'] ?? null );
@@ -174,6 +178,17 @@ function agents_chat_dispatch( array $input ) {
 		return new \WP_Error( 'agents_chat_untrusted_routing_principal', 'A host must attest a serialized chat principal before it can route a conversation.' );
 	}
 	return agents_chat_route_message( $input, $run_context, $routing );
+}
+
+/**
+ * Check for turn content. Transports and runtimes validate their own part shapes.
+ *
+ * @param array<mixed> $input Canonical chat input.
+ */
+function agents_chat_turn_has_content( array $input ): bool {
+	return ( is_string( $input['message'] ?? null ) && '' !== trim( $input['message'] ) )
+		|| ( is_array( $input['attachments'] ?? null ) && array() !== $input['attachments'] )
+		|| ( is_array( $input['input_messages'] ?? null ) && array() !== $input['input_messages'] );
 }
 
 /**
@@ -368,7 +383,8 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 
 			$session_id          = agents_chat_optional_string( $started['session_id'] ?? null ) ?? $session_id;
 			$input['session_id'] = $session_id;
-			unset( $input['message'], $input['input_messages'], $input['history'], $input['attachments'], $input['mentions'] );
+			// The thread already contains the ingress; inline files are available only on this input.
+			unset( $input['message'], $input['input_messages'], $input['history'], $input['mentions'] );
 		}
 		if ( true === ( $started['queued'] ?? false ) ) {
 			return $started + ( null === $message_session_id ? array() : array( 'message_session_id' => $message_session_id ) );
@@ -703,7 +719,7 @@ function agents_chat_input_schema(): array {
 			),
 			'message'               => array(
 				'type'        => 'string',
-				'description' => 'User-side text shorthand for the agent to respond to. Required when input_messages is empty.',
+				'description' => 'User-side text shorthand for the agent to respond to. May be empty or omitted when the turn has attachments or paired tool call/results.',
 			),
 			'mentions'              => agents_chat_mentions_schema(),
 			'input_messages'        => array(
@@ -761,7 +777,7 @@ function agents_chat_input_schema(): array {
 			'session_owner'         => agents_chat_session_owner_schema(),
 			'attachments'           => array(
 				'type'        => 'array',
-				'description' => 'Connector-side attachments (images, voice notes, files, link previews). Shape is runtime-defined; runtimes ignore unknown attachment types.',
+				'description' => 'Connector-side attachments (images, voice notes, files, link previews). Shape is runtime-defined; runtimes ignore unknown attachment types. Only HTTP(S) file references are kept in the transcript.',
 				'default'     => array(),
 				'items'       => array( 'type' => 'object' ),
 			),

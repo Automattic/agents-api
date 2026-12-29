@@ -8,6 +8,7 @@
 namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
@@ -124,21 +125,35 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 		$task['status']['timestamp'] = gmdate( DATE_ATOM, $timestamp );
 	}
 	$history = array();
+	$reply   = null;
 	foreach ( is_array( $session['messages'] ?? null ) ? $session['messages'] : array() as $message ) {
-		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) || ( $message['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id || 'assistant' !== ( $message['role'] ?? null ) ) {
+		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) || ( $message['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id ) {
 			continue;
 		}
-		if ( ! in_array( $message['type'] ?? 'text', array( 'text', 'final_result', 'input_required', 'approval_required' ), true ) || ! is_string( $message['content'] ?? null ) || '' === $message['content'] ) {
-			continue;
+		$role = $message['role'] ?? null;
+		$id   = agents_api_scalar_to_string( $message['id'] ?? null );
+		if ( 'user' === $role ) {
+			$parts = agents_a2a_message_parts( $message );
+			if ( in_array( 'file', array_column( $parts, 'kind' ), true ) ) {
+				$history[] = array_replace( agents_chat_jsonrpc_agent_message( '', $run_id, $session_id, $id ), array(
+					'role'  => 'user',
+					'parts' => $parts,
+				) );
+			}
+		} elseif ( 'assistant' === $role && in_array( $message['type'] ?? 'text', array( 'text', 'final_result', 'input_required', 'approval_required' ), true ) && is_string( $message['content'] ?? null ) && '' !== $message['content'] ) {
+			$reply     = agents_chat_jsonrpc_agent_message( $message['content'], $run_id, $session_id, $id );
+			$history[] = $reply;
 		}
-		$history[] = agents_chat_jsonrpc_agent_message( $message['content'], $run_id, $session_id, \AgentsAPI\AI\agents_api_scalar_to_string( $message['id'] ?? null ) );
 	}
-	if ( array() === $history && is_string( $metadata['a2a_output_reply'] ?? null ) && '' !== $metadata['a2a_output_reply'] ) {
-		$history[] = agents_chat_jsonrpc_agent_message( $metadata['a2a_output_reply'], $run_id, $session_id );
+	if ( null === $reply && is_string( $metadata['a2a_output_reply'] ?? null ) && '' !== $metadata['a2a_output_reply'] ) {
+		$reply     = agents_chat_jsonrpc_agent_message( $metadata['a2a_output_reply'], $run_id, $session_id );
+		$history[] = $reply;
 	}
 	if ( array() !== $history ) {
-		$task['history']           = $history;
-		$task['status']['message'] = $history[ count( $history ) - 1 ];
+		$task['history'] = $history;
+	}
+	if ( null !== $reply ) {
+		$task['status']['message'] = $reply;
 	}
 	$failure = is_array( $metadata['failure'] ?? null ) ? $metadata['failure'] : array();
 	$notice  = '';
@@ -622,18 +637,17 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 		if ( null !== $created ) {
 			$details['createdAt'] = gmdate( DATE_ATOM, $created );
 		}
+		$parts = agents_a2a_message_parts( $message );
+		if ( array() === $parts ) {
+			continue;
+		}
 		$history[] = array(
 			'kind'      => 'message',
 			'messageId' => $id,
 			'role'      => 'user' === $role ? 'user' : 'agent',
 			'contextId' => $input['session_id'],
 			'taskId'    => $input['session_id'],
-			'parts'     => array(
-				array(
-					'kind' => 'text',
-					'text' => agents_api_scalar_to_string( $message['content'] ?? null ),
-				),
-			),
+			'parts'     => $parts,
 			'metadata'  => (object) $details,
 		);
 	}
@@ -641,6 +655,33 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 		'history'       => $history,
 		'message_count' => $count,
 	);
+}
+
+/**
+ * Project text and durable file references from a transcript item.
+ *
+ * @param array<mixed> $message Saved message.
+ * @return list<array<string,mixed>>
+ */
+function agents_a2a_message_parts( array $message ): array {
+	$text  = agents_api_scalar_to_string( $message['content'] ?? null );
+	$parts = '' === $text ? array() : array(
+		array(
+			'kind' => 'text',
+			'text' => $text,
+		),
+	);
+	foreach ( WP_Agent_Message::url_attachments( $message['attachments'] ?? null ) as $file ) {
+		$parts[] = array(
+			'kind' => 'file',
+			'file' => array_filter( array(
+				'uri'      => $file['uri'] ?? $file['url'] ?? null,
+				'name'     => $file['name'] ?? $file['filename'] ?? null,
+				'mimeType' => $file['mimeType'] ?? $file['mediaType'] ?? $file['mime_type'] ?? $file['mime'] ?? null,
+			), static fn( $value ): bool => null !== $value ),
+		);
+	}
+	return $parts;
 }
 
 /** Map the canonical run lifecycle to internal (A2A 0.3) TaskState values; see agents_a2a_v1_state(). */
@@ -698,8 +739,8 @@ function agents_a2a_stream_status( string $task_id, string $context_id, array $t
 		$final  = ! in_array( $status['state'], array( 'submitted', 'working' ), true );
 		foreach ( $snapshot['history'] ?? array() as $message ) {
 			$id = \AgentsAPI\AI\agents_api_scalar_to_string( $message['messageId'] ?? null );
-			if ( $final && ( $status['message'] ?? null ) === $message ) {
-				continue; // The final status already carries this reply.
+			if ( 'agent' !== ( $message['role'] ?? null ) || ( $final && ( $status['message'] ?? null ) === $message ) ) {
+				continue; // Ingress is history only; the final status already carries its reply.
 			}
 			if ( ( $seen[ $id ] ?? null ) !== $message ) {
 				$update( array( 'message' => $message ) + $status, false );
