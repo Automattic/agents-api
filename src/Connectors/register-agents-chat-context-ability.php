@@ -26,7 +26,7 @@ add_action(
 			AGENTS_COMPOSE_CHAT_CONTEXT_ABILITY,
 			array(
 				'label'               => 'Compose Chat Context',
-				'description'         => 'Return the chat context sections the site composes for a turn, the same text agents/chat passes to its runtime as context_sections. Empty when nothing is known.',
+				'description'         => 'Return what the site gives a runtime for a turn: the chat context sections, the same text agents/chat passes as context_sections and empty when nothing is known, and the only tools the turn may run.',
 				'category'            => 'agents-api',
 				'input_schema'        => array(
 					'type'                 => 'object',
@@ -50,9 +50,14 @@ add_action(
 				'output_schema'       => array(
 					'type'       => 'object',
 					'properties' => array(
-						'text' => array( 'type' => 'string' ),
+						'text'  => array( 'type' => 'string' ),
+						'tools' => array(
+							'type'        => array( 'array', 'null' ),
+							'items'       => array( 'type' => 'string' ),
+							'description' => 'The only tools the agent may run in this turn when it answers the caller. Empty for none, null for no limit.',
+						),
 					),
-					'required'   => array( 'text' ),
+					'required'   => array( 'text', 'tools' ),
 				),
 				'execute_callback'    => __NAMESPACE__ . '\\agents_compose_chat_context',
 				'permission_callback' => 'AgentsAPI\\Core\\Database\\Chat\\agents_conversation_sessions_permission',
@@ -72,7 +77,7 @@ add_action(
  * Compose chat context for one turn, authorizing any session against the caller.
  *
  * @param array<string,mixed> $input Ability input.
- * @return array{text:string}|\WP_Error
+ * @return array{text:string,tools:string[]|null}|\WP_Error
  */
 function agents_compose_chat_context( array $input ): array|\WP_Error {
 	$session    = null;
@@ -90,7 +95,7 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 
 	$client_context = is_array( $input['client_context'] ?? null ) ? $input['client_context'] : array();
 	return array(
-		'text' => agents_chat_compose_context(
+		'text'  => agents_chat_compose_context(
 			array(
 				'agent'          => $input['agent'] ?? null,
 				'session_id'     => '' === $session_id ? null : $session_id,
@@ -99,6 +104,7 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 			$session,
 			(bool) apply_filters( 'agents_api_chat_context_from_cli', false )
 		),
+		'tools' => agents_chat_tools( array( 'agent' => $input['agent'] ?? null ) ),
 	);
 }
 

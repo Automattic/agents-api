@@ -362,17 +362,22 @@ the same context text with the read-only `agents/compose-chat-context` ability
 WP-CLI:
 
 ```sh
-wp agents chat-context --user=alice --session-id=<id> \
+wp agents chat-context --user=alice --agent=support --session-id=<id> \
   --client-context='{"client_name":"acme-desk","client_label":"Acme Desk"}'
-# {"text":"You are replying in Acme Desk."}
+# {"text":"You are replying in Acme Desk.","tools":null}
 ```
 
 Input: optional `agent`, `session_id`, and `client_context` (the turn's
 `client_context` keys, such as `client_name`, `client_label`, `source`). The
 session must be readable by the caller; for a channel-owned session the stored
-connector, channel and thread title win over the hints. Output: `{ "text" }`,
-exactly what `agents/chat` passes to its runtime as `context_sections`, and an
-empty string when nothing is known.
+connector, channel and thread title win over the hints. Output:
+
+- `text`: exactly what `agents/chat` passes to its runtime as
+  `context_sections`, and an empty string when nothing is known.
+- `tools`: the only tools `agent` may run in the turn when it answers the
+  caller, the same list as `chat_tools` from `agents/can-access-agent`. The
+  runtime enforces it. When it runs the turn for someone other than the caller,
+  it also applies that person's `chat_tools`.
 
 `wp agents chat-context` also shows the turn agent's resolved response settings
 and how to change them when the selected `--user` can manage membership for the
