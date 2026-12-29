@@ -339,6 +339,12 @@ foreach ( array(
 	$assert( array( 'approval_required', 'pending' ), array( $as_agent( $who, 'demo/publish', array( 'post' => $post ), $principal_used )['type'] ?? null, $get( 'publish-' . $post )['status'] ), $label );
 }
 $always = false;
+$choice = null;
+$mode( ALICE, 'approve', 'helper' );
+$outside = AgentsAPI\AI\Approvals\WP_Agent_Pending_Action::from_array( array( 'action_id' => 'outside', 'kind' => 'demo/publish', 'summary' => 'Publish', 'preview' => array( 'post' => 'outside' ), 'apply_input' => array( 'post' => 'outside' ), 'agent' => 'helper', 'creator' => $user, 'created_at' => gmdate( 'c' ) ) );
+$assert( true, AgentsAPI\AI\Approvals\agents_get_pending_action_store()->store( $outside ), 'a runtime saves its own action' );
+$assert( null, AgentsAPI\AI\Approvals\agents_maybe_approve_pending_action( $outside, $connector ), 'and says when a guest asked for it' );
+$assert( 'pending', $get( 'outside' )['status'], 'so it waits' );
 $choice = 'approve';
 $assert( array( 'published' => 'hosted' ), $as_agent( ADMIN, 'demo/publish', array( 'post' => 'hosted' ) ), 'and a host can decide to approve' );
 $GLOBALS['wpdb']->query( "DELETE FROM wp_agents_api_pending_actions WHERE action_id = 'publish-broken'" );

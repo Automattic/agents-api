@@ -8,6 +8,7 @@
 namespace AgentsAPI\AI\Approvals;
 
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -55,11 +56,13 @@ function agents_set_approval_mode( int $user_id, ?string $mode, string $agent = 
  * It goes through the built-in resolver as that person, so their permissions, the action's handler
  * and the audit trail apply as if they had accepted it.
  *
- * @param WP_Agent_Pending_Action $action Saved action.
+ * @param WP_Agent_Pending_Action           $action    Saved action.
+ * @param WP_Agent_Execution_Principal|null $principal Who the agent is answering. Defaults to the running ability call's;
+ *                                                     pass it when raising an action outside one.
  * @return array{result:mixed}|null What applying it returned, which can be a WP_Error. Null when
  *                                  the action is still waiting for a decision.
  */
-function agents_maybe_approve_pending_action( WP_Agent_Pending_Action $action ): ?array {
+function agents_maybe_approve_pending_action( WP_Agent_Pending_Action $action, ?WP_Agent_Execution_Principal $principal = null ): ?array {
 	$store    = agents_get_pending_action_store();
 	$resolver = agents_get_pending_action_resolver();
 	$record   = $store instanceof WP_Agent_Table_Pending_Action_Store ? $store->find( $action->get_action_id() ) : null;
@@ -71,7 +74,7 @@ function agents_maybe_approve_pending_action( WP_Agent_Pending_Action $action ):
 		return null;
 	}
 	// Someone else can be talking to an agent that runs as this person, such as through a connector.
-	$principal = WP_Agent_Ability_Dispatcher::current_model_principal();
+	$principal ??= WP_Agent_Ability_Dispatcher::current_model_principal();
 	if ( null !== $principal?->actor_type && ( 'user' !== $principal->actor_type || (string) $person !== $principal->actor_key ) ) {
 		return null;
 	}
@@ -199,7 +202,7 @@ add_action(
 						'show_in_rest' => true,
 						'annotations'  => array(
 							'readonly'    => false,
-							'destructive' => true,
+							'destructive' => false,
 							'idempotent'  => true,
 						),
 					),

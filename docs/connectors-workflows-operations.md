@@ -751,7 +751,7 @@ add_filter(
 
 An action raised with `always_ask` set to `true` in its `metadata` waits for a person whatever the mode. Use it for what should never happen unseen, such as spending money. `agents_api_pending_action_always_ask` changes that per action.
 
-This applies to calls held by the approval gate. Code that saves actions itself gets it by calling `agents_maybe_approve_pending_action( $action )` after saving: it returns `array( 'result' => … )` when the action was handled, or null when it is still waiting.
+This applies to calls held by the approval gate. Code that saves actions itself gets it by calling `agents_maybe_approve_pending_action( $action )` after saving: it returns `array( 'result' => … )` when the action was handled, or null when it is still waiting. A runtime that runs tools outside ability calls also passes the execution principal, so a guest's request isn't approved as the person the agent acts for.
 
 **Outcomes.** One decision wins: the action moves from `pending` to `applying` in a single update before anything runs, then to `accepted`. If applying it returns a `WP_Error`, returns `success => false` or throws, it ends as `failed` with the error in `resolution_error`, and the caller gets `agents_pending_action_apply_failed`. An action that has been `applying` for a day is also marked `failed`, because its outcome is unknown. That is final, even if the apply reports back later. A failed action isn't retried; raise a new one. An action past `expires_at` becomes `expired` and can't be decided. Rejecting applies nothing; a handler is told about it afterwards.
 
