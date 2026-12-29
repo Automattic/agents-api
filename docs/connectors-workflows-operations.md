@@ -76,7 +76,22 @@ Agents mentioned in a message start together. A runtime that accepts a turn and 
 
 An agent can call on several others in its reply. When one of them calls it back, it waits until all of them are done, and then answers once. A message from a person does not wait for that.
 
-In a routed conversation, a message for a busy agent is appended at once and its turn starts when that agent's run ends or starts waiting for its agent, including after cancellation. Several messages waiting for the same agent are answered in one turn. If every selected agent is busy, `agents/chat` returns `session_id`, `queued: true`, `message_appended: true`, and an empty `responders` list, with no `reply` or new `run_id`. Synchronous REST and JSON-RPC return HTTP 202; JSON-RPC puts the receipt flags in the submitted Task's metadata. If some of them could start, `responders` lists those.
+For `agents/send-message`, run control waits for the sending run and all target
+runs and waiting turns, including hand-offs. It admits one callback per sending
+run in the origin conversation. The callback waits for a busy agent and uses
+its sending turn's depth, asking principal, and tool limits. The
+`agents_chat_send_callback_limit` filter defaults to 10 callbacks per person
+message across the chain. The origin shows a notice when this limit or the
+mention depth limit stops work.
+
+The callback reads bounded replies and run outcomes as prompt context, not as
+transcript messages. It omits targets the asking person can no longer read and
+does not start if none are readable, the person cannot post in the origin, or
+an involved conversation is paused or deleted. External runtimes receive the
+section in `context_sections`. They can also compose it with
+`wp agents chat-context --agent=<slug> --session-id=<id> --run-id=<id> --claim-token=<token> --user=<person>`.
+
+In a routed conversation, a message for a busy agent is appended at once and its turn starts when that agent's run ends or starts waiting for its agent, including after cancellation. Ordinary messages waiting for the same agent are answered in one turn. Send work and callbacks keep their own routing context. If every selected agent is busy, `agents/chat` returns `session_id`, `queued: true`, `message_appended: true`, and an empty `responders` list, with no `reply` or new `run_id`. Synchronous REST and JSON-RPC return HTTP 202; JSON-RPC puts the receipt flags in the submitted Task's metadata. If some of them could start, `responders` lists those.
 
 Waiting turns are separate from `agents/queue-chat-message`, which sends input to one active run. Use `agents_chat_pending_message_limit` to change how many turns can wait for one run (default 20). A full queue, and a second message to a busy agent in a session that isn't routed, return `409 agents_chat_run_session_busy`.
 
@@ -91,7 +106,7 @@ Agents API owns the generic run-control ability contracts and default run-contro
 
 Clients can expose status, Stop, and Queue controls whenever these canonical abilities are available and the caller has permission for the selected agent. The default handlers preserve safe behavior for synchronous runtimes; runtime-specific handlers are enhancements, not prerequisites.
 
-The default run-control state is bounded. Client-supplied run ids (`run_id`, or the legacy A2A 0.3 JSON-RPC `params.id`; A2A 1.0 task ids are always server-generated) must be 1-128 characters of `[A-Za-z0-9_.:-]` and are rejected before any state is written. Terminal runs and their events are evicted after one day and beyond the 100 most recent. The default queue only accepts messages for a non-terminal run, caps each item (message, attachments and client context) at 64 KB, a session at 20 queued items and the whole queue at 1 MB, and drops queued items once their run reaches a terminal status. Reserved pseudo-agent ids such as `__wordpress_user__` are never valid `agents/chat` targets.
+The default run-control state is bounded. Client-supplied run ids (`run_id`, or the legacy A2A 0.3 JSON-RPC `params.id`; A2A 1.0 task ids are always server-generated) must be 1-128 characters of `[A-Za-z0-9_.:-]` and are rejected before any state is written. Terminal runs and their events are evicted after one day and beyond the 100 most recent. Send runs stay findable while their work is open. Temporary routing holds expire if a process stops before releasing them. The default queue only accepts messages for a non-terminal run, caps each item (message, attachments and client context) at 64 KB, a session at 20 queued items and the whole queue at 1 MB, and drops queued items once their run reaches a terminal status. Reserved pseudo-agent ids such as `__wordpress_user__` are never valid `agents/chat` targets.
 
 Run status vocabulary is bounded to `queued`, `running`, `cancelling`, `cancelled`, `completed`, `failed`, `runtime_tool_pending`, `approval_required`, `budget_exceeded`, `stalled`, `interrupted`, and `waiting_for_agent`. The canonical run payload is:
 

@@ -100,7 +100,7 @@ function agents_send_message( array $input ): array|\WP_Error {
 
 /**
  * @param array<string,mixed> $input Ability input.
- * @param array{session_id:string,agent:string,hops:int,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}} $sender Stored sender facts.
+ * @param array{session_id:string,agent:string,hops:int,chain:string,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}} $sender Stored sender facts.
  * @param \AgentsAPI\AI\WP_Agent_Execution_Principal $person Original asking person.
  * @param array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope} $claim Bound run.
  * @return array<string,mixed>|\WP_Error
@@ -165,49 +165,55 @@ function agents_send_message_to_target( array $input, array $sender, \AgentsAPI\
 	if ( true !== $receipt ) {
 		return $receipt;
 	}
-	if ( null === $session && null !== $channel_id ) {
-		$session = $store->get_or_create_main_session( $workspace, $owner );
-		$id      = agents_chat_optional_string( $session['session_id'] ?? null );
+	$saved = array();
+	try {
+		if ( null === $session && null !== $channel_id ) {
+			$session = $store->get_or_create_main_session( $workspace, $owner );
+			$id      = agents_chat_optional_string( $session['session_id'] ?? null );
+		}
+		if ( null === $id ) {
+			return new \WP_Error( 'agents_send_invalid_target', 'The target conversation could not be resolved.' );
+		}
+		$routing_input['session_id'] = $id;
+		$routing_input['message']    = $message;
+		$routing_input['mentions']   = $mentions;
+		if ( null !== $claim['workspace'] ) {
+			$routing_input['workspace'] = $workspace->to_array();
+		}
+		$context = array(
+			'workspace'          => $claim['workspace'],
+			'owner'              => $owner,
+			'principal'          => $person,
+			'conversation_store' => $store,
+		);
+		$routing = agents_chat_routing_context( $routing_input, $context, $start_thread );
+		if ( ! is_array( $routing ) ) {
+			return $routing ?? new \WP_Error( 'agents_send_invalid_target', 'The target conversation could not be routed.' );
+		}
+		$routing_input['principal']              = $person->to_array();
+		$routing_input['_agents_send_as_person'] = true;
+		$message_id                              = WP_Agent_Chat_Run_Control::generate_run_id( 'send_' );
+		$result                                  = agents_chat_route_message( $routing_input, $context, $routing, array(
+			'agent'        => $sender['agent'],
+			'session_id'   => $sender['session_id'],
+			'run_id'       => $claim['run_id'],
+			'hops'         => $sender['hops'],
+			'chain'        => $sender['chain'],
+			'message_id'   => $message_id,
+			'start_thread' => $start_thread,
+			'title'        => trim( agents_chat_optional_string( $input['title'] ?? null ) ?? '' ),
+		) );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		$receipt = array( 'message_id' => $message_id ) + array_intersect_key( $result, array(
+			'session_id'         => true,
+			'message_session_id' => true,
+			'responders'         => true,
+		) );
+		$saved   = $receipt;
+		return $receipt;
+	} finally {
+		WP_Agent_Chat_Run_Control::send_receipt( $claim['run_id'], $claim['token'], $sender['agent'], $claim['workspace'], $key, $target, $saved );
 	}
-	if ( null === $id ) {
-		return new \WP_Error( 'agents_send_invalid_target', 'The target conversation could not be resolved.' );
-	}
-	$routing_input['session_id'] = $id;
-	$routing_input['message']    = $message;
-	$routing_input['mentions']   = $mentions;
-	if ( null !== $claim['workspace'] ) {
-		$routing_input['workspace'] = $workspace->to_array();
-	}
-	$context = array(
-		'workspace'          => $claim['workspace'],
-		'owner'              => $owner,
-		'principal'          => $person,
-		'conversation_store' => $store,
-	);
-	$routing = agents_chat_routing_context( $routing_input, $context, $start_thread );
-	if ( ! is_array( $routing ) ) {
-		return $routing ?? new \WP_Error( 'agents_send_invalid_target', 'The target conversation could not be routed.' );
-	}
-	$routing_input['principal']              = $person->to_array();
-	$routing_input['_agents_send_as_person'] = true;
-	$message_id                              = WP_Agent_Chat_Run_Control::generate_run_id( 'send_' );
-	$result                                  = agents_chat_route_message( $routing_input, $context, $routing, array(
-		'agent'        => $sender['agent'],
-		'session_id'   => $sender['session_id'],
-		'run_id'       => $claim['run_id'],
-		'hops'         => $sender['hops'],
-		'message_id'   => $message_id,
-		'start_thread' => $start_thread,
-		'title'        => trim( agents_chat_optional_string( $input['title'] ?? null ) ?? '' ),
-	) );
-	if ( is_wp_error( $result ) ) {
-		return $result;
-	}
-	$receipt = array( 'message_id' => $message_id ) + array_intersect_key( $result, array(
-		'session_id'         => true,
-		'message_session_id' => true,
-		'responders'         => true,
-	) );
-	WP_Agent_Chat_Run_Control::send_receipt( $claim['run_id'], $claim['token'], $sender['agent'], $claim['workspace'], $key, $target, $receipt );
-	return $receipt;
 }

@@ -132,6 +132,7 @@ add_filter(
  */
 function agents_chat_dispatch( array $input ) {
 	unset( $input['_agents_routed_turn'], $input['_agents_reply_to_agent'], $input['_agents_called_by'], $input['_agents_called_by_run'], $input['_agents_hops'], $input['_agents_next_agents'], $input['_agents_run_owner'], $input['_agents_called_by_session'], $input['_agents_send_as_person'], $input['_agents_send_untrusted_principal'], $input['_agents_original_agent'], $input['judge'], $input['judge_criteria'] );
+	unset( $input['_agents_send_origin'], $input['_agents_send_chain'], $input['_agents_send_callback'], $input['_agents_send_callback_for'], $input['_agents_send_notice'] );
 	$serialized_principal = is_array( $input['principal'] ?? null );
 	$principal            = agents_chat_principal_from_input( $input );
 	if ( is_wp_error( $principal ) ) {
@@ -331,6 +332,12 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 			$metadata['reply_to_user_id'] = 0;
 		}
 	}
+	foreach ( array( 'origin', 'chain', 'callback', 'callback_for' ) as $key ) {
+		if ( isset( $input[ '_agents_send_' . $key ] ) ) {
+			$metadata[ '_send_' . $key ] = $input[ '_agents_send_' . $key ];
+		}
+	}
+	$metadata['_send_chain'] ??= $run_id;
 	if ( ! empty( $input['_a2a_turn'] ) ) {
 		$metadata['a2a_turn']      = true;
 		$metadata['a2a_addressee'] = agents_chat_optional_string( $input['_agents_original_agent'] ?? null ) ?? $agent;
@@ -341,6 +348,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 			$metadata['_send_source'] = array( 'user_id' => $run_context['principal']->acting_user_id ) + agents_chat_routing_source( array_intersect_key( $input, array(
 				'allow_only'  => true,
 				'tool_policy' => true,
+				'workspace'   => true,
 			) ), $run_context['principal'] );
 		}
 	}
@@ -393,7 +401,7 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 
 		// This is prompt context for both native and external runtimes, not a
 		// transcript message or a field callers may set. Always overwrite it.
-		$input['context_sections'] = agents_chat_compose_context( $input, $session );
+		$input['context_sections'] = agents_chat_compose_context( $input, $session, false, $run_context );
 		$result                    = call_user_func( $run, $input );
 	} catch ( \Throwable $error ) {
 		$fail();
@@ -476,9 +484,10 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
  * @param array<mixed>             $input   Canonical chat turn input.
  * @param array<string,mixed>|null $session Authorized session row from the store, when needed.
  * @param bool                    $from_cli Whether wp agents chat-context composed this turn.
+ * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store}|null $run_context Trusted callback context.
  */
-function agents_chat_compose_context( array $input, ?array $session, bool $from_cli = false ): string {
-	return \WP_Agent_Context_Section_Registry::compose(
+function agents_chat_compose_context( array $input, ?array $session, bool $from_cli = false, ?array $run_context = null ): string {
+	$sections = \WP_Agent_Context_Section_Registry::compose(
 		'chat',
 		array(
 			'mode'           => 'chat',
@@ -489,6 +498,8 @@ function agents_chat_compose_context( array $input, ?array $session, bool $from_
 			'from_cli'       => $from_cli,
 		)
 	)->content;
+	$replies  = null === $run_context ? '' : agents_chat_send_reply_context( $input, $run_context );
+	return '' === $replies ? $sections : trim( $sections . "\n\n" . $replies );
 }
 
 function agents_chat_optional_string( mixed $value ): ?string {

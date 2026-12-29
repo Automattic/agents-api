@@ -32,6 +32,7 @@ class WP_Agent_Chat_Run_Control {
 	public const STATUS_STALLED              = 'stalled';
 	public const STATUS_INTERRUPTED          = 'interrupted';
 	public const STATUS_WAITING_FOR_AGENT    = 'waiting_for_agent';
+	private const SEND_HOLD_SECONDS          = 900;
 	private const OPTION_KEY                 = 'agents_api_chat_run_control';
 
 	/** Maximum length of a client-addressable chat run ID. */
@@ -241,7 +242,7 @@ class WP_Agent_Chat_Run_Control {
 			'metadata'   => isset( $run['metadata'] ) && is_array( $run['metadata'] ) ? $run['metadata'] : array(),
 		);
 
-		unset( $normalized['metadata']['_send_source'], $normalized['metadata']['_send_origin'], $normalized['metadata']['_send_chain'], $normalized['metadata']['_send_callback'] );
+		unset( $normalized['metadata']['_send_source'], $normalized['metadata']['_send_origin'], $normalized['metadata']['_send_chain'], $normalized['metadata']['_send_callback'], $normalized['metadata']['_send_callback_for'] );
 
 		if ( isset( $run['queued_message_id'] ) ) {
 			$normalized['queued_message_id'] = self::string_value( $run['queued_message_id'] );
@@ -395,7 +396,7 @@ class WP_Agent_Chat_Run_Control {
 						}
 					}
 					$agent       = self::run_agent( array( 'metadata' => $metadata ) );
-					$called_back = null !== $pending && ! isset( $metadata['_send_origin'] ) && self::int_value( $metadata['hops'] ?? 0 ) > 0;
+					$called_back = null !== $pending && ! isset( $metadata['_send_origin'] ) && ! isset( $metadata['_send_callback_for'] ) && self::int_value( $metadata['hops'] ?? 0 ) > 0;
 					$active      = self::active_session_claim( $state['runs'], $session_id, $run_id, $agent );
 					if ( $called_back ) {
 						if ( self::has_heard( $state['runs'], $session_id, $agent, self::string_value( $metadata['called_by_run'] ?? '' ) ) ) {
@@ -501,12 +502,11 @@ class WP_Agent_Chat_Run_Control {
 			if ( null !== $entry ) {
 				$items[ $run_id ]                           = $entry;
 				$state['runs'][ $active ]['_waiting_turns'] = $items;
-				$turn                                       = $entry['turn'] ?? null;
-				$origin                                     = is_array( $turn ) && ! empty( $turn['caller_session'] ) ? self::string_value( $turn['caller_run'] ?? '' ) : '';
+				$origin                                     = self::waiting_send_origin( $entry );
 				if ( isset( $state['runs'][ $origin ] ) ) {
 					$waiting                                   = $state['runs'][ $origin ]['_send_waiting'] ?? null;
 					$waiting                                   = is_array( $waiting ) ? $waiting : array();
-					$waiting[ $run_id ]                        = true;
+					$waiting[ $run_id ]                        = time() + self::SEND_HOLD_SECONDS;
 					$state['runs'][ $origin ]['_send_waiting'] = $waiting;
 				}
 			}
@@ -699,8 +699,8 @@ class WP_Agent_Chat_Run_Control {
 		$run_id = self::string_value( $view['run_id'] );
 		$status = $run['status'] ?? null;
 		$ended  = self::is_terminal_status( $status );
-		if ( $ended && self::STATUS_COMPLETED !== $status && ! isset( $run['_continuation'] ) ) {
-			unset( $state['runs'][ $run_id ]['_send_routing'] );
+		if ( $ended && isset( $run['_send_routing'] ) ) {
+			$state['runs'][ $run_id ]['_send_routing'] = time() + self::SEND_HOLD_SECONDS;
 		}
 		$waited   = self::STATUS_WAITING_FOR_AGENT === $previous_status;
 		$lets_go  = $waited ? self::STATUS_COMPLETED === $status : self::has_let_go( $status );
@@ -708,10 +708,13 @@ class WP_Agent_Chat_Run_Control {
 		$routed   = is_array( $previous ) && isset( $previous['turn'], $previous['turns'] );
 		if ( $lets_go ) {
 			$view['_continuation'] = $ended || $routed ? $previous : null;
+		} elseif ( $ended && $routed ) {
+			// A failed turn that already released its session still has a routing hold.
+			unset( $state['runs'][ $run_id ]['_send_routing'] );
 		}
 		if ( self::has_let_go( $status ) ) {
 			$view['_waiting_turns'] = $run['_waiting_turns'] ?? null;
-			unset( $state['runs'][ $run_id ]['_waiting_turns'] );
+			$state                  = self::detach_waiting_turns( $state, $run_id );
 		}
 		if ( $ended ) {
 			$view['_terminal_transition'] = true;
@@ -1095,7 +1098,7 @@ class WP_Agent_Chat_Run_Control {
 	/**
 	 * Read the private sender context of a running, runtime-bound turn.
 	 *
-	 * @return array{session_id:string,agent:string,hops:int,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}}|\WP_Error
+	 * @return array{session_id:string,agent:string,hops:int,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int},chain:string}|\WP_Error
 	 */
 	public static function send_source( string $run_id, string $token, string $agent, ?WP_Agent_Workspace_Scope $workspace ): array|\WP_Error {
 		$run = self::send_run( self::state( $workspace ), $run_id, $token, $agent );
@@ -1113,7 +1116,24 @@ class WP_Agent_Chat_Run_Control {
 			'agent'      => self::run_agent( $run ),
 			'hops'       => max( 0, self::int_value( $metadata['hops'] ?? 0 ) ),
 			'source'     => $source,
+			'chain'      => self::string_value( $metadata['_send_chain'] ?? $run_id ),
 		);
+	}
+
+	/**
+	 * Return private context references only to the holder of this callback turn.
+	 *
+	 * @return array<string,mixed>
+	 */
+	public static function send_callback_targets( string $run_id, string $token, string $session_id, string $agent, int $user_id, ?WP_Agent_Workspace_Scope $workspace ): array {
+		$run = self::claimed_run_from_state( self::state( $workspace ), $run_id, $token );
+		if ( is_wp_error( $run ) || self::is_terminal_status( $run['status'] ?? null ) || ( $run['session_id'] ?? null ) !== $session_id || self::run_agent( $run ) !== $agent ) {
+			return array();
+		}
+		$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
+		$source   = is_array( $metadata['_send_source'] ?? null ) ? $metadata['_send_source'] : array();
+		$targets  = $metadata['_send_callback'] ?? null;
+		return ( $source['user_id'] ?? null ) === $user_id && is_array( $targets ) ? WP_Agent_Run_Control::string_keyed_array( $targets ) : array();
 	}
 
 	/**
@@ -1153,17 +1173,15 @@ class WP_Agent_Chat_Run_Control {
 					}
 					$sent[ $key ] = array(
 						'target'  => $target,
-						'receipt' => $receipt,
+						'receipt' => array() === $receipt ? null : $receipt,
 					);
 					$inflight     = $run['_send_inflight'] ?? null;
 					$inflight     = is_array( $inflight ) ? $inflight : array();
 					if ( null === $receipt ) {
-						$inflight[ $key ] = true;
+						$inflight[ $key ] = time() + self::SEND_HOLD_SECONDS;
 					} else {
 						unset( $inflight[ $key ] );
-						if ( array() === $receipt ) {
-							unset( $sent[ $key ] );
-						}
+
 					}
 					$state['runs'][ $run_id ]['_sent']          = $sent;
 					$state['runs'][ $run_id ]['_send_inflight'] = $inflight;
@@ -2047,19 +2065,23 @@ class WP_Agent_Chat_Run_Control {
 			foreach ( array_column( $expired, 'run_id' ) as $run_id ) {
 				$run_id  = self::string_value( $run_id );
 				$waiting = array_merge( $waiting, array_values( is_array( $current['runs'][ $run_id ]['_waiting_turns'] ?? null ) ? $current['runs'][ $run_id ]['_waiting_turns'] : array() ) );
-				unset( $current['runs'][ $run_id ]['_waiting_turns'] );
+				$current = self::detach_waiting_turns( $current, $run_id );
 			}
 			$mutated          = $inner( $current );
 			$ready            = array();
-			$mutated['state'] = self::prune_state( self::ready_send_callbacks( $mutated['state'], $ready ) );
+			$mutated['state'] = self::prune_state( self::ready_send_callbacks( self::expire_send_holds( $mutated['state'] ), $ready ) );
 			return $mutated;
 		};
 		$result   = self::commit_state( $mutation, $workspace, $allow_unowned_site_legacy );
 		foreach ( $expired as $run ) {
 			do_action( 'agents_chat_run_terminal', $run, $workspace );
 		}
-		if ( array() !== $waiting || array() !== $ready ) {
-			do_action( 'agents_chat_turns_ready', array_merge( $waiting, $ready ), $workspace );
+		if ( array() !== $waiting ) {
+			do_action( 'agents_chat_turns_ready', $waiting, $workspace );
+		}
+		foreach ( $ready as $item ) {
+			// Independent origins do not share a waiting batch or its conversation context.
+			do_action( 'agents_chat_turns_ready', array( $item ), $workspace );
 		}
 		return $result;
 	}
@@ -2094,12 +2116,16 @@ class WP_Agent_Chat_Run_Control {
 	 *
 	 * @param list<string> $runs Runs whose replies have been routed.
 	 * @param array<string,list<string>> $waiting Waiting turn IDs by sending run.
+	 * @param list<string> $callbacks Sending runs whose callback was handled.
 	 */
-	public static function finish_send_routing( array $runs, array $waiting, ?WP_Agent_Workspace_Scope $workspace ): void {
-		if ( array() === $runs && array() === $waiting ) {
+	public static function finish_send_routing( array $runs, array $waiting, ?WP_Agent_Workspace_Scope $workspace, array $callbacks = array() ): void {
+		if ( array() === $runs && array() === $waiting && array() === $callbacks ) {
 			return;
 		}
-		self::mutate_state( static function ( array $state ) use ( $runs, $waiting ): array {
+		self::mutate_state( static function ( array $state ) use ( $runs, $waiting, $callbacks ): array {
+			foreach ( $callbacks as $id ) {
+				unset( $state['runs'][ $id ]['_send_callback_pending'] );
+			}
 			foreach ( $runs as $id ) {
 				unset( $state['runs'][ $id ]['_send_routing'] );
 			}
@@ -2109,7 +2135,9 @@ class WP_Agent_Chat_Run_Control {
 					continue;
 				}
 				foreach ( $ids as $id ) {
-					unset( $items[ $id ] );
+					if ( ! self::send_turn_is_waiting( $state['runs'], $id ) ) {
+						unset( $items[ $id ] );
+					}
 				}
 				$state['runs'][ $origin ]['_send_waiting'] = $items;
 			}
@@ -2118,6 +2146,76 @@ class WP_Agent_Chat_Run_Control {
 				'result' => null,
 			);
 		}, $workspace, false );
+	}
+
+	/**
+	 * Give turns taken out of the waiting queue time to reach their next claim.
+	 *
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 */
+	private static function detach_waiting_turns( array $state, string $run_id ): array {
+		$items = $state['runs'][ $run_id ]['_waiting_turns'] ?? null;
+		foreach ( is_array( $items ) ? $items : array() as $id => $item ) {
+			$input    = is_array( $item ) && is_array( $item['input'] ?? null ) ? $item['input'] : array();
+			$callback = self::string_value( $input['_agents_send_callback_for'] ?? null );
+			if ( isset( $state['runs'][ $callback ] ) ) {
+				$state['runs'][ $callback ]['_send_callback_pending'] = time() + self::SEND_HOLD_SECONDS;
+			}
+			$origin = is_array( $item ) ? self::waiting_send_origin( $item ) : '';
+			if ( is_array( $state['runs'][ $origin ]['_send_waiting'] ?? null ) && isset( $state['runs'][ $origin ]['_send_waiting'][ $id ] ) ) {
+				$state['runs'][ $origin ]['_send_waiting'][ $id ] = time() + self::SEND_HOLD_SECONDS;
+			}
+		}
+		unset( $state['runs'][ $run_id ]['_waiting_turns'] );
+		return $state;
+	}
+
+	/** @param array<mixed> $item Private waiting turn. */
+	private static function waiting_send_origin( array $item ): string {
+		$input  = is_array( $item['input'] ?? null ) ? $item['input'] : array();
+		$origin = is_array( $input['_agents_send_origin'] ?? null ) ? $input['_agents_send_origin'] : array();
+		return self::string_value( $origin['run_id'] ?? null );
+	}
+
+	/** @param array<string,array<string,mixed>> $runs Stored runs. */
+	private static function send_turn_is_waiting( array $runs, string $id ): bool {
+		foreach ( $runs as $run ) {
+			if ( is_array( $run['_waiting_turns'] ?? null ) && isset( $run['_waiting_turns'][ $id ] ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Expire handover holds, but not turns still attached to a busy run.
+	 *
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 */
+	private static function expire_send_holds( array $state ): array {
+		$now = time();
+		foreach ( $state['runs'] as &$run ) {
+			$ended = self::is_terminal_status( $run['status'] ?? null );
+			foreach ( array( '_send_routing', '_send_callback_pending' ) as $key ) {
+				if ( $ended && isset( $run[ $key ] ) && self::int_value( $run[ $key ] ) <= $now ) {
+					unset( $run[ $key ] );
+				}
+			}
+			foreach ( array( '_send_waiting', '_send_inflight' ) as $key ) {
+				if ( ! is_array( $run[ $key ] ?? null ) ) {
+					continue;
+				}
+				foreach ( $run[ $key ] as $id => $expires ) {
+					if ( '_send_waiting' === $key ? self::int_value( $expires ) <= $now && ! self::send_turn_is_waiting( $state['runs'], (string) $id ) : $ended || self::int_value( $expires ) <= $now ) {
+						unset( $run[ $key ][ $id ] );
+					}
+				}
+			}
+		}
+		unset( $run );
+		return $state;
 	}
 
 	/**
@@ -2151,6 +2249,18 @@ class WP_Agent_Chat_Run_Control {
 				'status' => $status,
 			);
 		}
+		// A target that sends work of its own is not done until its callback can
+		// take over in that target. The callback inherits its upstream origin.
+		foreach ( $state['runs'] as $id => $run ) {
+			if ( ! isset( $calls[ $id ] ) && empty( $run['_send_waiting'] ) && ! isset( $run['_send_callback_pending'] ) ) {
+				continue;
+			}
+			$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
+			$origin   = is_array( $metadata['_send_origin'] ?? null ) ? self::string_value( $metadata['_send_origin']['run_id'] ?? null ) : '';
+			if ( '' !== $origin ) {
+				$open[ $origin ] = true;
+			}
+		}
 		foreach ( $calls as $id => $targets ) {
 			$run = $state['runs'][ $id ];
 			if ( isset( $open[ $id ] ) || ! empty( $run['_send_waiting'] ) || ! empty( $run['_send_inflight'] ) || ! self::is_terminal_status( $run['status'] ?? null ) ) {
@@ -2170,11 +2280,11 @@ class WP_Agent_Chat_Run_Control {
 			$limit = max( 0, self::int_value( apply_filters( 'agents_chat_send_callback_limit', 10 ) ) );
 			if ( $count >= $limit ) {
 				$state = self::record_event( $state, (string) $id, 'run_updated', array( 'code' => 'agents_chat_send_callback_limit' ), 'No more send callbacks: the callback limit was reached.' );
-				continue;
+			} else {
+				$state['runs'][ $chain ]['_send_callback_count'] = $count + 1;
 			}
-			$state['runs'][ $chain ]['_send_callback_count'] = $count + 1;
-			$agent     = self::run_agent( $run );
-			$input     = array(
+			$agent = self::run_agent( $run );
+			$input = array(
 				'agent'                     => $agent,
 				'session_id'                => self::string_value( $run['session_id'] ?? '' ),
 				'_agents_send_chain'        => $chain,
@@ -2182,11 +2292,17 @@ class WP_Agent_Chat_Run_Control {
 				'_agents_send_callback'     => $targets,
 				'_agents_send_callback_for' => (string) $id,
 			) + $source['input'];
+			if ( $count >= $limit ) {
+				$input['_agents_send_notice'] = true;
+			}
+			if ( is_array( $metadata['_send_origin'] ?? null ) ) {
+				$input['_agents_send_origin'] = $metadata['_send_origin'];
+			}
 			$principal = $source['principal'] ?? null;
 			if ( is_array( $principal ) ) {
 				$input['principal'] = $principal;
 			}
-			$state['runs'][ $id ]['_send_callback_pending'] = true;
+			$state['runs'][ $id ]['_send_callback_pending'] = time() + self::SEND_HOLD_SECONDS;
 			$ready[]                                        = array(
 				'input'     => $input,
 				'principal' => $principal,
@@ -2217,6 +2333,10 @@ class WP_Agent_Chat_Run_Control {
 	private static function prune_state( array $state ): array {
 		$pinned = array();
 		foreach ( $state['runs'] as $id => $run ) {
+			foreach ( is_array( $run['_waiting_turns'] ?? null ) ? $run['_waiting_turns'] : array() as $item ) {
+				$input = is_array( $item ) && is_array( $item['input'] ?? null ) ? $item['input'] : array();
+				$pinned[ self::string_value( $input['_agents_send_chain'] ?? '' ) ] = true;
+			}
 			$metadata = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
 			$origin   = is_array( $metadata['_send_origin'] ?? null ) ? self::string_value( $metadata['_send_origin']['run_id'] ?? '' ) : '';
 			if ( isset( $state['runs'][ $origin ] ) && empty( $state['runs'][ $origin ]['_send_heard'] ) ) {
