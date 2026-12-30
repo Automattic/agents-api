@@ -280,6 +280,10 @@ Listen to `agents_api_conversation_messages_saved` to react whenever messages ar
 
 The action fires once per successful commit, so one chat turn usually fires it for the user's message and again for the reply, and a long turn is saved in several commits. Editing a run message in place fires it with that message's ID. A failed save, or replaying IDs that are already saved, doesn't fire it. The event has no message text; load the conversation to read it.
 
+### Queued run input
+
+Listen to `agents_chat_run_input_queued` to wake the runtime that claimed a run when someone sends it a message or answers its question. It takes one argument with `run_id`, `session_id`, `agent_slug` (the run's agent), and `queued_message_id`, and fires once after the input is queued. It has no message text; the runtime reads the input with `agents/claim-chat-run-input`. Answers always use the built-in queue, so `wp_agent_chat_message_queue_handler` doesn't run for them.
+
 Listeners run in the request that saved the messages, so hand slow work to a background job. An exception in a listener is swallowed and doesn't affect the save. Code that writes to a conversation store directly, instead of through the abilities or the chat runtime, doesn't fire the action.
 
 ## Outbound message dispatch
