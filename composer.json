@@ -57,6 +57,7 @@
       "php tests/default-access-store-smoke.php",
       "php tests/agents-conversation-session-abilities-smoke.php",
       "php tests/agents-channel-abilities-smoke.php",
+      "php tests/agents-organization-abilities-smoke.php",
       "php tests/agents-send-message-smoke.php",
       "php tests/agents-invite-abilities-smoke.php",
       "php tests/agents-upload-file-ability-smoke.php",
