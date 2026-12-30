@@ -317,8 +317,7 @@ $always = false;
 $choice = null;
 add_filter( 'agents_api_ability_pre_execute_decision', static function ( $decision ) use ( &$always ) { return $always && is_array( $decision ) ? $decision + array( 'metadata' => array( 'always_ask' => true ) ) : $decision; }, 20 );
 add_filter( 'agents_api_approval_mode', static function ( $mode ) use ( &$choice ) { return $choice ?? $mode; } );
-$assert( 'ability_invalid_permissions', $as_agent( ALICE, 'agents/set-approval-mode', array( 'mode' => 'approve' ) ), 'an agent cannot stop its person being asked' );
-$assert( array( array( 'mode' => 'ask' ), array( 'mode' => 'approve' ), array( 'mode' => 'approve' ) ), array( $as( ALICE, 'agents/get-approval-mode' ), $mode( ALICE, 'approve' ), $mode( BOB, 'approve' ) ), 'people are asked until they choose otherwise' );
+$assert( array( array( 'mode' => 'ask', 'source' => 'default' ), array( 'mode' => 'approve' ), array( 'mode' => 'approve' ) ), array( $as( ALICE, 'agents/get-approval-mode' ), $mode( ALICE, 'approve' ), $mode( BOB, 'approve' ) ), 'people are asked until they choose otherwise' );
 $heard = array();
 $assert( array( 'published' => 'auto' ), $as_agent( ALICE, 'demo/publish', array( 'post' => 'auto' ) ), 'then the call returns its result' );
 $saved = $get( 'publish-auto' );
@@ -353,6 +352,45 @@ $assert( array( 'published' => 'hosted' ), $as_agent( ADMIN, 'demo/publish', arr
 $GLOBALS['wpdb']->query( "DELETE FROM wp_agents_api_pending_actions WHERE action_id = 'publish-broken'" );
 $assert( array( 'agents_pending_action_apply_failed', 'failed' ), array( $as_agent( ADMIN, 'demo/publish', array( 'post' => 'broken' ) ), $get( 'publish-broken' )['status'] ), 'a failure is reported to the agent, not asked about' );
 $choice = null;
+$options = array();
+
+// An agent's mode is the default for people who haven't chosen one.
+// Let the registry initialize without running unrelated site migrations.
+$GLOBALS['__agents_api_smoke_done']['init'] = 1;
+$registry    = WP_Agents_Registry::get_instance();
+$registry->register( 'helper' );
+$agent_scope = array( 'scope' => 'agent', 'agent' => 'helper' );
+$helper      = array( 'agent' => 'helper' );
+$read_mode   = static fn( int $who, array $input ) => $as( $who, 'agents/get-approval-mode', $input );
+$write_mode  = static fn( int $who, array $input, string $mode = 'approve' ) => $as( $who, 'agents/set-approval-mode', $input + array( 'mode' => $mode ) );
+$assert( array( array( 'mode' => 'approve' ), array( 'mode' => 'approve' ), array( 'mode' => 'approve', 'source' => 'agent' ) ), array( $write_mode( ADMIN, $agent_scope ), $read_mode( ADMIN, $agent_scope ), $read_mode( ALICE, $helper ) ), 'an admin sets the default for the agent' );
+$result = $as_agent( ALICE, 'demo/publish', array( 'post' => 'agent-default' ) );
+$saved  = $get( 'publish-agent-default' );
+$assert( array( array( 'published' => 'agent-default' ), 'accepted', $user, true ), array( $result, $saved['status'], $saved['resolver'], $saved['automatic'] ), 'the agent default applies a held change as the person' );
+$assert( array( 'ability_invalid_permissions', 'ability_invalid_permissions' ), array( $write_mode( ALICE, $agent_scope, 'ask' ), $read_mode( ALICE, $agent_scope ) ), 'a person without agent admin access cannot write or read the agent setting directly' );
+foreach ( array( $helper, $agent_scope ) as $scope_input ) {
+	$assert( array( 'ability_invalid_permissions', 'ability_invalid_permissions' ), array( $as_agent( ADMIN, 'agents/set-approval-mode', $scope_input + array( 'mode' => 'ask' ) ), $as_agent( ADMIN, 'agents/get-approval-mode', $scope_input ) ), 'a model cannot write or read approval mode in ' . ( $scope_input['scope'] ?? 'person' ) . ' scope' );
+}
+foreach ( array( 'missing-agent' => 'agents_approval_mode_unknown_agent', '' => 'ability_invalid_permissions' ) as $slug => $error ) {
+	$input = array( 'scope' => 'agent', 'agent' => $slug );
+	$assert( array( $error, $error ), array( $write_mode( ADMIN, $input ), $read_mode( ADMIN, $input ) ), 'agent scope requires a registered agent' );
+}
+$mode( ALICE, 'ask' );
+$assert( array( 'mode' => 'ask', 'source' => 'person' ), $read_mode( ALICE, $helper ), 'a personal choice for all agents wins over the agent setting' );
+$mode( ALICE, 'approve' );
+$mode( ALICE, 'ask', 'helper' );
+foreach ( array(
+	'person-asks'   => array( ALICE, false ),
+	'person-denied' => array( BOB, false ),
+	'always-asks'   => array( ADMIN, true ),
+) as $post => list( $who, $always ) ) {
+	$assert( array( 'approval_required', 'pending' ), array( $as_agent( $who, 'demo/publish', array( 'post' => $post ) )['type'] ?? null, $get( 'publish-' . $post )['status'] ), $post . ' still leaves the action waiting with an agent default of approve' );
+}
+$always = false;
+$registry->unregister( 'helper' );
+do_action( 'wp_agent_deleted', 'helper' );
+$registry->register( 'helper' );
+$assert( array( array( 'mode' => 'ask' ), array( 'mode' => 'ask', 'source' => 'default' ) ), array( $read_mode( ADMIN, $agent_scope ), $read_mode( ADMIN, $helper ) ), 'deleting the agent clears its mode before the slug is reused' );
 $options = array();
 
 $before    = $published;

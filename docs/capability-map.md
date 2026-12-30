@@ -67,7 +67,10 @@ the substrate can match their own components against it.
 | Capability | Agents API primitive | Contract | Detail |
 |---|---|---|---|
 | Human-in-the-loop approvals | Pending action primitives (`WP_Agent_Pending_Action`, handler) with a built-in store and resolver | [`src/Approvals/`](../src/Approvals/) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
+| Approval mode | `agents/get-approval-mode` and `agents/set-approval-mode` | [`src/Approvals/register-approval-mode.php`](../src/Approvals/register-approval-mode.php) | [Approving without asking](connectors-workflows-operations.md#built-in-approval-store) |
 | Consent decisions | `WP_Agent_Consent_Policy` | [`src/Consent/class-wp-agent-consent-policy.php`](../src/Consent/class-wp-agent-consent-policy.php) | [Auth, Consent, Context, and Memory](auth-consent-context-memory.md) |
+
+An agent manager can set a site-wide default for one agent. A person's own choice takes precedence, and automatic approval still uses that person's permissions.
 
 ## Orchestration and registration
 

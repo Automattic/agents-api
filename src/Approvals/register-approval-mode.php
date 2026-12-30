@@ -1,6 +1,6 @@
 <?php
 /**
- * Lets a person have actions approved for them instead of being asked each time.
+ * Lets people set approval modes for themselves or for an agent they manage.
  *
  * @package AgentsAPI
  */
@@ -11,28 +11,72 @@ use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Message;
 
+use function AgentsAPI\AI\Auth\agents_access_admin_permission;
+
 defined( 'ABSPATH' ) || exit;
 
 const AGENTS_APPROVAL_MODE_ASK     = 'ask';
 const AGENTS_APPROVAL_MODE_APPROVE = 'approve';
 const AGENTS_APPROVAL_MODE_OPTION  = 'agents_api_approval_modes';
 
+const AGENTS_AGENT_APPROVAL_MODE_OPTION_PREFIX = 'agents_api_agent_approval_mode_';
+
 const AGENTS_GET_APPROVAL_MODE_ABILITY = 'agents/get-approval-mode';
 const AGENTS_SET_APPROVAL_MODE_ABILITY = 'agents/set-approval-mode';
 
 /**
- * The mode a person saved on this site.
+ * The effective saved mode for a person on this site.
  *
  * @param int    $user_id Person.
- * @param string $agent   Agent, as pending actions name it. Falls back to their mode for all agents.
+ * @param string $agent   Agent, as pending actions name it.
  * @return string `ask` or `approve`.
  */
 function agents_get_approval_mode( int $user_id, string $agent = '' ): string {
+	return agents_get_approval_mode_with_source( $user_id, $agent )['mode'];
+}
+
+/**
+ * Resolve a person's choice before falling back to the agent's mode or `ask`.
+ *
+ * @param int    $user_id Person.
+ * @param string $agent   Agent, as pending actions name it.
+ * @return array{mode:string,source:string}
+ */
+function agents_get_approval_mode_with_source( int $user_id, string $agent ): array {
 	$modes = $user_id > 0 ? get_user_option( AGENTS_APPROVAL_MODE_OPTION, $user_id ) : null;
 	$modes = is_array( $modes ) ? $modes : array();
+	$mode  = $modes[ $agent ] ?? $modes[''] ?? null;
+	if ( null !== $mode ) {
+		return array(
+			'mode'   => AGENTS_APPROVAL_MODE_APPROVE === $mode ? AGENTS_APPROVAL_MODE_APPROVE : AGENTS_APPROVAL_MODE_ASK,
+			'source' => 'person',
+		);
+	}
 
-	return AGENTS_APPROVAL_MODE_APPROVE === ( $modes[ $agent ] ?? $modes[''] ?? null ) ? AGENTS_APPROVAL_MODE_APPROVE : AGENTS_APPROVAL_MODE_ASK;
+	$mode = agents_get_agent_approval_mode( $agent );
+	return array(
+		'mode'   => $mode ?? AGENTS_APPROVAL_MODE_ASK,
+		'source' => null === $mode ? 'default' : 'agent',
+	);
 }
+
+/**
+ * Read the site's mode for an agent, or null if none is saved.
+ *
+ * @param string $agent Agent slug.
+ */
+function agents_get_agent_approval_mode( string $agent ): ?string {
+	$slug = sanitize_title( $agent );
+	$mode = '' === $slug ? null : get_option( AGENTS_AGENT_APPROVAL_MODE_OPTION_PREFIX . $slug );
+	return in_array( $mode, array( AGENTS_APPROVAL_MODE_ASK, AGENTS_APPROVAL_MODE_APPROVE ), true ) ? $mode : null;
+}
+
+add_action(
+	'wp_agent_deleted',
+	static function ( string $slug ): void {
+		delete_option( AGENTS_AGENT_APPROVAL_MODE_OPTION_PREFIX . sanitize_title( $slug ) );
+	}
+);
 
 /**
  * Save a person's mode on this site. Call it only for a choice that person made.
@@ -96,7 +140,7 @@ function agents_maybe_approve_pending_action( WP_Agent_Pending_Action $action, ?
 	 * For hosts with their own setting, such as one per conversation or per kind of action. Return
 	 * only a choice the person made, never one from a model or from ability input.
 	 *
-	 * @param string                  $mode   `ask` or `approve`: what the person saved. Only `approve` approves.
+	 * @param string                  $mode   Effective saved mode, `ask` or `approve`. Only `approve` approves.
 	 * @param WP_Agent_Pending_Action $action Action.
 	 * @param int                     $person Person the action was raised for, who is the current user.
 	 */
@@ -112,24 +156,58 @@ function agents_maybe_approve_pending_action( WP_Agent_Pending_Action $action, ?
 }
 
 /**
- * Ability callback: read the current person's mode.
+ * Validate the agent for an agent-scoped approval mode.
  *
  * @param array<string,mixed> $input Ability input.
- * @return array{mode:string}
+ * @return string|\WP_Error
  */
-function agents_get_approval_mode_ability( array $input = array() ): array {
-	return array( 'mode' => agents_get_approval_mode( get_current_user_id(), agents_pending_action_string_input( $input, 'agent' ) ) );
+function agents_approval_mode_agent_input( array $input ) {
+	$agent = sanitize_title( agents_pending_action_string_input( $input, 'agent' ) );
+	if ( '' === $agent ) {
+		return new \WP_Error( 'agents_approval_mode_invalid_agent', 'agent must be a non-empty string.' );
+	}
+	if ( ! \WP_Agents_Registry::get_instance()?->is_registered( $agent ) ) {
+		return new \WP_Error( 'agents_approval_mode_unknown_agent', sprintf( 'Agent "%s" is not registered.', $agent ) );
+	}
+
+	return $agent;
 }
 
 /**
- * Ability callback: save the current person's mode.
+ * Ability callback: read the person's effective mode or the agent's own mode.
  *
  * @param array<string,mixed> $input Ability input.
- * @return array{mode:string}
+ * @return array{mode:string,source?:string}|\WP_Error
  */
-function agents_set_approval_mode_ability( array $input ): array {
-	agents_set_approval_mode( get_current_user_id(), agents_pending_action_string_input( $input, 'mode' ), agents_pending_action_string_input( $input, 'agent' ) );
-	return agents_get_approval_mode_ability( $input );
+function agents_get_approval_mode_ability( array $input = array() ) {
+	if ( 'agent' === ( $input['scope'] ?? 'person' ) ) {
+		$agent = agents_approval_mode_agent_input( $input );
+		return is_wp_error( $agent ) ? $agent : array( 'mode' => agents_get_agent_approval_mode( $agent ) ?? AGENTS_APPROVAL_MODE_ASK );
+	}
+
+	return agents_get_approval_mode_with_source( get_current_user_id(), agents_pending_action_string_input( $input, 'agent' ) );
+}
+
+/**
+ * Ability callback: save a mode for the person or for the agent.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @return array{mode:string}|\WP_Error
+ */
+function agents_set_approval_mode_ability( array $input ) {
+	$mode = AGENTS_APPROVAL_MODE_APPROVE === ( $input['mode'] ?? null ) ? AGENTS_APPROVAL_MODE_APPROVE : AGENTS_APPROVAL_MODE_ASK;
+	if ( 'agent' === ( $input['scope'] ?? 'person' ) ) {
+		$agent = agents_approval_mode_agent_input( $input );
+		if ( is_wp_error( $agent ) ) {
+			return $agent;
+		}
+		update_option( AGENTS_AGENT_APPROVAL_MODE_OPTION_PREFIX . $agent, $mode, false );
+		return array( 'mode' => agents_get_agent_approval_mode( $agent ) ?? AGENTS_APPROVAL_MODE_ASK );
+	}
+
+	$agent = agents_pending_action_string_input( $input, 'agent' );
+	agents_set_approval_mode( get_current_user_id(), $mode, $agent );
+	return array( 'mode' => agents_get_approval_mode( get_current_user_id(), $agent ) );
 }
 
 /**
@@ -155,40 +233,56 @@ function agents_maybe_approve_result( $result, ?WP_Agent_Execution_Principal $pr
 add_action(
 	'wp_abilities_api_init',
 	static function (): void {
-		$agent  = array(
+		$agent                               = array(
 			'type'        => 'string',
-			'description' => 'Agent, as pending actions name it. Leave it out for all agents.',
+			'description' => 'Agent, as pending actions name it. Required for agent scope. Omit for a personal choice for all agents.',
 			'default'     => '',
 		);
-		$mode   = array(
+		$mode                                = array(
 			'type'        => 'string',
 			'enum'        => array( AGENTS_APPROVAL_MODE_ASK, AGENTS_APPROVAL_MODE_APPROVE ),
 			'description' => 'Ask about each action, or approve them automatically.',
 		);
-		$output = array(
+		$scope                               = array(
+			'type'        => 'string',
+			'enum'        => array( 'person', 'agent' ),
+			'description' => 'Choose a personal mode or a mode for everyone who uses the named agent.',
+			'default'     => 'person',
+		);
+		$output                              = array(
 			'type'       => 'object',
 			'required'   => array( 'mode' ),
 			'properties' => array( 'mode' => $mode ),
 		);
-		$person = static fn(): bool => null === WP_Agent_Ability_Dispatcher::current_model_call()
+		$read_output                         = $output;
+		$read_output['properties']['source'] = array(
+			'type'        => 'string',
+			'enum'        => array( 'person', 'agent', 'default' ),
+			'description' => 'Where the effective mode came from, returned for person scope.',
+		);
+		$permission                          = static fn( ?array $input = null ): bool => null === WP_Agent_Ability_Dispatcher::current_model_call()
 			&& null !== agents_pending_action_execution_principal()
-			&& agents_pending_action_viewer()['person'] > 0;
+			&& agents_pending_action_viewer()['person'] > 0
+			&& ( 'agent' !== ( $input['scope'] ?? 'person' ) || agents_access_admin_permission( array( 'agent' => $input['agent'] ?? '' ) ) );
 
 		if ( ! wp_has_ability( AGENTS_GET_APPROVAL_MODE_ABILITY ) ) {
 			wp_register_ability(
 				AGENTS_GET_APPROVAL_MODE_ABILITY,
 				array(
 					'label'               => 'Get Approval Mode',
-					'description'         => 'Read whether the signed-in person is asked about actions agents hold for approval.',
+					'description'         => 'Read the effective approval mode for the signed-in person or the mode set for an agent. Agents cannot read this.',
 					'category'            => 'agents-api',
 					'input_schema'        => array(
 						'type'       => 'object',
 						'default'    => array(),
-						'properties' => array( 'agent' => $agent ),
+						'properties' => array(
+							'agent' => $agent,
+							'scope' => $scope,
+						),
 					),
-					'output_schema'       => $output,
+					'output_schema'       => $read_output,
 					'execute_callback'    => __NAMESPACE__ . '\\agents_get_approval_mode_ability',
-					'permission_callback' => $person,
+					'permission_callback' => $permission,
 					'meta'                => array(
 						'show_in_rest' => true,
 						'annotations'  => array(
@@ -205,7 +299,7 @@ add_action(
 				AGENTS_SET_APPROVAL_MODE_ABILITY,
 				array(
 					'label'               => 'Set Approval Mode',
-					'description'         => 'Choose whether the signed-in person is asked about actions agents hold for approval. Agents cannot change this.',
+					'description'         => 'Choose an approval mode for the signed-in person or for everyone who uses an agent. Agents cannot change this.',
 					'category'            => 'agents-api',
 					'input_schema'        => array(
 						'type'                 => 'object',
@@ -214,11 +308,12 @@ add_action(
 						'properties'           => array(
 							'mode'  => $mode,
 							'agent' => $agent,
+							'scope' => $scope,
 						),
 					),
 					'output_schema'       => $output,
 					'execute_callback'    => __NAMESPACE__ . '\\agents_set_approval_mode_ability',
-					'permission_callback' => $person,
+					'permission_callback' => $permission,
 					'meta'                => array(
 						'show_in_rest' => true,
 						'annotations'  => array(
