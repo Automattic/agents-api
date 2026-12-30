@@ -340,6 +340,7 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 		 * @param WP_Agent_Pending_Action $action  Proposed action.
 		 */
 		$person = apply_filters( 'agents_pending_action_person', $user_id, $action );
+		/** @var mixed $person A callback can return anything. */
 		if ( is_int( $person ) && $person > 0 && $person !== $user_id ) {
 			$user_id = $person;
 			$creator = 'user:' . $person;
