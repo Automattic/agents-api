@@ -401,6 +401,22 @@ runtime can return `declined: true` without writing a reply. `judge_criteria`
 holds the agent's `criteria`, or an empty string. The default chat handler does
 this, so agents that run on the site's own AI provider need nothing more.
 
+### Organization homes (#806)
+
+A WordPress site can be the home of an organization. `agents/get-organization`
+returns `{ organization: { name, sites } }` to signed-in site team members, or
+`{ organization: null }` if no organization has been set. Having agents or
+channels does not make a site an organization home.
+
+Administrators with `manage_options` can call `agents/update-organization` with
+`name`, `sites`, or both. A non-empty name is required to create the organization;
+omitted fields keep their saved values. The list accepts up to 100 HTTP(S) URLs.
+Duplicates and the home's own URL are omitted. A site can be listed by several
+organizations; listing it grants no access and does not notify it. Send
+`{ organization: null }` to remove only the setting, leaving agents, channels
+and conversations untouched. Updates return the same shape as reads. Agent
+tokens cannot use either ability.
+
 ### Pausing agents in a conversation (#693)
 
 `agents/pause-conversation` stops every agent from answering in a session or

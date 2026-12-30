@@ -1,6 +1,6 @@
 <?php
 /**
- * Abilities for recording and discovering conversation channels.
+ * Abilities for conversation channels and the site's organization.
  *
  * @package AgentsAPI
  */
@@ -12,6 +12,8 @@ use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_task_channel;
 
 defined( 'ABSPATH' ) || exit;
+
+const AGENTS_ORGANIZATION_OPTION = 'agents_api_organization';
 
 add_filter(
 	'agents_api_conversation_owner_access',
@@ -118,7 +120,44 @@ add_action(
 			array( 'channel_id', 'session_id' )
 		);
 
+		$closed              = array( 'additionalProperties' => false );
+		$organization_fields = array(
+			'name'  => $string + array( 'minLength' => 1 ),
+			'sites' => array(
+				'type'     => 'array',
+				'items'    => $string,
+				'maxItems' => 100,
+			),
+		);
+		$organization_output = agents_channel_object_schema(
+			array(
+				'organization' => array( 'type' => array( 'object', 'null' ) )
+					+ agents_channel_object_schema( $organization_fields, array( 'name', 'sites' ) ) + $closed,
+			),
+			array( 'organization' )
+		) + $closed;
+
 		$abilities = array(
+			'agents/get-organization'          => array(
+				'label'         => 'Get Organization',
+				'description'   => 'Read the organization this site is home to. Takes no fields and returns organization with its name and other site URLs, or null if not set. Listing a site gives nobody access to it.',
+				'input_schema'  => array( 'type' => array( 'object', 'null' ) ) + agents_channel_object_schema( array() ) + $closed,
+				'output_schema' => $organization_output,
+				'callback'      => 'agents_get_organization',
+				'permission'    => 'agents_get_organization_permission',
+				'annotations'   => array( 'readonly' => true ),
+				'write'         => false,
+			),
+			'agents/update-organization'       => array(
+				'label'         => 'Update Organization',
+				'description'   => 'Set the organization this site is home to. Send name and/or sites (up to 100 HTTP(S) URLs); omitted fields are kept and a name is required to create it. Send only organization: null to remove the setting. Returns organization with name and sites, or null. Listing a site gives nobody access to it.',
+				'input_schema'  => agents_channel_object_schema( $organization_fields + array( 'organization' => array( 'type' => 'null' ) ) ) + $closed,
+				'output_schema' => $organization_output,
+				'callback'      => 'agents_update_organization',
+				'permission'    => 'agents_update_organization_permission',
+				'annotations'   => array( 'destructive' => true ),
+				'write'         => true,
+			),
 			'agents/record-channel'            => array(
 				'label'         => 'Record Channel',
 				'description'   => 'Record a client-defined channel and optional parent on the same connector using an agent token.',
@@ -315,6 +354,77 @@ function agents_channel_object_schema( array $properties, array $required = arra
 		'properties' => $properties,
 		'required'   => $required,
 	);
+}
+
+/** @param array<string,mixed>|null $input Ability input. */
+function agents_get_organization_permission( ?array $input = null ): bool {
+	$principal = agents_conversation_sessions_principal( $input ?? array() );
+	return null !== $principal && get_current_user_id() === $principal->acting_user_id && WP_Agent_Channel_Owner_Access::is_team_member( $principal );
+}
+
+/** @param array<string,mixed>|null $input Ability input. */
+function agents_update_organization_permission( ?array $input = null ): bool {
+	$principal = agents_conversation_sessions_principal( $input ?? array() );
+	return null !== $principal
+		&& get_current_user_id() === $principal->acting_user_id
+		&& in_array( $principal->auth_source, array( WP_Agent_Execution_Principal::AUTH_SOURCE_USER, WP_Agent_Execution_Principal::AUTH_SOURCE_APPLICATION_PASSWORD ), true )
+		&& current_user_can( 'manage_options' );
+}
+
+/** @return array{organization:array{name:string,sites:list<string>}|null} */
+function agents_get_organization(): array {
+	/** @var array{name:string,sites:list<string>}|null $organization */
+	$organization = get_option( AGENTS_ORGANIZATION_OPTION, null );
+	return array( 'organization' => $organization );
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array{organization:array{name:string,sites:list<string>}|null}|\WP_Error
+ */
+function agents_update_organization( array $input ): array|\WP_Error {
+	$saved = agents_get_organization()['organization'];
+	if ( array_key_exists( 'organization', $input ) ) {
+		if ( null !== $input['organization'] || array_key_exists( 'name', $input ) || array_key_exists( 'sites', $input ) ) {
+			return new \WP_Error( 'agents_organization_invalid_removal', 'To remove the organization, send only organization: null.', array( 'status' => 400 ) );
+		}
+		if ( null !== $saved && ! delete_option( AGENTS_ORGANIZATION_OPTION ) ) {
+			return new \WP_Error( 'agents_organization_delete_failed', 'The organization could not be removed.' );
+		}
+		return agents_get_organization();
+	}
+
+	$name = array_key_exists( 'name', $input ) ? $input['name'] : ( $saved['name'] ?? '' );
+	if ( ! is_string( $name ) || '' === trim( $name ) ) {
+		return new \WP_Error( 'agents_organization_invalid_name', 'An organization needs a non-empty name.', array( 'status' => 400 ) );
+	}
+
+	$sites = $saved['sites'] ?? array();
+	if ( array_key_exists( 'sites', $input ) ) {
+		if ( ! is_array( $input['sites'] ) || ! array_is_list( $input['sites'] ) || count( $input['sites'] ) > 100 ) {
+			return new \WP_Error( 'agents_organization_invalid_sites', 'Sites must be a list of at most 100 URLs.', array( 'status' => 400 ) );
+		}
+		$home  = agents_channel_site_url( home_url() );
+		$sites = array();
+		foreach ( $input['sites'] as $value ) {
+			$url = is_string( $value ) ? agents_channel_site_url( $value ) : '';
+			if ( is_wp_error( $url ) || '' === $url ) {
+				return new \WP_Error( 'agents_organization_invalid_site', 'Each site must be a valid HTTP(S) URL of at most 255 bytes, without a login, query or fragment.', array( 'status' => 400 ) );
+			}
+			if ( $url !== $home && ! in_array( $url, $sites, true ) ) {
+				$sites[] = $url;
+			}
+		}
+	}
+
+	$organization = array(
+		'name'  => trim( $name ),
+		'sites' => $sites,
+	);
+	if ( $organization !== $saved && ! update_option( AGENTS_ORGANIZATION_OPTION, $organization, false ) ) {
+		return new \WP_Error( 'agents_organization_save_failed', 'The organization could not be saved.' );
+	}
+	return agents_get_organization();
 }
 
 /** @param array<string,mixed> $input Ability input. */
