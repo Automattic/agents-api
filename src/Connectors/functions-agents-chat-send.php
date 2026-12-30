@@ -34,7 +34,7 @@ function agents_chat_send_permission(): bool {
 /**
  * Run under the asking person's identity and capability ceiling, with a verified origin.
  *
- * @param callable(array{sender:array{session_id:string,agent:string,hops:int,chain:string,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},person:WP_Agent_Execution_Principal,claim:array{run_id:string,token:string,workspace:?WP_Agent_Workspace_Scope},workspace:WP_Agent_Workspace_Scope,store:WP_Agent_Table_Conversation_Store,channels:WP_Agent_Channel_Store}): (array<string,mixed>|\WP_Error) $execute Send or discovery callback.
+ * @param callable(array{sender:array{session_id:string,agent:string,hops:int,chain:string,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},person:WP_Agent_Execution_Principal,claim:array{run_id:string,token:string,workspace:?WP_Agent_Workspace_Scope},workspace:WP_Agent_Workspace_Scope,store:WP_Agent_Table_Conversation_Store,channels:WP_Agent_Channel_Store,origin_owner:array{type:string,key:string}}): (array<string,mixed>|\WP_Error) $execute Send or discovery callback.
  * @param array<string,mixed>|null $run_bound_input Send input, when the ability has a runtime-bound run_id field.
  * @return array<string,mixed>|\WP_Error
  */
@@ -74,7 +74,7 @@ function agents_chat_with_send_source( callable $execute, ?array $run_bound_inpu
 			if ( null === $origin || null === $origin_owner || ! agents_conversation_sessions_session_matches_workspace( $origin, $workspace ) || null === WP_Agent_Chat_Run_Control::get_run( $claim['run_id'], $claim['workspace'], $origin_owner ) ) {
 				return new \WP_Error( 'agents_send_run_forbidden', 'The calling turn has no conversation on this site.', array( 'status' => 403 ) );
 			}
-			return $execute( compact( 'sender', 'person', 'claim', 'workspace', 'store', 'channels' ) );
+			return $execute( compact( 'sender', 'person', 'claim', 'workspace', 'store', 'channels', 'origin_owner' ) );
 		} );
 	} finally {
 		wp_set_current_user( $previous_user );

@@ -823,6 +823,7 @@ function agents_append_conversation_session( array $input ) {
 	$site_user  = ! $trusted && $store instanceof WP_Agent_Table_Conversation_Store && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] && WP_Agent_Channel_Owner_Access::is_site_user( $context['principal'] );
 	foreach ( $page as &$item ) {
 		if ( is_array( $item['metadata'] ?? null ) ) {
+			unset( $item['metadata']['_agents_send_origin'], $item['metadata']['_agents_sent'], $item['metadata']['origin'], $item['metadata']['sent'] );
 			// Recorder author claims may backfill people, but never grant access to another agent.
 			if ( ! $trusted || ( $item['metadata']['agent_slug'] ?? null ) !== $slug ) {
 				unset( $item['metadata']['agent_slug'] );
@@ -1362,24 +1363,31 @@ function agents_conversation_session_summary( array $session ): array {
  * @return array<string,mixed>
  */
 function agents_conversation_session_full( array $session, ?WP_Agent_Execution_Principal $viewer = null, ?WP_Agent_Conversation_Store $store = null, ?WP_Agent_Workspace_Scope $workspace = null ): array {
+	$references          = array(
+		'_agents_send_origin' => 'origin',
+		'_agents_sent'        => 'sent',
+	);
 	$readable            = array();
 	$session['messages'] = is_array( $session['messages'] ?? null ) ? $session['messages'] : array();
 	foreach ( $session['messages'] as &$message ) {
 		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) ) {
 			continue;
 		}
-		$origin = $message['metadata']['_agents_send_origin'] ?? null;
-		unset( $message['metadata']['_agents_send_origin'] );
-		$id = is_array( $origin ) ? agents_conversation_sessions_string_value( $origin['session_id'] ?? '' ) : '';
-		if ( '' !== $id && null !== $viewer && null !== $store && null !== $workspace ) {
+		foreach ( $references as $private => $public ) {
+			$reference = $message['metadata'][ $private ] ?? null;
+			unset( $message['metadata'][ $private ], $message['metadata'][ $public ] );
+			$id = is_array( $reference ) ? agents_conversation_sessions_string_value( $reference['session_id'] ?? '' ) : '';
+			if ( '' === $id || null === $viewer || null === $store || null === $workspace ) {
+				continue;
+			}
 			if ( ! isset( $readable[ $id ] ) ) {
-				$source          = $store->get_session( $id, false );
-				$owner           = null === $source ? null : agents_conversation_sessions_row_owner( $source );
-				$readable[ $id ] = null !== $source && null !== $owner && agents_conversation_sessions_session_matches_workspace( $source, $workspace )
-					&& agents_conversation_session_owner_allowed( $viewer, $owner, 'read', $source );
+				$linked          = $store->get_session( $id, false );
+				$owner           = null === $linked ? null : agents_conversation_sessions_row_owner( $linked );
+				$readable[ $id ] = null !== $linked && null !== $owner && agents_conversation_sessions_session_matches_workspace( $linked, $workspace )
+					&& agents_conversation_session_owner_allowed( $viewer, $owner, 'read', $linked );
 			}
 			if ( $readable[ $id ] ) {
-				$message['metadata']['origin'] = $origin;
+				$message['metadata'][ $public ] = $reference;
 			}
 		}
 	}

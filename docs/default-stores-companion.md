@@ -237,6 +237,15 @@ where the original post lives. Reusing a key within the same run does not post
 again. When a reader can also read the origin conversation, the post includes
 `metadata.origin` with its `session_id`, `agent`, and `run_id`.
 
+A successful send also appends one generic system notice to the source
+transcript. Replaying the key adds no notice. Readers who can open the
+follow-up conversation see `metadata.sent` with `session_id`, `message_id`,
+`run_id`, and `agent`. The session is the thread if one started, otherwise the
+target conversation; the run is the sending turn. Other readers see only the
+generic text. The notice triggers no turn or unread notification and never
+appears as a preview or participant contribution. `message_count` includes it,
+like every other transcript item.
+
 The sending agent gets one turn back in the origin conversation after its own
 turn and all the work it starts end, including hand-offs and runs that fail or
 are cancelled. A send with no responders does not cause a callback. The agent

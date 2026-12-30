@@ -451,9 +451,10 @@ KEY user_id (user_id,following)
 					return false;
 				}
 
-				$db  = $this->db();
-				$now = self::now();
-				if ( 1 !== $this->execute( $db->prepare( 'UPDATE %i SET message_count = message_count + %d, updated_gmt = %s, last_activity_gmt = %s WHERE id = %d', $this->table_name(), count( $messages ), $now, $now, $id ) ) ) {
+				$db       = $this->db();
+				$now      = self::now();
+				$activity = array_filter( $messages, static fn( array $message ): bool => ! is_array( $message['metadata'] ?? null ) || ! isset( $message['metadata']['_agents_sent'] ) );
+				if ( 1 !== $this->execute( $db->prepare( 'UPDATE %i SET message_count = message_count + %d, updated_gmt = %s, last_activity_gmt = CASE WHEN %d THEN %s ELSE last_activity_gmt END WHERE id = %d', $this->table_name(), count( $messages ), $now, (int) ( array() !== $activity ), $now, $id ) ) ) {
 					return false;
 				}
 				$inserted = $messages;

@@ -41,6 +41,7 @@ function sanitize_key( string $key ): string { return preg_replace( '/[^a-z0-9_-
 function wp_generate_uuid4(): string { return bin2hex( random_bytes( 16 ) ); }
 function wp_has_ability( string $name ): bool { return isset( $GLOBALS['send_abilities'][ $name ] ); }
 function wp_register_ability( string $name, array $args ): void { $GLOBALS['send_abilities'][ $name ] = $args; }
+function has_action( string $hook ): bool { return ! empty( $GLOBALS['__agents_api_smoke_actions'][ $hook ] ); }
 function wp_get_ability( string $name ): ?WP_Ability { return wp_has_ability( $name ) ? new WP_Ability( $GLOBALS['send_abilities'][ $name ] ) : null; }
 class WP_Ability {
 	public function __construct( private array $args ) {}
@@ -183,6 +184,87 @@ wp_set_current_user( 1 );
 $check( true, str_contains( $receipts['context'], 'Target / Task thread' ), 'callback context names the target' );
 $check( true, str_contains( $receipts['context'], 'worker (completed): Done' ), 'callback context includes the attributed reply' );
 $check( true, str_contains( json_encode( $thread['messages'] ), 'mention depth limit' ), 'the blocked send leaves a notice in its origin' );
+
+// Use the same source thread for each kind of send and inspect it before the run replies.
+$source_channel = $channel( 'Sent records', array( 'agent' => 'sender', 'members' => array( 'user:2' ) ) );
+$source_main = $main( $source_channel );
+$must( $run( 'append-conversation-session', array( 'session_id' => $source_main, 'messages' => array( array( 'id' => 'seed', 'role' => 'user', 'content' => 'A thread to send from' ) ) ) ) );
+$source_id = $must( $run( 'create-conversation-session', array( 'parent_session_id' => $source_main, 'origin_item_id' => 'seed' ) ) )['session']['session_id'];
+$private_target = $channel( 'Private target', array( 'agent' => 'sender', 'threads' => 'existing-only' ) );
+$private_target_id = $main( $private_target );
+$per_message = $channel( 'Per-message target', array( 'agent' => 'sender', 'threads' => 'per-message' ) );
+$per_message_id = $main( $per_message );
+$summary = static function () use ( $read, $source_main ): array {
+	// The count covers every transcript item, so only the reader-facing details stay the same.
+	return array_diff_key( $read( $source_main )['messages'][0]['thread'], array( 'message_count' => true ) );
+};
+$system_saves = 0;
+$notifications = array();
+add_action( 'agents_api_conversation_messages_saved', static function ( array $event ) use ( &$system_saves, $source_id ): void {
+	if ( $source_id === $event['session_id'] && array( 'system' ) === array_column( $event['messages'], 'role' ) ) {
+		++$system_saves;
+	}
+} );
+add_action( 'agents_api_conversation_event', static function ( string $type, array $event ) use ( &$notifications ): void {
+	$notifications[] = $event['session_id'];
+}, 10, 2 );
+foreach ( array(
+	'plain'       => array( array( 'session_id' => $private_target_id ), $private_target_id, false ),
+	'explicit'    => array( array( 'channel_id' => $private_target['id'], 'start_thread' => true ), $private_target_id, true ),
+	'per-message' => array( array( 'channel_id' => $per_message['id'], 'mentions' => $base['mentions'] ), $per_message_id, true ),
+) as $case => list( $destination, $main_id, $starts_thread ) ) {
+	$handler = static function ( array $turn ) use ( $case, $source_id, $destination, $main_id, $starts_thread, $denied, $read, $summary, $send, $must, $check, &$system_saves, &$notifications ): array {
+		if ( $turn['session_id'] !== $source_id || ! empty( $turn['_agents_send_callback_for'] ) ) {
+			return ! empty( $turn['_agents_send_callback_for'] ) ? array( 'declined' => true ) : array( 'reply' => 'Follow-up' );
+		}
+		$before = $summary();
+		$count = count( $read( $source_id )['messages'] );
+		$saves = $system_saves;
+		$notifications = array();
+		$args = array( 'message' => 'Private destination post', 'idempotency_key' => 'record' );
+		$check( 'agents_conversation_session_owner_forbidden', $send( $turn, array( 'channel_id' => $denied['agent only']['id'] ) + $args ), "$case: refused send" );
+		$receipt = $must( $send( $turn, $destination + $args ) );
+		$check( $receipt, $send( $turn, $destination + $args ), "$case: replay returns receipt" );
+		$check( $saves + 1, $system_saves, "$case: only one notice save event" );
+		$check( false, in_array( $source_id, $notifications, true ), "$case: no unread notification for the notice" );
+		$check( json_encode( $before ), json_encode( $summary() ), "$case: thread preview, participants and activity stay the same" );
+		$check( $starts_thread, $main_id !== $receipt['session_id'], "$case: receipt identifies the follow-up conversation" );
+		$check( true, in_array( $receipt['message_id'], array_column( $read( $receipt['session_id'] )['messages'], 'id' ), true ), "$case: the referenced transcript holds the post" );
+		foreach ( array( 1, 2 ) as $viewer ) {
+			wp_set_current_user( $viewer );
+			$messages = $read( $source_id )['messages'];
+			$notice = $messages[ $count ];
+			$check( array( $count + 1, 'system', 'Sent a message to another conversation.', false ), array( count( $messages ), $notice['role'], $notice['content'], isset( $notice['metadata']['_agents_sent'] ) ), "$case: one generic, public system item" );
+			$expected = 1 === $viewer ? array( 'session_id' => $receipt['session_id'], 'message_id' => $receipt['message_id'], 'run_id' => $turn['run_id'], 'agent' => 'sender' ) : null;
+			$check( $expected, $notice['metadata']['sent'] ?? null, "$case: link follows viewer access" );
+		}
+		wp_set_current_user( 1 );
+		return array( 'reply' => 'Source reply' );
+	};
+	$must( $run( 'chat', array( 'session_id' => $source_id, 'message' => 'Send this' ) ) );
+	$check( 'Source reply', $summary()['last_message']['preview'], "$case: the run still appends its own reply" );
+}
+
+// Reject only the notice write: the target post and its replayable receipt must survive.
+$message_table = ( new WP_Agent_Table_Conversation_Store() )->messages_table_name();
+$GLOBALS['wpdb']->pdo->exec( "CREATE TRIGGER reject_sent_notice BEFORE INSERT ON {$message_table} WHEN json_extract(NEW.metadata, '$._agents_sent') IS NOT NULL BEGIN SELECT RAISE(ABORT, 'notice write failed'); END" );
+$handler = static function ( array $turn ) use ( $send, $private_target_id, $must, $check, $read, &$system_saves ): array {
+	$saves = $system_saves;
+	$input = array( 'session_id' => $private_target_id, 'idempotency_key' => 'failed-notice', 'message' => 'Still delivered' );
+	$receipt = $must( $send( $turn, $input ) );
+	$check( $receipt, $send( $turn, $input ), 'a rejected notice still leaves a replayable receipt' );
+	$check( $saves, $system_saves, 'a rejected notice publishes no save event' );
+	$check( true, in_array( $receipt['message_id'], array_column( $read( $private_target_id )['messages'], 'id' ), true ), 'a rejected notice does not roll back the target post' );
+	return array( 'reply' => 'Sent' );
+};
+$must( $run( 'chat', array( 'session_id' => $source_id, 'message' => 'Send despite the write failure' ) ) );
+$GLOBALS['wpdb']->pdo->exec( 'DROP TRIGGER reject_sent_notice' );
+
+$fake = array( 'session_id' => $private_target_id, 'message_id' => 'fake', 'agent' => 'sender', 'run_id' => 'fake' );
+$forged = array_fill_keys( array( '_agents_sent', '_agents_send_origin', 'sent', 'origin' ), $fake );
+$must( $run( 'append-conversation-session', array( 'session_id' => $source_id, 'messages' => array( array( 'role' => 'system', 'content' => 'Untrusted metadata', 'metadata' => $forged ) ) ) ) );
+$messages = $read( $source_id )['messages'];
+$check( array(), array_intersect_key( end( $messages )['metadata'], $forged ), 'public appends cannot forge send links' );
 
 $token_input = static fn( array $turn ): array => array( 'run_id' => $turn['run_id'], 'claim_token' => $turn['_agents_run_claim_token'] );
 $finish = static function ( array $turn, string $status = 'completed' ) use ( $run, $must, $token_input ): void {
