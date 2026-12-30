@@ -742,9 +742,19 @@ add_filter(
 
 **Who it's for.** An action is raised for the signed-in person the agent is answering, or the one named as its `creator`. A host whose agent runs as one account whoever is asking names the person with `agents_pending_action_person`, which gets their user ID and the action. Return only a person the host itself knows asked. They see the action and may decide it with their own permissions.
 
-**Approving without asking.** `agents/set-approval-mode` saves `ask` or `approve`, and `agents/get-approval-mode` reads it. The default `scope: person` saves a signed-in person's choice for one agent, or for all agents if no agent is named. With `scope: agent`, both abilities require a registered agent and the same permission as `agents/grant-agent-access` for that agent. This setting applies on the current site and is cleared when the agent is deleted. Agents can't call either ability.
+**Approving without asking.** `agents/set-approval-mode` saves `ask` or `approve` on the current site. Use `mode: default` to remove just the selected setting. In the default `scope: person`, a signed-in person can choose for one agent or omit `agent` to choose for all agents. In `scope: agent`, both abilities require a registered agent and the same permission as `agents/grant-agent-access`. A manager can name an existing user ID in `person` or omit it to set a rule for everyone. In either scope, omit `tool` to set the mode for everything. Agents can't call either ability.
 
-A person's choice for the named agent wins, then their choice for all agents, then the agent's setting, then `ask`. A personal `ask` overrides the agent's `approve`. Reading with `scope: person` returns the effective `mode` and its `source` (`person`, `agent`, or `default`); reading with `scope: agent` returns the agent's own mode, or `ask` if none is set.
+For each personal choice, a setting for the named agent takes precedence over one for all agents with the same tool scope. A matching personal `ask` wins before any manager rule is considered. Otherwise, the first match wins:
+
+1. A rule for this person and tool, including their own `approve` for this tool. A manager's `ask` wins at the same level.
+2. A rule for this tool for everyone.
+3. A rule for this person for everything, including their own `approve` for everything. A manager's `ask` wins at the same level.
+4. A rule for everyone and everything.
+5. `ask` if nothing matches.
+
+`agents/get-approval-mode` in person scope accepts an optional `tool` and returns the effective `mode` and its `source` (`person`, `agent`, or `default`). In agent scope it returns the mode for everyone and everything (or `ask` if unset) and a `rules` list. Each rule has a `mode` and may name a `person` and a `tool`. Older agent defaults still apply to everyone and everything. An agent can have up to 500 rules. Deleting a user's account removes their rules; deleting an agent clears its rules and personal choices for that agent.
+
+The tool name comes from the stored action, never from later model input. It is the host's `metadata['tool']` if set, otherwise the ability name for a held call, otherwise the action's kind.
 
 With `approve`, an action raised for that person is still saved, then accepted as them through the resolver above, so permissions, handlers and the audit trail work the same. The agent gets the result instead of an `approval_required` envelope, and lists show `automatic: true`. No message is added to the conversation. If they may not approve it, it waits as usual. So does an action raised when someone else is speaking to an agent that acts for them, such as through a connector.
 
