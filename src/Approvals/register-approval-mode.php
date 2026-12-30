@@ -155,12 +155,12 @@ function agents_maybe_approve_result( $result, ?WP_Agent_Execution_Principal $pr
 add_action(
 	'wp_abilities_api_init',
 	static function (): void {
-		$agent = array(
+		$agent  = array(
 			'type'        => 'string',
 			'description' => 'Agent, as pending actions name it. Leave it out for all agents.',
 			'default'     => '',
 		);
-		$mode  = array(
+		$mode   = array(
 			'type'        => 'string',
 			'enum'        => array( AGENTS_APPROVAL_MODE_ASK, AGENTS_APPROVAL_MODE_APPROVE ),
 			'description' => 'Ask about each action, or approve them automatically.',
