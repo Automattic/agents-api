@@ -1161,7 +1161,23 @@ class WP_Agent_Chat_Run_Control {
 		if ( null !== $publish ) {
 			$publish();
 		}
-		return self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) );
+		$queued = self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) );
+		try {
+			/**
+			 * Fires once after a message or an answer is queued for a running chat run.
+			 *
+			 * Carries no message text; the run's claimant reads it with
+			 * `agents/claim-chat-run-input`. Exceptions thrown by listeners are
+			 * swallowed and cannot change the queued message.
+			 *
+			 * @param array $queued run_id, session_id, and queued_message_id, among the queue result's other fields.
+			 */
+			do_action( 'agents_chat_run_input_queued', $queued );
+		} catch ( \Throwable $error ) {
+			// The message is queued, whatever a listener does.
+			unset( $error );
+		}
+		return $queued;
 	}
 
 	/**

@@ -750,10 +750,17 @@ foreach ( $question_cases as $case => [ $question_owner, $request, $closed, $via
 			return $allowed;
 		};
 		add_filter( 'agents_chat_run_enqueue_permission', $race );
+		$woken = array();
+		$wake  = static function ( array $event ) use ( &$woken ): void {
+			$woken[] = array( $event['run_id'], $event['session_id'], '' !== $event['queued_message_id'] );
+		};
+		add_action( 'agents_chat_run_input_queued', $wake );
 		$loser = $send_answer( 'Lost the race' );
 		remove_filter( 'agents_chat_run_enqueue_permission', $race );
 		agents_api_smoke_assert_equals( array( $run_id, -32004 ), array( $queued['id'] ?? $queued['run_id'] ?? null, $loser['error']['code'] ?? null ), $case . ': overlapping submissions queue only one answer on the original task', $failures, $passes );
 		agents_api_smoke_assert_equals( -32004, $send_answer( 'Duplicate before claim' )['error']['code'] ?? null, $case . ': second answer before claim is refused', $failures, $passes );
+		remove_filter( 'agents_chat_run_input_queued', $wake );
+		agents_api_smoke_assert_equals( array( array( $run_id, $session_id, true ) ), $woken, $case . ': only the queued answer announces input for the run', $failures, $passes );
 		$claimed = $run_ability( 'claim-chat-run-input', $claim );
 		$answer = $get()['history'][1] ?? array();
 		agents_api_smoke_assert_equals( array( array( 'Yes' ), 0, 'Yes', '7', $id ), array( array_column( $claimed['messages'], 'message' ), $run_ability( 'claim-chat-run-input', $claim )['count'] ?? null, $answer['parts'][0]['text'] ?? null, $answer['metadata']->author_id ?? null, $answer['metadata']->answer_to ?? null ), $case . ': exactly one answer is claimed and saved with its author', $failures, $passes );
