@@ -70,7 +70,15 @@ the substrate can match their own components against it.
 | Approval mode | `agents/get-approval-mode` and `agents/set-approval-mode` | [`src/Approvals/register-approval-mode.php`](../src/Approvals/register-approval-mode.php) | [Approving without asking](connectors-workflows-operations.md#built-in-approval-store) |
 | Consent decisions | `WP_Agent_Consent_Policy` | [`src/Consent/class-wp-agent-consent-policy.php`](../src/Consent/class-wp-agent-consent-policy.php) | [Auth, Consent, Context, and Memory](auth-consent-context-memory.md) |
 
-An agent manager can set a site-wide default for one agent. A person's own choice takes precedence, and automatic approval still uses that person's permissions.
+An agent manager can set approval rules on the current site for a person, a tool, or both. A person's own `ask` takes precedence, and their own `approve` counts as a rule for that person. A manager's `ask` wins over a personal `approve` at the same level. After checking for a personal `ask`, the first match wins:
+
+1. A rule for the person and tool.
+2. A rule for the tool for everyone.
+3. A rule for the person for everything.
+4. A rule for everyone and everything.
+5. `ask` if nothing matches.
+
+Automatic approval still uses the person's permissions.
 
 ## Orchestration and registration
 

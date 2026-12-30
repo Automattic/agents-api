@@ -772,6 +772,9 @@ function wp_html_excerpt( string $text, int $length ): string {
 	return mb_substr( $text, 0, $length );
 }
 function get_users( array $args ): array {
+	if ( 'wp_agents_api_approval_modes' === ( $args['meta_key'] ?? null ) ) {
+		return array();
+	}
 	if ( isset( $args['include'] ) ) {
 		return array_values( array_diff( $args['include'], $GLOBALS['channel_smoke_deleted_users'] ?? array() ) );
 	}

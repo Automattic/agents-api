@@ -19,6 +19,7 @@ const ADMIN = 1;
 const ALICE = 2; // Raises the actions.
 const BOB   = 3;
 $GLOBALS['smoke_user'] = 0;
+$GLOBALS['smoke_people'] = array( ADMIN, ALICE, BOB );
 class WP_Filter_Sentinel {}
 /** The parts of core's execute() that matter here, in the same order. */
 class WP_Ability {
@@ -307,6 +308,9 @@ $assert( array( 'agents_pending_action_already_resolved', 'handled', 'user:' . A
 $options = array();
 function get_user_option( string $name, int $user ) { return $GLOBALS['options'][ $user ][ $name ] ?? false; }
 function update_user_option( int $user, string $name, $value ): void { $GLOBALS['options'][ $user ][ $name ] = $value; }
+function get_userdata( int $id ): object|false { return in_array( $id, $GLOBALS['smoke_people'], true ) ? (object) array( 'ID' => $id ) : false; }
+function get_users( array $args ): array { return array_keys( $GLOBALS['options'] ); }
+function get_user_meta( int $id, string $key, bool $single ) { return get_user_option( substr( $key, 3 ), $id ); }
 $as_agent = static function ( int $user, string $ability, array $input, ?WP_Agent_Execution_Principal $principal = null ) {
 	$GLOBALS['smoke_user'] = $user;
 	$result                = AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::dispatch_for_model( $ability, $input, 'tool_executor', 'helper', $principal ?? WP_Agent_Execution_Principal::user_session( $user, 'helper' ) );
@@ -363,7 +367,11 @@ $agent_scope = array( 'scope' => 'agent', 'agent' => 'helper' );
 $helper      = array( 'agent' => 'helper' );
 $read_mode   = static fn( int $who, array $input ) => $as( $who, 'agents/get-approval-mode', $input );
 $write_mode  = static fn( int $who, array $input, string $mode = 'approve' ) => $as( $who, 'agents/set-approval-mode', $input + array( 'mode' => $mode ) );
-$assert( array( array( 'mode' => 'approve' ), array( 'mode' => 'approve' ), array( 'mode' => 'approve', 'source' => 'agent' ) ), array( $write_mode( ADMIN, $agent_scope ), $read_mode( ADMIN, $agent_scope ), $read_mode( ALICE, $helper ) ), 'an admin sets the default for the agent' );
+$approval_option = 'agents_api_agent_approval_mode_helper';
+update_option( $approval_option, 'approve', false ); // The 0.99.0 format.
+$everyone_approves = array( 'mode' => 'approve', 'rules' => array( array( 'mode' => 'approve' ) ) );
+$assert( array( $everyone_approves, array( 'mode' => 'approve', 'source' => 'agent' ) ), array( $read_mode( ADMIN, $agent_scope ), $read_mode( ALICE, $helper + array( 'tool' => 'demo/publish' ) ) ), 'a scalar from 0.99.0 applies to everyone and everything' );
+$assert( array( 'mode' => 'approve' ), $write_mode( ADMIN, $agent_scope ), 'an admin sets the default for the agent' );
 $result = $as_agent( ALICE, 'demo/publish', array( 'post' => 'agent-default' ) );
 $saved  = $get( 'publish-agent-default' );
 $assert( array( array( 'published' => 'agent-default' ), 'accepted', $user, true ), array( $result, $saved['status'], $saved['resolver'], $saved['automatic'] ), 'the agent default applies a held change as the person' );
@@ -387,10 +395,80 @@ foreach ( array(
 	$assert( array( 'approval_required', 'pending' ), array( $as_agent( $who, 'demo/publish', array( 'post' => $post ) )['type'] ?? null, $get( 'publish-' . $post )['status'] ), $post . ' still leaves the action waiting with an agent default of approve' );
 }
 $always = false;
+$options = array();
+$tool     = array( 'tool' => 'demo/publish' );
+$person   = array( 'person' => ALICE );
+$levels   = array( $person + $tool, $tool, $person, array() );
+foreach ( array(
+	'person and tool'              => array( array( 'approve', 'ask', 'ask', 'ask' ), null, array( 'mode' => 'approve', 'source' => 'agent' ) ),
+	'tool for everyone'            => array( array( null, 'approve', 'ask', 'ask' ), null, array( 'mode' => 'approve', 'source' => 'agent' ) ),
+	'person'                       => array( array( null, null, 'approve', 'ask' ), null, array( 'mode' => 'approve', 'source' => 'agent' ) ),
+	'everyone'                     => array( array( null, null, null, 'approve' ), null, array( 'mode' => 'approve', 'source' => 'agent' ) ),
+	'no setting'                   => array( array( null, null, null, null ), null, array( 'mode' => 'ask', 'source' => 'default' ) ),
+	'own ask overrides both keys'  => array( array( 'approve', null, null, null ), 'ask', array( 'mode' => 'ask', 'source' => 'person' ) ),
+	'own ask overrides the tool'   => array( array( null, 'approve', null, null ), 'ask', array( 'mode' => 'ask', 'source' => 'person' ) ),
+	'own ask overrides the person' => array( array( null, null, 'approve', null ), 'ask', array( 'mode' => 'ask', 'source' => 'person' ) ),
+	'own ask overrides everyone'   => array( array( null, null, null, 'approve' ), 'ask', array( 'mode' => 'ask', 'source' => 'person' ) ),
+	'tool ask overrides own approve' => array( array( null, 'ask', null, 'approve' ), 'approve', array( 'mode' => 'ask', 'source' => 'agent' ) ),
+	'named tool ask wins a tie'     => array( array( 'ask', null, null, null ), null, array( 'mode' => 'ask', 'source' => 'agent' ), 'approve' ),
+	'own tool ask wins a tie'       => array( array( 'approve', null, null, null ), null, array( 'mode' => 'ask', 'source' => 'person' ), 'ask' ),
+) as $label => $case ) {
+	list( $modes, $personal, $expected ) = $case;
+	delete_option( $approval_option );
+	$write_mode( ALICE, $helper, $personal ?? 'default' );
+	$write_mode( ALICE, $helper + $tool, $case[3] ?? 'default' );
+	foreach ( $modes as $index => $setting ) {
+		if ( null !== $setting ) {
+			$write_mode( ADMIN, $agent_scope + $levels[ $index ], $setting );
+		}
+	}
+	$assert( $expected, $read_mode( ALICE, $helper + $tool ), $label );
+}
+
+$write_mode( ALICE, $helper + $tool, 'default' );
+$write_mode( ADMIN, $agent_scope + $tool, 'ask' );
+$write_mode( ADMIN, $agent_scope, 'ask' );
+$write_mode( ADMIN, $agent_scope + $person + $tool );
+$assert( array( 'published' => 'held-tool' ), $as_agent( ALICE, 'demo/publish', array( 'post' => 'held-tool' ) ), 'a held call uses the stored ability name, not its kind' );
+$write_mode( ADMIN, $agent_scope + array( 'tool' => 'host/publish' ) );
+$write_mode( ALICE, $helper, 'default' );
+$propose( 'tagged-tool', $helper + array( 'metadata' => array( 'tool' => 'host/publish' ), 'apply_input' => array( 'tool' => 'model/publish' ) ) );
+$GLOBALS['smoke_user'] = ALICE;
+$named = null;
+add_filter( 'agents_api_approval_mode', $name_tool = static function ( $mode, $action, $person, $tool ) use ( &$named ) { $named = $tool; return $mode; }, 10, 4 );
+$assert( array( 'result' => 'handled' ), AgentsAPI\AI\Approvals\agents_maybe_approve_pending_action( $store->get( 'tagged-tool' ) ), 'a kind uses the stored host tool, not the kind or call input' );
+$assert( 'host/publish', $named, 'and a host that looks up the mode itself is told the tool' );
+remove_filter( 'agents_api_approval_mode', $name_tool );
+$write_mode( ADMIN, $agent_scope + $person + $tool, 'default' );
+$assert( array( 'mode' => 'ask', 'rules' => array( $tool + array( 'mode' => 'ask' ), array( 'mode' => 'ask' ), array( 'tool' => 'host/publish', 'mode' => 'approve' ) ) ), $read_mode( ADMIN, $agent_scope ), 'default removes exactly one agent rule' );
+$write_mode( ALICE, $helper, 'approve' );
+$personal_tool = array( 'tool' => 'personal/publish' );
+$write_mode( ALICE, $helper + $personal_tool, 'ask' );
+$assert( array( 'mode' => 'ask', 'source' => 'person' ), $read_mode( ALICE, $helper + $personal_tool ), 'a matching personal tool choice applies' );
+$write_mode( ALICE, $helper + $personal_tool, 'default' );
+$assert( array( 'mode' => 'approve', 'source' => 'person' ), $read_mode( ALICE, $helper + $personal_tool ), 'removing a personal tool setting leaves the personal agent setting' );
+$assert( 'agents_approval_mode_invalid_person', $write_mode( ADMIN, $agent_scope + array( 'person' => 999 ) ), 'a named person must exist' );
+
+$rules_at_limit = array_map( static fn( int $n ): array => array( 'tool' => 'tool-' . $n, 'mode' => 'ask' ), range( 1, 500 ) );
+update_option( $approval_option, $rules_at_limit, false );
+$assert( 'agents_approval_mode_rule_limit', $write_mode( ADMIN, $agent_scope + $tool ), 'adding a 501st rule is refused' );
+$assert( array( 'mode' => 'approve' ), $write_mode( ADMIN, $agent_scope + array( 'tool' => 'tool-500' ) ), 'replacing a rule at the limit is allowed' );
+
+update_option( $approval_option, array( $person + array( 'mode' => 'approve' ), array( 'mode' => 'ask' ) ), false );
+$GLOBALS['smoke_people'] = array( ADMIN, BOB );
+$assert( 'ask', AgentsAPI\AI\Approvals\agents_get_approval_mode( ALICE, 'helper' ), 'a deleted user cannot use their old approval rules or personal choices' );
+// The SQLite fixture keeps the option values in memory but can enumerate these option names.
+$GLOBALS['wpdb']->insert( 'wp_options', array( 'option_name' => $approval_option ) );
+do_action( 'deleted_user', ALICE );
+$assert( array( array( 'mode' => 'ask' ) ), get_option( $approval_option ), 'deleting the account physically removes only its rules' );
+$GLOBALS['smoke_people'][] = ALICE;
+
+$mode( ALICE, 'approve' );
+$write_mode( ALICE, $helper + $tool, 'ask' );
 $registry->unregister( 'helper' );
 do_action( 'wp_agent_deleted', 'helper' );
 $registry->register( 'helper' );
-$assert( array( array( 'mode' => 'ask' ), array( 'mode' => 'ask', 'source' => 'default' ) ), array( $read_mode( ADMIN, $agent_scope ), $read_mode( ADMIN, $helper ) ), 'deleting the agent clears its mode before the slug is reused' );
+$assert( array( array( 'mode' => 'ask', 'rules' => array() ), array( 'mode' => 'ask', 'source' => 'default' ), array( 'mode' => 'approve', 'source' => 'person' ) ), array( $read_mode( ADMIN, $agent_scope ), $read_mode( ADMIN, $helper ), $read_mode( ALICE, $helper + $tool ) ), 'deleting the agent clears its rules and named personal choices but not choices for all agents' );
 $options = array();
 
 // A host whose agent runs as one account names who asked.

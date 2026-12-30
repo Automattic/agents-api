@@ -30,6 +30,10 @@ class WP_Error {
 	}
 }
 
+if ( ! function_exists( 'is_multisite' ) ) {
+	function is_multisite(): bool { return false; }
+}
+
 function get_option( string $name, $default = false ) {
 	return $GLOBALS['row_store_options'][ $name ] ?? $default;
 }
@@ -57,6 +61,10 @@ class wpdb {
 		$this->pdo = new PDO( 'sqlite::memory:' );
 		$this->pdo->sqliteCreateFunction( 'GREATEST', 'max', 2 );
 		$this->pdo->exec( 'CREATE TABLE wp_options (option_name TEXT PRIMARY KEY, option_value TEXT, autoload TEXT)' );
+	}
+
+	public function get_blog_prefix(): string {
+		return $this->prefix;
 	}
 
 	public function get_charset_collate(): string {
@@ -130,6 +138,9 @@ class wpdb {
 	}
 
 	public function get_col( string $sql ): array {
+		if ( str_starts_with( $sql, 'SELECT option_name FROM ' ) && str_contains( $sql, ' LIKE ' ) ) {
+			$sql .= " ESCAPE '\\'";
+		}
 		return $this->pdo->query( $sql )->fetchAll( PDO::FETCH_COLUMN );
 	}
 }
