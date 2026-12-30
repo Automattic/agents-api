@@ -37,6 +37,11 @@ function agents_pending_action_record_decision( string $action_id, int $attempt 
 	if ( null === $action || ! preg_match( '/^user:([1-9]\d*)$/D', (string) $action->get_resolver(), $person ) ) {
 		return;
 	}
+	// Nobody was asked, and the agent already has the result.
+	$actor = $action->get_resolution_metadata()['actor'] ?? null;
+	if ( is_array( $actor ) && true === ( $actor['automatic'] ?? null ) ) {
+		return;
+	}
 	$session_id = (string) $action->get_session_id();
 	$sessions   = '' === $session_id ? null : WP_Agent_Conversation_Sessions::get_store();
 	$session    = $sessions?->get_session( $session_id, false );

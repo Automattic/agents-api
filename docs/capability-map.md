@@ -92,6 +92,8 @@ filter, so a consumer plugs in its own backend without forking:
 | `wp_agent_pending_action_resolver` | How a decision on an action is carried out |
 | `wp_agent_pending_action_handlers` | Handlers that apply an action, keyed by `kind` |
 | `agents_pending_action_can_resolve` | Who may decide an action in the built-in approval store |
+| `agents_api_approval_mode` | Whether a person is asked about an action or has it approved for them |
+| `agents_api_pending_action_always_ask` | Which actions wait for a person whatever their approval mode |
 | `agents_api_enable_default_store` | Turn off a built-in store by name, such as `approvals` |
 | `wp_agent_execution_targets` | Task executor target declarations |
 | `wp_agent_task_handler` | Task executor dispatch handler |

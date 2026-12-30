@@ -303,6 +303,58 @@ $GLOBALS['wpdb']->query( "UPDATE wp_agents_api_pending_actions SET resolved_at =
 $assert( array( 'failed', 'system' ), array( $get( 'old-applying' )['status'], $get( 'old-applying' )['resolver'] ), 'an imported apply that never reports back times out too' );
 $assert( array( 'agents_pending_action_already_resolved', 'handled', 'user:' . ADMIN ), array( $answer( ADMIN, 'old-accepted' ), $answer( ADMIN, 'old-pending' )['result'], $get( 'old-pending' )['resolver'] ), 'an imported pending action can be decided, a resolved one cannot' );
 
+// Having actions approved instead of being asked.
+$options = array();
+function get_user_option( string $name, int $user ) { return $GLOBALS['options'][ $user ][ $name ] ?? false; }
+function update_user_option( int $user, string $name, $value ): void { $GLOBALS['options'][ $user ][ $name ] = $value; }
+$as_agent = static function ( int $user, string $ability, array $input, ?WP_Agent_Execution_Principal $principal = null ) {
+	$GLOBALS['smoke_user'] = $user;
+	$result                = AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher::dispatch_for_model( $ability, $input, 'tool_executor', 'helper', $principal ?? WP_Agent_Execution_Principal::user_session( $user, 'helper' ) );
+	return $result instanceof WP_Error ? $result->get_error_code() : $result;
+};
+$mode   = static fn( int $user, string $mode, string $agent = '' ) => $as( $user, 'agents/set-approval-mode', array( 'mode' => $mode, 'agent' => $agent ) );
+$always = false;
+$choice = null;
+add_filter( 'agents_api_ability_pre_execute_decision', static function ( $decision ) use ( &$always ) { return $always && is_array( $decision ) ? $decision + array( 'metadata' => array( 'always_ask' => true ) ) : $decision; }, 20 );
+add_filter( 'agents_api_approval_mode', static function ( $mode ) use ( &$choice ) { return $choice ?? $mode; } );
+$assert( 'ability_invalid_permissions', $as_agent( ALICE, 'agents/set-approval-mode', array( 'mode' => 'approve' ) ), 'an agent cannot stop its person being asked' );
+$assert( array( array( 'mode' => 'ask' ), array( 'mode' => 'approve' ), array( 'mode' => 'approve' ) ), array( $as( ALICE, 'agents/get-approval-mode' ), $mode( ALICE, 'approve' ), $mode( BOB, 'approve' ) ), 'people are asked until they choose otherwise' );
+$heard = array();
+$assert( array( 'published' => 'auto' ), $as_agent( ALICE, 'demo/publish', array( 'post' => 'auto' ) ), 'then the call returns its result' );
+$saved = $get( 'publish-auto' );
+$assert( array( 'accepted', $user, true, false ), array( $saved['status'], $saved['resolver'], $saved['automatic'], $get( 'publish-race' )['automatic'] ), 'and is kept as approved automatically for that person' );
+$connector = new WP_Agent_Execution_Principal( ALICE, 'helper', 'user', 'chat', actor_type: 'discord', actor_key: '42' );
+foreach ( array(
+	'someone else is still asked'                    => array( ADMIN, null, null, false, null ),
+	'so is a guest talking through their agent'      => array( ALICE, null, $connector, false, null ),
+	'and anyone who may not run it'                  => array( BOB, null, null, false, null ),
+	'an action can always ask'                       => array( ALICE, null, null, true, 'approve' ),
+	'a host can decide to ask'                       => array( ALICE, null, null, false, 'ask' ),
+	'a mode for one agent wins over the one for all' => array( ALICE, 'ask', null, false, null ),
+) as $label => list( $who, $for_helper, $principal_used, $always, $choice ) ) {
+	if ( $for_helper ) {
+		$mode( $who, $for_helper, 'helper' );
+	}
+	$post = md5( $label );
+	$assert( array( 'approval_required', 'pending' ), array( $as_agent( $who, 'demo/publish', array( 'post' => $post ), $principal_used )['type'] ?? null, $get( 'publish-' . $post )['status'] ), $label );
+}
+$always = false;
+$choice = null;
+$mode( ALICE, 'approve', 'helper' );
+$outside = AgentsAPI\AI\Approvals\WP_Agent_Pending_Action::from_array( array( 'action_id' => 'outside', 'kind' => 'demo/publish', 'summary' => 'Publish', 'preview' => array( 'post' => 'outside' ), 'apply_input' => array( 'post' => 'outside' ), 'agent' => 'helper', 'creator' => $user, 'created_at' => gmdate( 'c' ) ) );
+$assert( true, AgentsAPI\AI\Approvals\agents_get_pending_action_store()->store( $outside ), 'a runtime saves its own action' );
+$assert( null, AgentsAPI\AI\Approvals\agents_maybe_approve_pending_action( $outside, $connector ), 'and says when a guest asked for it' );
+$assert( 'pending', $get( 'outside' )['status'], 'so it waits' );
+$propose( 'task-own' );
+wp_register_ability( 'demo/held-by-plugin', array( 'label' => 'Held', 'description' => 'Held', 'category' => 'demo', 'permission_callback' => static fn(): bool => true, 'execute_callback' => static fn() => AgentsAPI\AI\Approvals\agents_get_pending_action_store()->get( 'task-own' )->to_approval_envelope() ) );
+$choice = 'approve';
+$assert( 'handled', $as_agent( ALICE, 'demo/held-by-plugin', array() ), 'an ability that holds its own action is settled too' );
+$assert( array( 'published' => 'hosted' ), $as_agent( ADMIN, 'demo/publish', array( 'post' => 'hosted' ) ), 'and a host can decide to approve' );
+$GLOBALS['wpdb']->query( "DELETE FROM wp_agents_api_pending_actions WHERE action_id = 'publish-broken'" );
+$assert( array( 'agents_pending_action_apply_failed', 'failed' ), array( $as_agent( ADMIN, 'demo/publish', array( 'post' => 'broken' ) ), $get( 'publish-broken' )['status'] ), 'a failure is reported to the agent, not asked about' );
+$choice = null;
+$options = array();
+
 $before    = $published;
 $connected = $GLOBALS['wpdb'];
 $GLOBALS['wpdb'] = new class() extends wpdb { public function insert( string $table, array $data ): int|false { return false; } };

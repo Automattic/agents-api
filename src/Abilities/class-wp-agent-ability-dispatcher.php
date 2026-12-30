@@ -9,6 +9,7 @@ namespace AgentsAPI\AI\Abilities;
 
 use AgentsAPI\AI\Tools\WP_Agent_Tool_Parameters;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use function AgentsAPI\AI\Approvals\agents_maybe_approve_result;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -56,7 +57,7 @@ class WP_Agent_Ability_Dispatcher {
 	 * @param \WP_Agent_Capability_Ceiling|null $ceiling      Capability ceiling for this call. Defaults to the principal's ceiling.
 	 * @param string                            $session_id   Conversation session the call belongs to, when known.
 	 * @param array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope}|null $chat_claim Runtime-bound chat claim.
-	 * @return mixed|\WP_Error Ability result, or a WP_Error before dispatch.
+	 * @return mixed|\WP_Error Ability result, or a WP_Error before dispatch. See `agents_maybe_approve_result()` for one that asks for approval.
 	 */
 	public static function dispatch_for_model( string $ability_name, array $parameters, string $source, string $agent = '', ?WP_Agent_Execution_Principal $principal = null, ?\WP_Agent_Capability_Ceiling $ceiling = null, string $session_id = '', ?array $chat_claim = null ) {
 		unset( $parameters[ WP_Agent_Tool_Parameters::RESERVED_IDENTITY_PARAMETER ] );
@@ -88,7 +89,7 @@ class WP_Agent_Ability_Dispatcher {
 		try {
 			return \WP_Agent_Capability_Scope::run(
 				$ceiling ?? $principal?->capability_ceiling,
-				static fn() => self::dispatch( $ability_name, $parameters )
+				static fn() => agents_maybe_approve_result( self::dispatch( $ability_name, $parameters ) )
 			);
 		} finally {
 			array_pop( self::$model_calls );
