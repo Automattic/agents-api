@@ -136,6 +136,10 @@ $allow_read = static fn( ?array $tools ): ?array => null === $tools ? null : arr
 add_filter( 'agents_chat_tools', $allow_read );
 agents_api_smoke_assert_equals( array( 'read' ), $chat_tools(), 'the site can allow tools', $failures, $passes );
 
+add_filter( 'agents_chat_tools', $in_turn = static fn( ?array $tools, array $input ): array => 'turn-1' === ( $input['session_id'] ?? null ) ? array( 'write' ) : array(), 20, 2 );
+agents_api_smoke_assert_equals( array( array(), array( 'write' ) ), array( $chat_tools(), AgentsAPI\AI\Auth\agents_can_access_agent( $direct_input + array( 'session_id' => 'turn-1' ) )['chat_tools'] ), 'or only in one conversation', $failures, $passes );
+remove_filter( 'agents_chat_tools', $in_turn, 20 );
+
 $GLOBALS['__agents_api_smoke_chat_role'] = WP_Agent_Access_Grant::ROLE_VIEWER;
 $assert_matrix( 'viewer', false );
 
