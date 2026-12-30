@@ -393,6 +393,19 @@ $registry->register( 'helper' );
 $assert( array( array( 'mode' => 'ask' ), array( 'mode' => 'ask', 'source' => 'default' ) ), array( $read_mode( ADMIN, $agent_scope ), $read_mode( ADMIN, $helper ) ), 'deleting the agent clears its mode before the slug is reused' );
 $options = array();
 
+// A host whose agent runs as one account names who asked.
+$asker = ALICE;
+add_filter( 'agents_pending_action_person', $name_asker = static function ( $person ) use ( &$asker ) { return $asker; } );
+$as_agent( ADMIN, 'demo/publish', array( 'post' => 'for-alice' ) );
+$assert( array( true, 'user:' . ALICE, array( 'accepted', 'rejected' ) ), array( in_array( 'publish-for-alice', $ids( ALICE ), true ), $get( 'publish-for-alice', ALICE )['creator'], $get( 'publish-for-alice', ALICE )['allowed_decisions'] ), 'the action is raised for the person the host names' );
+$asker = BOB;
+$as_agent( ADMIN, 'demo/publish', array( 'post' => 'for-bob' ) );
+$assert( array( 'rejected' ), $get( 'publish-for-bob', BOB )['allowed_decisions'], 'whose own permissions still apply' );
+$asker = 'user:' . ALICE;
+$as_agent( ADMIN, 'demo/publish', array( 'post' => 'for-nobody' ) );
+$assert( 'user:' . ADMIN, $get( 'publish-for-nobody', ADMIN )['creator'], 'and anything but a user ID changes nothing' );
+remove_filter( 'agents_pending_action_person', $name_asker );
+
 $before    = $published;
 $connected = $GLOBALS['wpdb'];
 $GLOBALS['wpdb'] = new class() extends wpdb { public function insert( string $table, array $data ): int|false { return false; } };

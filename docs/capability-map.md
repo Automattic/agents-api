@@ -94,6 +94,7 @@ filter, so a consumer plugs in its own backend without forking:
 | `wp_agent_pending_action_store` | Approval queue backend |
 | `wp_agent_pending_action_resolver` | How a decision on an action is carried out |
 | `wp_agent_pending_action_handlers` | Handlers that apply an action, keyed by `kind` |
+| `agents_pending_action_person` | Who a new action in the built-in approval store is raised for |
 | `agents_pending_action_can_resolve` | Who may decide an action in the built-in approval store |
 | `agents_api_approval_mode` | Whether a person is asked about an action or has it approved for them |
 | `agents_api_pending_action_always_ask` | Which actions wait for a person whatever their approval mode |
