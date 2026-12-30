@@ -149,6 +149,9 @@ function agents_can_access_agent( array $input ): array {
 	$allowed  = '' !== $agent_id && \WP_Agent_Access::can_current_principal_access_agent( $agent_id, $minimum_role, $request_scope );
 	$chat     = array( 'agent' => $agent_id ) + array_intersect_key( $input, array_flip( array( 'workspace_id', 'client_id' ) ) );
 	$can_chat = '' !== $agent_id && \AgentsAPI\AI\Connectors\agents_chat_permission( $chat );
+	// Only for the tools: a site can allow some in a turn it keeps, and nothing about who may chat depends on it.
+	$session = agents_access_string_input( $input, 'session_id' );
+	$chat   += '' === $session ? array() : array( 'session_id' => $session );
 
 	return array(
 		'allowed'      => $allowed,
@@ -640,6 +643,10 @@ function agents_can_access_agent_input_schema(): array {
 			'minimum_role' => agents_access_role_schema(),
 			'workspace_id' => array( 'type' => array( 'string', 'null' ) ),
 			'client_id'    => array( 'type' => array( 'string', 'null' ) ),
+			'session_id'   => array(
+				'type'        => 'string',
+				'description' => 'Conversation whose turn the runtime is about to run. A site can allow tools for that turn alone.',
+			),
 		),
 	);
 }
