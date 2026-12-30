@@ -282,7 +282,7 @@ The action fires once per successful commit, so one chat turn usually fires it f
 
 ### Queued run input
 
-Listen to `agents_chat_run_input_queued` to wake the runtime that claimed a run when someone sends it a message or answers its question. It takes one argument with `run_id`, `session_id`, and `queued_message_id`, and fires once after the input is queued. It has no message text; the runtime reads the input with `agents/claim-chat-run-input`. Answers always use the built-in queue, so `wp_agent_chat_message_queue_handler` doesn't run for them.
+Listen to `agents_chat_run_input_queued` to wake the runtime that claimed a run when someone sends it a message or answers its question. It takes one argument with `run_id`, `session_id`, `agent_slug` (the run's agent), and `queued_message_id`, and fires once after the input is queued. It has no message text; the runtime reads the input with `agents/claim-chat-run-input`. Answers always use the built-in queue, so `wp_agent_chat_message_queue_handler` doesn't run for them.
 
 Listeners run in the request that saved the messages, so hand slow work to a background job. An exception in a listener is swallowed and doesn't affect the save. Code that writes to a conversation store directly, instead of through the abilities or the chat runtime, doesn't fire the action.
 

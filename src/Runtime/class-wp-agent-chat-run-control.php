@@ -1026,6 +1026,7 @@ class WP_Agent_Chat_Run_Control {
 
 		$conversation_store ??= WP_Agent_Conversation_Sessions::get_store();
 		$publish              = null;
+		$agent_slug           = '';
 		$payload              = array(
 			'agent'          => sanitize_title( self::string_value( $input['agent'] ?? null ) ),
 			'message'        => self::string_value( $input['message'] ?? null ),
@@ -1046,7 +1047,7 @@ class WP_Agent_Chat_Run_Control {
 
 		try {
 			$result = self::mutate_state(
-			static function ( array $state ) use ( $input, $session_id, $canonical_owner, $payload, $item_bytes, $conversation_store, $owner, &$publish ): array {
+			static function ( array $state ) use ( $input, $session_id, $canonical_owner, $payload, $item_bytes, $conversation_store, $owner, &$publish, &$agent_slug ): array {
 				$target = self::queue_target_from_state( $input, $state, $canonical_owner );
 				if ( $target instanceof \WP_Error ) {
 					return array(
@@ -1055,6 +1056,7 @@ class WP_Agent_Chat_Run_Control {
 					);
 				}
 				$run         = $state['runs'][ $target['run_id'] ];
+				$agent_slug  = self::run_agent( $run );
 				$question_id = self::queue_question( $state, $run, $input, $conversation_store );
 				if ( $question_id instanceof \WP_Error ) {
 					return array(
@@ -1170,9 +1172,14 @@ class WP_Agent_Chat_Run_Control {
 			 * `agents/claim-chat-run-input`. Exceptions thrown by listeners are
 			 * swallowed and cannot change the queued message.
 			 *
-			 * @param array $queued run_id, session_id, and queued_message_id, among the queue result's other fields.
+			 * @param array $event run_id, session_id, agent_slug (the run's agent), and queued_message_id.
 			 */
-			do_action( 'agents_chat_run_input_queued', $queued );
+			do_action( 'agents_chat_run_input_queued', array(
+				'run_id'            => $queued['run_id'],
+				'session_id'        => $queued['session_id'],
+				'agent_slug'        => $agent_slug,
+				'queued_message_id' => $queued['queued_message_id'],
+			) );
 		} catch ( \Throwable $error ) {
 			// The message is queued, whatever a listener does.
 			unset( $error );
