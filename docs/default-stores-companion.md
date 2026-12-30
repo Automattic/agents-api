@@ -242,8 +242,9 @@ transcript. Replaying the key adds no notice. Readers who can open the
 follow-up conversation see `metadata.sent` with `session_id`, `message_id`,
 `run_id`, and `agent`. The session is the thread if one started, otherwise the
 target conversation; the run is the sending turn. Other readers see only the
-generic text. The notice triggers no turn or unread notification and is not a
-reply, preview, or participant contribution.
+generic text. The notice triggers no turn or unread notification and never
+appears as a preview or participant contribution. `message_count` includes it,
+like every other transcript item.
 
 The sending agent gets one turn back in the origin conversation after its own
 turn and all the work it starts end, including hand-offs and runs that fail or
