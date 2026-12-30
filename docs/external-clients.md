@@ -391,12 +391,15 @@ URI in `message.metadata`:
   `turn-surface` context section renders it, for example `You are replying in Acme Desk.` for `acme-desk`
 - `client.label`: optional display name, for example `Acme Desk`. When present
   it replaces the slug in the `turn-surface` line (`You are replying in Acme Desk.`).
-  Channel-owned sessions keep their stored connector instead.
+  In a channel with a stored connector, the connector always wins over these
+  hints. In a native channel (no connector), the app label is used first, then
+  the app name. If neither is supplied, the line shows only the channel and
+  thread details; `source` is not used as an app name.
 - `client.version`: optional app version.
 - Other keys are app-owned and reach the turn's `client_context` unchanged.
 
-The server sets `source` to `jsonrpc`. Channel and thread details come from the
-stored session, never from this object.
+The server sets `source` to `jsonrpc`. Channel, parent and thread details come
+from the stored session and channel, never from this object.
 
 #### Composing chat context for another runtime
 
@@ -413,8 +416,9 @@ wp agents chat-context --user=alice --agent=support --session-id=<id> \
 
 Input: optional `agent`, `session_id`, and `client_context` (the turn's
 `client_context` keys, such as `client_name`, `client_label`, `source`). The
-session must be readable by the caller; for a channel-owned session the stored
-connector, channel and thread title win over the hints. Output:
+session must be readable by the caller. The same turn-surface rules above apply
+here and in `agents/chat`. When a channel message is routed to multiple agents,
+each turn uses the same client hints. Output:
 
 - `text`: exactly what `agents/chat` passes to its runtime as
   `context_sections`, and an empty string when nothing is known.
