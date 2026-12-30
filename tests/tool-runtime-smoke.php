@@ -205,6 +205,15 @@ agents_api_smoke_assert_equals( 'local/summarize', $tools['local/summarize']['na
 
 $validation = AgentsAPI\AI\Tools\WP_Agent_Tool_Parameters::validateRequiredParameters( array(), $tools['local/summarize'] );
 agents_api_smoke_assert_equals( false, $validation['valid'], 'parameter validation detects missing required values', $failures, $passes );
+$nested = array(
+	'parameters' => array(
+		'properties' => array(
+			'source' => array( 'type' => 'object', 'required' => array( 'type' ), 'properties' => array( 'type' => array( 'type' => 'string' ) ) ),
+			'name'   => array( 'type' => 'string', 'required' => true ),
+		),
+	),
+);
+agents_api_smoke_assert_equals( array( 'name' ), AgentsAPI\AI\Tools\WP_Agent_Tool_Parameters::validateRequiredParameters( array(), $nested )['missing'], 'an optional object can have required properties', $failures, $passes );
 agents_api_smoke_assert_equals( array( 'text' ), $validation['missing'], 'parameter validation reports missing names', $failures, $passes );
 
 $parameters = AgentsAPI\AI\Tools\WP_Agent_Tool_Parameters::buildParameters(

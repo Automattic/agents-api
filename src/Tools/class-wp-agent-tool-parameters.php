@@ -526,10 +526,11 @@ class WP_Agent_Tool_Parameters {
 			}
 		}
 
+		// A list there names what a nested object needs, not that the parameter itself is needed.
 		$properties = $parameters['properties'] ?? $parameters;
 		if ( is_array( $properties ) ) {
 			foreach ( $properties as $parameter_name => $parameter_config ) {
-				if ( is_string( $parameter_name ) && is_array( $parameter_config ) && ! empty( $parameter_config['required'] ) ) {
+				if ( is_string( $parameter_name ) && is_array( $parameter_config ) && ! empty( $parameter_config['required'] ) && ! is_array( $parameter_config['required'] ) ) {
 					$required[] = $parameter_name;
 				}
 			}
