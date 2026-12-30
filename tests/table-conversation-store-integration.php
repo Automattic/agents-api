@@ -20,6 +20,11 @@ if ( '' === $wp_root || ! is_file( $wp_root . '/wp-settings.php' ) ) {
 	fwrite( STDERR, "AGENTS_API_WP_ROOT must point to a WordPress checkout.\n" );
 	exit( 1 );
 }
+// A drop-in can store data outside the test database, and this test installs WordPress afresh.
+if ( is_file( $wp_root . '/wp-config.php' ) || is_file( $wp_root . '/wp-content/db.php' ) ) {
+	fwrite( STDERR, "AGENTS_API_WP_ROOT must be a bare WordPress checkout, not a site: this test reinstalls WordPress.\n" );
+	exit( 1 );
+}
 if ( ! function_exists( 'pcntl_fork' ) ) {
 	fwrite( STDERR, "pcntl is required for two-connection integration tests.\n" );
 	exit( 1 );
