@@ -1554,6 +1554,10 @@ class WP_Agent_Chat_Run_Control {
 			// An in-place edit is not a new contribution to the session.
 			$stored_metadata = is_array( $stored['metadata'] ?? null ) ? $stored['metadata'] : array();
 			$new_metadata    = is_array( $replacement['metadata'] ?? null ) ? $replacement['metadata'] : array();
+			if ( isset( $stored_metadata['_agents_sent'] ) ) {
+				break;
+			}
+			unset( $new_metadata['_agents_send_origin'], $new_metadata['_agents_sent'], $new_metadata['origin'], $new_metadata['sent'] );
 			foreach ( array( 'agent_slug', 'author_id', 'author_display_name', 'author_is_bot' ) as $field ) {
 				unset( $new_metadata[ $field ] );
 				if ( array_key_exists( $field, $stored_metadata ) ) {

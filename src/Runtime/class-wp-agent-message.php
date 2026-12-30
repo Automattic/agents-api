@@ -605,7 +605,7 @@ class WP_Agent_Message {
 	 */
 	public static function with_turn_author( array $message, string $agent_slug, int $user_id ): array {
 		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
-		unset( $metadata['agent_slug'], $metadata['author_id'], $metadata['author_display_name'], $metadata['author_is_bot'] );
+		unset( $metadata['agent_slug'], $metadata['author_id'], $metadata['author_display_name'], $metadata['author_is_bot'], $metadata['_agents_send_origin'], $metadata['_agents_sent'], $metadata['origin'], $metadata['sent'] );
 		if ( 'user' === ( $message['role'] ?? null ) && self::TYPE_TOOL_RESULT !== self::type( $message ) ) {
 			$user                            = $user_id > 0 && function_exists( 'get_userdata' ) ? get_userdata( $user_id ) : false;
 			$metadata['author_id']           = (string) $user_id;

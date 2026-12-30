@@ -969,7 +969,7 @@ $transcripts->append_messages( $answered, array(
 ) );
 $GLOBALS['wpdb']->reads = array();
 $page_threads = array_column( $run( 'get-conversation-session', $main_input + array( 'limit' => 3 ) )['session']['messages'], 'thread', 'id' );
-$queries = array_filter( $GLOBALS['wpdb']->reads, static fn ( string $sql ): bool => str_contains( $sql, 'm.sequence + 50' ) );
+$queries = array_filter( $GLOBALS['wpdb']->reads, static fn ( string $sql ): bool => str_contains( $sql, 'ORDER BY recent.sequence DESC LIMIT 1 OFFSET 49' ) );
 $details = array_flip( array( 'last_message', 'participants' ) );
 $summary = $page_threads[ $source['id'] ];
 $preview = $summary['last_message'];

@@ -337,7 +337,7 @@ function agents_chat_route_message( array $input, array $context, array $routing
 	foreach ( $messages as &$message ) {
 		$message  = WP_Agent_Message::with_turn_author( $message, '', $user_id );
 		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
-		unset( $metadata['mentions'], $metadata['_agents_chat_run_id'], $metadata['_agents_send_origin'] );
+		unset( $metadata['mentions'], $metadata['_agents_chat_run_id'] );
 		if ( null !== $send ) {
 			$message['id']                   = $ingress_id;
 			$metadata['_agents_send_origin'] = array_intersect_key( $send, array(
@@ -1044,15 +1044,25 @@ function agents_chat_send_session( ?WP_Agent_Conversation_Store $store, string $
  *
  * @param array<mixed> $input Origin session reference.
  * @param array{workspace:?WP_Agent_Workspace_Scope,owner:?array{type:string,key:string},principal:?WP_Agent_Execution_Principal,conversation_store:?WP_Agent_Conversation_Store} $context Trusted context.
+ * @param string $notice Generic system message text.
+ * @param array<string,mixed> $metadata Server-assigned notice metadata.
+ * @param array{type:string,key:string}|null $authorized_owner Source owner when append access was established by the claimed turn.
  */
-function agents_chat_send_notice( array $input, array $context, string $notice ): void {
-	$id     = agents_chat_optional_string( $input['session_id'] ?? null );
-	$store  = $context['conversation_store'];
-	$person = $context['principal'];
-	$origin = null === $id ? null : agents_chat_send_session( $store, $id, $context['workspace'] );
-	if ( null !== $id && null !== $store && null !== $origin && null !== $person && agents_conversation_session_owner_allowed( $person, $origin['owner'], 'append', $origin['session'] ) ) {
-		WP_Agent_Conversation_Events::append( $store, $id, array( WP_Agent_Message::text( 'system', $notice ) ), array(), null, $origin['owner'] );
+function agents_chat_send_notice( array $input, array $context, string $notice, array $metadata = array(), ?array $authorized_owner = null ): void {
+	$id    = agents_chat_optional_string( $input['session_id'] ?? null );
+	$store = $context['conversation_store'];
+	if ( null === $id || null === $store ) {
+		return;
 	}
+	if ( null === $authorized_owner ) {
+		$person = $context['principal'];
+		$origin = agents_chat_send_session( $store, $id, $context['workspace'] );
+		if ( null === $origin || null === $person || ! agents_conversation_session_owner_allowed( $person, $origin['owner'], 'append', $origin['session'] ) ) {
+			return;
+		}
+		$authorized_owner = $origin['owner'];
+	}
+	WP_Agent_Conversation_Events::append( $store, $id, array( WP_Agent_Message::text( 'system', $notice, $metadata ) ), owner: $authorized_owner );
 }
 
 /**

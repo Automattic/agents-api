@@ -68,7 +68,7 @@ function agents_send_message( array $input ): array|\WP_Error {
 
 /**
  * @param array<string,mixed> $input Ability input.
- * @param array{sender:array{session_id:string,agent:string,hops:int,chain:string,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},person:\AgentsAPI\AI\WP_Agent_Execution_Principal,claim:array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope},workspace:\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,store:\AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store,channels:WP_Agent_Channel_Store} $source Trusted send context.
+ * @param array{sender:array{session_id:string,agent:string,hops:int,chain:string,source:array{input:array<mixed>,principal:?array<string,mixed>,user_id:int}},person:\AgentsAPI\AI\WP_Agent_Execution_Principal,claim:array{run_id:string,token:string,workspace:?\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope},workspace:\AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope,store:\AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store,channels:WP_Agent_Channel_Store,origin_owner:array{type:string,key:string}} $source Trusted send context.
  * @return array<string,mixed>|\WP_Error
  */
 function agents_send_message_to_target( array $input, array $source ): array|\WP_Error {
@@ -158,6 +158,24 @@ function agents_send_message_to_target( array $input, array $source ): array|\WP
 			'responders'         => true,
 		) );
 		$saved   = $receipt;
+		$sent    = array(
+			'session_id' => $receipt['session_id'],
+			'message_id' => $message_id,
+			'run_id'     => $claim['run_id'],
+			'agent'      => $sender['agent'],
+		);
+		try {
+			agents_chat_send_notice(
+				$sender,
+				$context,
+				__( 'Sent a message to another conversation.', 'agents-api' ),
+				array( '_agents_sent' => $sent ),
+				authorized_owner: $source['origin_owner']
+			);
+		} catch ( \Throwable $error ) {
+			// The target post succeeded; a failed notice must not invalidate its receipt.
+			unset( $error );
+		}
 		return $receipt;
 	} finally {
 		WP_Agent_Chat_Run_Control::send_receipt( $claim['run_id'], $claim['token'], $sender['agent'], $claim['workspace'], $key, $target, $saved );

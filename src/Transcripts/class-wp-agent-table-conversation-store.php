@@ -451,9 +451,10 @@ KEY user_id (user_id,following)
 					return false;
 				}
 
-				$db  = $this->db();
-				$now = self::now();
-				if ( 1 !== $this->execute( $db->prepare( 'UPDATE %i SET message_count = message_count + %d, updated_gmt = %s, last_activity_gmt = %s WHERE id = %d', $this->table_name(), count( $messages ), $now, $now, $id ) ) ) {
+				$db       = $this->db();
+				$now      = self::now();
+				$activity = array_filter( $messages, static fn( array $message ): bool => ! is_array( $message['metadata'] ?? null ) || ! isset( $message['metadata']['_agents_sent'] ) );
+				if ( 1 !== $this->execute( $db->prepare( 'UPDATE %i SET message_count = message_count + %d, updated_gmt = %s, last_activity_gmt = CASE WHEN %d THEN %s ELSE last_activity_gmt END WHERE id = %d', $this->table_name(), count( $messages ), $now, (int) ( array() !== $activity ), $now, $id ) ) ) {
 					return false;
 				}
 				$inserted = $messages;
@@ -1095,13 +1096,14 @@ KEY user_id (user_id,following)
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the columns and placeholders are generated.
 		$rows    = $this->fetch_rows( $this->db()->prepare( 'SELECT ' . self::SESSION_COLUMNS . " FROM %i WHERE parent_session_id = %s AND origin_item_key IN ({$placeholders})", $this->table_name(), $parent_id, ...$keys ) );
 		$details = $this->thread_details( null === $principal ? $rows : $this->readable_threads( $rows, $principal ) );
+		$notices = $this->sent_notice_counts( $rows );
 		$threads = array();
 		foreach ( $rows as $row ) {
 			$session_id = self::string_value( $row['session_id'] );
 			$threads[ self::string_value( $row['origin_item_id'] ) ] = array(
 				'session_id'       => $session_id,
 				'title'            => self::string_value( $row['title'] ),
-				'message_count'    => self::int_value( $row['message_count'] ),
+				'message_count'    => self::int_value( $row['message_count'] ) - ( $notices[ self::int_value( $row['id'] ) ] ?? 0 ),
 				'last_activity_at' => self::nullable_string( $row['last_activity_gmt'] ),
 			) + ( $details[ $session_id ] ?? array() );
 		}
@@ -1115,6 +1117,27 @@ KEY user_id (user_id,following)
 			}
 		}
 		return $messages;
+	}
+
+	/**
+	 * Count send notices separately from the physical transcript size used for sequencing and paging.
+	 *
+	 * @param array<array<string,mixed>> $rows Session rows in the current page.
+	 * @return array<int,int> Notice counts by internal session ID.
+	 */
+	private function sent_notice_counts( array $rows ): array {
+		$ids = array_map( static fn( array $row ): int => self::int_value( $row['id'] ), $rows );
+		if ( array() === $ids ) {
+			return array();
+		}
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the placeholders are generated.
+		$sql    = $this->db()->prepare( "SELECT session_id, COUNT(*) AS notice_count FROM %i WHERE session_id IN ({$placeholders}) AND sequence > 0 AND role = 'system' AND JSON_EXTRACT(metadata, '$._agents_sent') IS NOT NULL GROUP BY session_id", $this->messages_table_name(), ...$ids );
+		$counts = array();
+		foreach ( $this->fetch_rows( $sql ) as $row ) {
+			$counts[ self::int_value( $row['session_id'] ) ] = self::int_value( $row['notice_count'] );
+		}
+		return $counts;
 	}
 
 	/**
@@ -1138,7 +1161,7 @@ KEY user_id (user_id,following)
 	/**
 	 * Read the last reply and recent authors of a page of threads, in one query.
 	 *
-	 * Looks at each thread's first item and its last 50, however long it is.
+	 * Looks at each thread's first item and its last 50 items excluding send notices.
 	 *
 	 * @param array<array<string,mixed>> $threads Session rows.
 	 * @return array<string,array{last_message:array<string,mixed>|null,participants:list<object>}> Details by session ID.
@@ -1154,7 +1177,7 @@ KEY user_id (user_id,following)
 
 		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the placeholders are generated.
-		$sql    = $this->db()->prepare( "SELECT s.session_id, s.origin_item_id, m.item_id, m.sequence, m.role, m.content, m.metadata, m.created_gmt FROM %i AS s INNER JOIN %i AS m ON m.session_id = s.id AND m.sequence > 0 AND (m.sequence = 1 OR m.sequence + 50 > s.message_count) WHERE s.id IN ({$placeholders}) AND m.role IN ('user', 'assistant') AND m.type IN ('', 'text') ORDER BY s.id, m.sequence DESC", $this->table_name(), $this->messages_table_name(), ...$ids );
+		$sql    = $this->db()->prepare( "SELECT s.session_id, s.origin_item_id, m.item_id, m.sequence, m.role, m.content, m.metadata, m.created_gmt FROM %i AS s INNER JOIN %i AS m ON m.session_id = s.id AND m.sequence > 0 AND (m.sequence = 1 OR m.sequence >= COALESCE((SELECT recent.sequence FROM %i AS recent WHERE recent.session_id = s.id AND recent.sequence > 0 AND (recent.role <> 'system' OR JSON_EXTRACT(recent.metadata, '$._agents_sent') IS NULL) ORDER BY recent.sequence DESC LIMIT 1 OFFSET 49), 1)) WHERE s.id IN ({$placeholders}) AND m.role IN ('user', 'assistant') AND m.type IN ('', 'text') ORDER BY s.id, m.sequence DESC", $this->table_name(), $this->messages_table_name(), $this->messages_table_name(), ...$ids );
 		$last   = array();
 		$people = array();
 		foreach ( $this->fetch_rows( $sql ) as $row ) {
@@ -1298,9 +1321,13 @@ KEY user_id (user_id,following)
 
 		$rows     = $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) );
 		$details  = null === $channel || ! empty( $args['summary_only'] ) ? array() : $this->thread_details( array_filter( $rows, static fn ( array $row ): bool => $row['session_id'] !== $main_id ) );
+		$notices  = null === $channel || ! empty( $args['summary_only'] ) ? array() : $this->sent_notice_counts( $rows );
 		$sessions = array();
 		foreach ( $rows as $row ) {
 			$session = $this->session_array( $row, false );
+			if ( is_int( $session['message_count'] ) ) {
+				$session['message_count'] -= $notices[ self::int_value( $row['id'] ) ] ?? 0;
+			}
 			if ( $session['session_id'] === $main_id ) {
 				if ( true === ( $args['include_main'] ?? false ) ) {
 					$session['is_main'] = true;
@@ -1381,9 +1408,14 @@ KEY user_id (user_id,following)
 		$values[] = max( 1, self::int_value( $args['limit'] ?? 50 ) );
 		$values[] = max( 0, self::int_value( $args['offset'] ?? 0 ) );
 
+		$rows     = $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) );
+		$notices  = $this->sent_notice_counts( $rows );
 		$sessions = array();
-		foreach ( $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) ) as $row ) {
+		foreach ( $rows as $row ) {
 			$session = $this->session_array( $row, false );
+			if ( is_int( $session['message_count'] ) ) {
+				$session['message_count'] -= $notices[ self::int_value( $row['id'] ) ] ?? 0;
+			}
 			if ( '' === ( $row['channel_connector'] ?? null ) ) {
 				if ( $session['session_id'] === $row['main_session_id'] ) {
 					$session['is_main'] = true;
