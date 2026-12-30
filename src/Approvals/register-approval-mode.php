@@ -294,8 +294,9 @@ function agents_maybe_approve_pending_action( WP_Agent_Pending_Action $action, ?
 	 * @param string                  $mode   Effective saved mode, `ask` or `approve`. Only `approve` approves.
 	 * @param WP_Agent_Pending_Action $action Action.
 	 * @param int                     $person Person the action was raised for, who is the current user.
+	 * @param string                  $tool   Tool the action is for. A host that looks up the mode itself has to pass it on.
 	 */
-	if ( AGENTS_APPROVAL_MODE_APPROVE !== apply_filters( 'agents_api_approval_mode', agents_get_approval_mode( $person, (string) $action->get_agent(), $tool ), $action, $person ) ) {
+	if ( AGENTS_APPROVAL_MODE_APPROVE !== apply_filters( 'agents_api_approval_mode', agents_get_approval_mode( $person, (string) $action->get_agent(), $tool ), $action, $person, $tool ) ) {
 		return null;
 	}
 
