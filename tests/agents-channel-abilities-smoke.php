@@ -1260,7 +1260,13 @@ $read   = $run( 'get-conversation-session', array( 'session_id' => $people_threa
 $assert( array( array( $read['session_id'], (string) $people['id'] ) ), array_map( static fn ( array $row ): array => array( $row['session_id'], $row['owner_key'] ), $shared ), 'a thread-only member discovers the readable thread with its channel' );
 $assert( array( 'user:1' => true, 'user:2' => false, 'agent:bot-a' => true, 'agent:bot-b' => true, 'agent:bot-c' => false, 'user:3' => false ), array_column( $run( 'list-members', $added_scope )['members'], 'inherited', 'member' ), 'thread roster distinguishes channel members from explicit thread members, even with empty policies' );
 $assert( array(), $run( 'list-conversation-sessions', $added + array( 'principal' => WP_Agent_Execution_Principal::agent_token( 3, 'bot-a', 11 ) ) )['sessions'], 'an agent token cannot discover the person’s direct memberships' );
+$thread_access = static fn( array $input ): ?array => array_column( $run( 'list-conversation-sessions', $input )['sessions'], 'viewer_access', 'session_id' )[ $people_thread['session_id'] ];
+$in_channel    = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $people['id'] ) );
+$assert( array( 'member' => 'user:3', 'can_leave' => true ), $thread_access( $added ), 'a thread-only member can leave the thread' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( array( 'member' => 'user:1', 'can_leave' => false ), $thread_access( $in_channel ), 'an inherited member cannot leave the thread' );
 $GLOBALS['channel_smoke_user'] = 2;
+$assert( array( 'member' => 'user:2', 'can_leave' => true ), $thread_access( $in_channel ), 'a channel member added to the thread can leave it' );
 $assert( false, in_array( $people_thread['session_id'], array_column( $run( 'list-conversation-sessions', $added )['sessions'], 'session_id' ), true ), 'a direct member does not see a duplicate of a thread in their readable channel' );
 $GLOBALS['channel_smoke_user'] = 6;
 $assert( array(), $run( 'list-conversation-sessions', $added )['sessions'], 'a person without a direct membership sees nothing' );

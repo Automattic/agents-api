@@ -463,7 +463,7 @@ function agents_list_conversation_sessions( array $input ) {
 		$sessions              = $store instanceof WP_Agent_Table_Conversation_Store
 			? $store->list_added_sessions( $workspace, $context['principal'], $args )
 			: array();
-		return array( 'sessions' => array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions ) );
+		return array( 'sessions' => agents_conversation_sessions_viewer_access( array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions ), $context['principal'], $input ) );
 	}
 	if ( $context['store'] instanceof WP_Agent_Table_Conversation_Store && WP_Agent_Channel_Owner_Access::is_site_user( $context['principal'] ) ) {
 		$args['following_user_id'] = $context['principal']->acting_user_id;
@@ -499,7 +499,46 @@ function agents_list_conversation_sessions( array $input ) {
 			$sessions[ $index ] = $session + $agents[ agents_conversation_sessions_string_value( $session['session_id'] ) ];
 		}
 	}
+	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ) {
+		$sessions = agents_conversation_sessions_viewer_access( array_values( $sessions ), $context['principal'], $input );
+	}
 	return array( 'sessions' => $sessions );
+}
+
+/**
+ * Add whether the signed-in caller can leave each channel conversation, by the rule removing a member applies.
+ *
+ * @param list<array<string,mixed>>    $sessions  Readable sessions.
+ * @param WP_Agent_Execution_Principal $principal Caller.
+ * @param array<string,mixed>          $input     Ability input that identified the caller.
+ * @return list<array<string,mixed>>
+ */
+function agents_conversation_sessions_viewer_access( array $sessions, WP_Agent_Execution_Principal $principal, array $input ): array {
+	$person = WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN !== $principal->auth_source && $principal->acting_user_id > 0;
+	$member = 'user:' . $principal->acting_user_id;
+	$store  = new WP_Agent_Conversation_Member_Store();
+	$ids    = array_map( __NAMESPACE__ . '\\agents_conversation_sessions_string_value', array_column( $sessions, 'session_id' ) );
+	$ready  = $person && array() !== $ids && WP_Agent_Conversation_Member_Store::enabled() && $store->maybe_install_schema();
+	$local  = $ready ? $store->local_members_batch( 'session', $ids ) : array();
+	foreach ( $sessions as $index => $session ) {
+		$id    = agents_conversation_sessions_string_value( $session['session_id'] ?? '' );
+		$leave = array(
+			'scope'     => array(
+				'type' => 'session',
+				'id'   => $id,
+			),
+			'member'    => $member,
+			'operation' => 'remove',
+		);
+
+		$leaving = isset( $local[ $id ][ $member ] ) ? agents_member_scope( $leave + $input, true, false, true ) : null;
+
+		$sessions[ $index ]['viewer_access'] = $person ? array(
+			'member'    => $member,
+			'can_leave' => is_array( $leaving ) && true === ( $leaving['leaving'] ?? false ),
+		) : null;
+	}
+	return $sessions;
 }
 
 /**
@@ -1680,6 +1719,14 @@ function agents_conversation_session_row_schema( bool $include_viewer = false ):
 			'origin_item_id'       => array( 'type' => 'string' ),
 			'is_following'         => array( 'type' => 'boolean' ),
 			'is_main'              => array( 'type' => 'boolean' ),
+			'viewer_access'        => array(
+				'type'        => array( 'object', 'null' ),
+				'description' => 'Whether the signed-in caller can remove themselves as a member. Null for agent tokens. Returned when listing channel conversations.',
+				'properties'  => array(
+					'member'    => array( 'type' => 'string' ),
+					'can_leave' => array( 'type' => 'boolean' ),
+				),
+			),
 			'message_count'        => array( 'type' => array( 'integer', 'null' ) ),
 			'last_activity_at'     => array( 'type' => array( 'string', 'null' ) ),
 			'metadata'             => array(

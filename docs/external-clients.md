@@ -157,6 +157,8 @@ They also return `viewer_access`, what the signed-in person can do with the
 channel: `can_update` (members and settings), `can_delete` and `can_leave`, with
 their own `member` identity. It is `null` for agent tokens. Use it to decide which
 actions to show without another request; each ability still checks access.
+`agents/list-conversation-sessions` returns `viewer_access` with `member` and
+`can_leave` for each conversation in a channel.
 
 Channel membership and agent access are separate. Membership decides who can
 read a channel; WordPress decides who can chat with each agent (an access grant,
