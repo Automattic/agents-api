@@ -401,7 +401,7 @@ function agents_pending_action_public_array( array $record ): array {
 		$principal->capability_ceiling,
 		static fn() => WP_Agent_Default_Pending_Action_Resolver::allowed_decisions( $record, WP_Agent_Resolution_Actor::from_principal( $principal ) )
 	);
-	$actor = $record['action']->get_resolution_metadata()['actor'] ?? null;
+	$actor     = $record['action']->get_resolution_metadata()['actor'] ?? null;
 	return array_replace(
 		$record['action']->to_array(),
 		array(

@@ -598,8 +598,8 @@ function agents_open_direct_channel( array $input ): array|\WP_Error {
 	if ( null === $principal || ! agents_open_direct_channel_permission( $input ) ) {
 		return agents_conversation_session_owner_forbidden( WP_Agent_Channel_Owner_Access::OWNER_TYPE );
 	}
-	$self      = 'user:' . get_current_user_id();
-	$member    = agents_conversation_sessions_string_value( $input['member'] ?? '' );
+	$self   = 'user:' . get_current_user_id();
+	$member = agents_conversation_sessions_string_value( $input['member'] ?? '' );
 	if ( ! WP_Agent_Response_Policy::is_member( $member ) || $member === $self ) {
 		return new \WP_Error( 'agents_direct_channel_invalid_member', 'Choose a person or agent other than yourself.', array( 'status' => 400 ) );
 	}
