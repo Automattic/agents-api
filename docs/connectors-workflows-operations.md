@@ -740,6 +740,8 @@ add_filter(
 - An agent can't decide an action it staged, and [model-driven decisions](#pending-action-resolution) stay refused. This filter can't change either.
 - The host supplies the actor's principal through `agents_api_execution_principal`. If the current user isn't a signed-in person who may use the abilities, allow the call through `agents_pending_action_permission` too.
 
+**Who it's for.** An action is raised for the signed-in person the agent is answering, or the one named as its `creator`. A host whose agent runs as one account whoever is asking names the person with `agents_pending_action_person`, which gets their user ID and the action. Return only a person the host itself knows asked. They see the action and may decide it with their own permissions.
+
 **Approving without asking.** `agents/set-approval-mode` saves `ask` or `approve`, and `agents/get-approval-mode` reads it. The default `scope: person` saves a signed-in person's choice for one agent, or for all agents if no agent is named. With `scope: agent`, both abilities require a registered agent and the same permission as `agents/grant-agent-access` for that agent. This setting applies on the current site and is cleared when the agent is deleted. Agents can't call either ability.
 
 A person's choice for the named agent wins, then their choice for all agents, then the agent's setting, then `ask`. A personal `ask` overrides the agent's `approve`. Reading with `scope: person` returns the effective `mode` and its `source` (`person`, `agent`, or `default`); reading with `scope: agent` returns the agent's own mode, or `ask` if none is set.

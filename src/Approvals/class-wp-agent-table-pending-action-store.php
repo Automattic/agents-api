@@ -327,8 +327,26 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 		$principal = WP_Agent_Ability_Dispatcher::current_model_principal();
 		$user_id   = null === $principal ? get_current_user_id() : $principal->acting_user_id;
 		$creator   = $action->get_creator() ?? ( $user_id > 0 ? 'user:' . $user_id : null );
-		$agent     = $action->get_agent() ?? ( WP_Agent_Ability_Dispatcher::current_model_call()['agent'] ?? '' );
-		$agent     = '' === $agent && null !== $principal ? $principal->effective_agent_id : $agent;
+		$user_id   = self::user_id( $creator ) ?? $user_id;
+		/**
+		 * Filters the person a new action is raised for: they see it, may decide it, and it can be
+		 * approved for them.
+		 *
+		 * For a host whose agent runs as one account whoever is asking. Return only a person the host
+		 * itself knows asked, never one from a model or from ability input. Their permissions still
+		 * decide what they may approve.
+		 *
+		 * @param int                     $user_id Who the action is raised for, or 0.
+		 * @param WP_Agent_Pending_Action $action  Proposed action.
+		 */
+		$person = apply_filters( 'agents_pending_action_person', $user_id, $action );
+		/** @var mixed $person A callback can return anything. */
+		if ( is_int( $person ) && $person > 0 && $person !== $user_id ) {
+			$user_id = $person;
+			$creator = 'user:' . $person;
+		}
+		$agent = $action->get_agent() ?? ( WP_Agent_Ability_Dispatcher::current_model_call()['agent'] ?? '' );
+		$agent = '' === $agent && null !== $principal ? $principal->effective_agent_id : $agent;
 
 		$session_id = WP_Agent_Ability_Dispatcher::current_session_id();
 
@@ -339,7 +357,7 @@ final class WP_Agent_Table_Pending_Action_Store implements WP_Agent_Pending_Acti
 				'session_id' => $action->get_session_id() ?? ( '' === $session_id ? null : $session_id ),
 			) + $action->to_array()
 		);
-		if ( ! $this->insert( $action, self::user_id( $creator ) ?? $user_id, array( 'ability_name' => $ability_name ) ) ) {
+		if ( ! $this->insert( $action, $user_id, array( 'ability_name' => $ability_name ) ) ) {
 			return false;
 		}
 		try {
