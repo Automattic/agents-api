@@ -299,7 +299,7 @@ function agents_chat_jsonrpc_handle( \WP_REST_Request $request, ?callable $write
 			}
 			$send = agents_chat_jsonrpc_stream_sender( $rpc_id, $write ?? agents_chat_jsonrpc_stream_writer(), $version );
 			$send( $task );
-			agents_a2a_stream_status( $task['id'], $task['contextId'], $task, $scope, $send );
+			agents_a2a_stream_status( $task, $send );
 			return null;
 		}
 		$history_length = $params['historyLength'] ?? null;
@@ -335,10 +335,7 @@ function agents_chat_jsonrpc_handle( \WP_REST_Request $request, ?callable $write
 		if ( 'stream' === $operation ) {
 			$send = agents_chat_jsonrpc_stream_sender( $rpc_id, $write ?? agents_chat_jsonrpc_stream_writer(), $version );
 			$send( $result );
-			$snapshot = agents_a2a_get_task( $result['id'], $scope );
-			if ( null !== $snapshot ) {
-				agents_a2a_stream_status( $snapshot['id'], $snapshot['contextId'], $snapshot, $scope, $send );
-			}
+			agents_a2a_stream_status( $result, $send );
 			return null;
 		}
 		return new \WP_REST_Response( agents_chat_jsonrpc_result_frame( $rpc_id, $result, array(), $version ), 202 );
@@ -543,11 +540,8 @@ function agents_chat_jsonrpc_run_sync( array $input ) {
  */
 function agents_chat_jsonrpc_stream_writer(): callable {
 	\AgentsAPI\AI\agents_api_open_sse_response();
-	// A turn outlives its connection: a client that drops off resumes it with SubscribeToTask or GetTask.
+	// Let the turn finish if the client disconnects; it can recover the result with GetTask.
 	ignore_user_abort( true );
-	if ( function_exists( 'set_time_limit' ) ) {
-		set_time_limit( 660 );
-	}
 	return __NAMESPACE__ . '\\agents_chat_jsonrpc_write_sse_frame';
 }
 
@@ -725,7 +719,7 @@ function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write
 	if ( null !== $stream->pending_chunk ) {
 		$artifact( $stream->pending_chunk, true );
 	}
-	agents_a2a_stream_status( $task_id, $context_id, $task, $input, $send, is_wp_error( $output ) ? array() : agents_chat_jsonrpc_routing_metadata( $output ) );
+	agents_a2a_stream_status( $task, $send, is_wp_error( $output ) ? array() : agents_chat_jsonrpc_routing_metadata( $output ) );
 }
 
 /**
