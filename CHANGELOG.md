@@ -4,8 +4,9 @@ All notable changes to this project will be documented in this file. Entries are
 
 ## [0.101.2] - 2026-12-31
 
-### Changed
-- Rebuilt with homeboy 0.575.37; no source changes
+### Fixed
+- let clients follow a message that waits for a busy agent
+- name the app when an agent replies in a native channel
 
 ## [0.101.0] - 2026-12-30
 
