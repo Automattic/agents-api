@@ -14,3 +14,17 @@ if ( ! function_exists( 'user_can' ) ) {
 		return true;
 	}
 }
+
+if ( ! function_exists( 'get_current_user_id' ) ) {
+	/** No logged-in user; tests pass an explicit principal when needed. */
+	function get_current_user_id(): int {
+		return 0;
+	}
+}
+
+if ( ! function_exists( 'current_user_can' ) ) {
+	/** The anonymous current user has no capabilities. */
+	function current_user_can(): bool {
+		return false;
+	}
+}

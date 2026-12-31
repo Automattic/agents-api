@@ -18,11 +18,11 @@ final class WP_Agent_Turn_Surface {
 	 * @return array{client:string,channel?:array<string,mixed>,thread_title?:string,label?:string}
 	 */
 	public static function resolve( array $client_context, ?array $session ): array {
-		$client  = self::slug( $client_context['client_name'] ?? null );
-		$surface = array( 'client' => '' !== $client ? $client : self::slug( $client_context['source'] ?? null ) );
-
 		$channels = array();
 		$channel  = null === $session ? null : \AgentsAPI\AI\Connectors\agents_a2a_task_channel( $session, $channels );
+		$native   = null !== $channel && '' === $channel['connector'];
+		$client   = self::slug( $client_context['client_name'] ?? null );
+		$surface  = array( 'client' => '' !== $client || $native ? $client : self::slug( $client_context['source'] ?? null ) );
 		if ( null !== $channel ) {
 			$surface['channel'] = $channel;
 			$site_url           = self::one_line( $channels[ \AgentsAPI\AI\agents_api_numeric_to_int( $channel['id'] ) ]['site_url'] ?? null );
@@ -33,8 +33,8 @@ final class WP_Agent_Turn_Surface {
 			if ( '' !== $title ) {
 				$surface['thread_title'] = $title;
 			}
-		} else {
-			// The client's own display name; channel sessions keep their server-side connector.
+		}
+		if ( null === $channel || $native ) {
 			$label = self::one_line( $client_context['client_label'] ?? null );
 			if ( '' !== $label ) {
 				$surface['label'] = $label;
@@ -73,9 +73,8 @@ final class WP_Agent_Turn_Surface {
 		);
 		$channel = $surface['channel'] ?? null;
 		$client  = $surface['client'];
-		if ( null !== $channel ) {
-			$connector = self::slug( $channel['connector'] ?? null );
-			$client    = '' === $connector ? 'native-channel' : $connector;
+		if ( '' !== ( $channel['connector'] ?? '' ) ) {
+			$client = self::slug( $channel['connector'] );
 		}
 
 		$label = $surface['label'] ?? match ( $client ) {
@@ -85,10 +84,6 @@ final class WP_Agent_Turn_Surface {
 			'jsonrpc'  => 'JSON-RPC',
 			default    => ucwords( str_replace( array( '-', '_' ), ' ', $client ) ),
 		};
-		if ( '' === $label ) {
-			return '';
-		}
-
 		$parent = is_array( $channel['parent'] ?? null ) ? $channel['parent'] : array();
 		$title  = self::one_line( $surface['thread_title'] ?? null );
 		$parts  = array_filter(
@@ -96,8 +91,16 @@ final class WP_Agent_Turn_Surface {
 			static fn( string $part ): bool => '' !== $part
 		);
 
+		$where = implode( ' > ', $parts );
+		if ( '' !== $label ) {
+			$where = $label . ( '' === $where ? '' : ': ' . $where );
+		}
+		if ( '' === $where ) {
+			return '';
+		}
+
 		$site_url = self::one_line( $channel['site_url'] ?? null );
-		return 'You are replying in ' . $label . ( array() === $parts ? '' : ': ' . implode( ' > ', $parts ) ) . '.'
+		return 'You are replying in ' . $where . '.'
 			. ( '' === $site_url ? '' : ' This channel is about ' . $site_url );
 	}
 
