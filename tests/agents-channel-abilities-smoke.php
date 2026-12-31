@@ -65,6 +65,7 @@ use AgentsAPI\AI\Tools\WP_Agent_Ability_Tool_Executor;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use function AgentsAPI\AI\Connectors\agents_a2a_get_task;
 use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks;
 
 $GLOBALS['wpdb'] = new class() extends wpdb {
@@ -510,8 +511,13 @@ $assert( array( array( 'bot-a' ), array() ), $working(), 'readers see that A is 
 $assert( array( 'queued', 'completed' ), is_array( $result ) ? array_column( $result['responders'], 'status' ) : $result, 'reports how far each responder is' );
 $receipts = array();
 foreach ( array( 'm2', 'm3' ) as $text ) {
-	$receipts[] = $run( 'chat', $chat + array( 'message' => $text, 'mentions' => array( $mention( 'bot-a' ) ) ) );
+	$receipts[] = $run( 'chat', $chat + array( 'message' => $text, 'run_id' => 'waiting-' . $text, 'mentions' => array( $mention( 'bot-a' ) ) ) );
 }
+$waiting_tasks = static fn (): array => array_map( static function ( string $id ): array {
+	$task = agents_a2a_get_task( $id, array( 'agent' => 'bot-a' ) );
+	return array( $task['id'] ?? null, $task['status']['state'] ?? null, $task['status']['message']['parts'][0]['text'] ?? null );
+}, array( 'waiting-m2', 'waiting-m3' ) );
+$waiting_states = array( $waiting_tasks() );
 $receipt = array( 'session_id' => $routed['session_id'], 'queued' => true, 'message_appended' => true, 'responders' => array() );
 $assert( array( $receipt, $receipt ), $receipts, 'messages for a busy agent are accepted without starting it again' );
 $assert( array( array( 'bot-a' ), array() ), $working(), 'an agent that is already working is not also next' );
@@ -528,7 +534,15 @@ if ( null !== $claim ) {
 	$runtime = AgentsAPI\AI\WP_Agent_Chat_Run_Control::class;
 	$runtime::append_run_messages( $claim['run_id'], $claim['_agents_run_claim_token'], array( array( 'role' => 'assistant', 'content' => 'Async A' ) ) );
 	$queue = false;
+	add_action( 'agents_chat_run_terminal', static function () use ( &$waiting_states, $waiting_tasks ): void {
+		if ( 1 === count( $waiting_states ) ) {
+			$waiting_states[] = $waiting_tasks();
+		}
+	}, 1 );
 	$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
+	$waiting_states[] = $waiting_tasks();
+	$task_is = static fn ( string $state, ?string $reply ): array => array( array( 'waiting-m2', $state, $reply ), array( 'waiting-m3', $state, $reply ) );
+	$assert( array( $task_is( 'submitted', null ), $task_is( 'submitted', null ), $task_is( 'completed', 'Reply from bot-a' ) ), $waiting_states, 'a client can follow both messages while they wait, while the agent is handed them, and to their shared reply' );
 	$runtime::set_run_status( $claim['run_id'], $claim['_agents_run_claim_token'], 'completed' );
 	$assert( array( 'bot-a', 'bot-b', 'bot-a' ), $called, 'A handles both waiting messages in one turn' );
 	$assert( array( 'Reply from bot-b', 'm2', 'm3', 'Async A' ), array_slice( array_column( $seen[2] ?? array(), 'content' ), -4 ), 'that turn sees both messages and the replies so far, but not the rejected message' );

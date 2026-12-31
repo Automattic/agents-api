@@ -769,6 +769,73 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
+	 * Read the run that answers a message, including one still waiting for a busy agent.
+	 *
+	 * A waiting message reads as queued until its turn starts. Messages answered
+	 * together share the last one's run, which the earlier ones resolve to.
+	 *
+	 * @param string $run_id Run ID the message was accepted with.
+	 * @param array<string,mixed>|null $owner Canonical conversation owner.
+	 * @return array<string,mixed>|null Normalized run, or null when absent.
+	 */
+	public static function get_answering_run( string $run_id, ?WP_Agent_Workspace_Scope $workspace = null, ?array $owner = null, ?callable $shared_owner = null ): ?array {
+		$runs = self::state( $workspace )['runs'];
+		$run  = self::answering_run( $runs, $run_id );
+		return null !== $run && self::run_owner_matches( $run, $owner, $shared_owner ) ? self::normalize_run( $run ) : null;
+	}
+
+	/**
+	 * @param array<string,array<string,mixed>> $runs Stored runs.
+	 * @return array<string,mixed>|null
+	 */
+	private static function answering_run( array $runs, string $run_id ): ?array {
+		if ( isset( $runs[ $run_id ] ) ) {
+			return $runs[ $run_id ];
+		}
+		foreach ( $runs as $run ) {
+			$waiting  = is_array( $run['_waiting_turns'] ?? null ) ? $run['_waiting_turns'] : array();
+			$released = is_array( $run['_released_turns'] ?? null ) ? $run['_released_turns'] : array();
+			if ( is_array( $waiting[ $run_id ] ?? null ) ) {
+				$metadata = self::waiting_turn_metadata( $waiting[ $run_id ] );
+			} elseif ( is_array( $released[ $run_id ] ?? null ) ) {
+				$metadata = is_array( $released[ $run_id ]['metadata'] ?? null ) ? $released[ $run_id ]['metadata'] : array();
+				$next     = self::string_value( $released[ $run_id ]['run_id'] ?? null );
+				// Only a later message's run can answer this one, so this ends.
+				$answer = $next === $run_id ? null : self::answering_run( $runs, $next );
+				if ( null !== $answer ) {
+					$answer['metadata'] = $metadata + ( is_array( $answer['metadata'] ?? null ) ? $answer['metadata'] : array() );
+					return $answer;
+				}
+				if ( self::int_value( $released[ $run_id ]['until'] ?? 0 ) <= time() ) {
+					continue; // Its turn never started, for example because the sender lost access.
+				}
+			} else {
+				continue;
+			}
+			return array(
+				'run_id'   => $run_id,
+				'status'   => self::STATUS_QUEUED,
+				'metadata' => $metadata,
+			) + array_intersect_key( $run, array_flip( array( 'session_id', 'started_at', 'updated_at', '_owner' ) ) );
+		}
+		return null;
+	}
+
+	/**
+	 * @param array<mixed> $item Private waiting turn.
+	 * @return array{agent:string,a2a_addressee:string}
+	 */
+	private static function waiting_turn_metadata( array $item ): array {
+		$turn  = is_array( $item['turn'] ?? null ) ? $item['turn'] : array();
+		$input = is_array( $item['input'] ?? null ) ? $item['input'] : array();
+		$agent = self::string_value( $turn['agent_slug'] ?? null );
+		return array(
+			'agent'         => $agent,
+			'a2a_addressee' => self::string_value( $input['agent'] ?? $agent ),
+		);
+	}
+
+	/**
 	 * List an owner's stored chat runs, most recently updated first.
 	 *
 	 * @param array<string,mixed>|null $owner Canonical conversation owner.
@@ -2388,7 +2455,9 @@ class WP_Agent_Chat_Run_Control {
 	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
 	 */
 	private static function detach_waiting_turns( array $state, string $run_id ): array {
-		$items = $state['runs'][ $run_id ]['_waiting_turns'] ?? null;
+		$items    = $state['runs'][ $run_id ]['_waiting_turns'] ?? null;
+		$released = array();
+		$answers  = array();
 		foreach ( is_array( $items ) ? $items : array() as $id => $item ) {
 			$input    = is_array( $item ) && is_array( $item['input'] ?? null ) ? $item['input'] : array();
 			$callback = self::string_value( $input['_agents_send_callback_for'] ?? null );
@@ -2399,6 +2468,23 @@ class WP_Agent_Chat_Run_Control {
 			if ( is_array( $state['runs'][ $origin ]['_send_waiting'] ?? null ) && isset( $state['runs'][ $origin ]['_send_waiting'][ $id ] ) ) {
 				$state['runs'][ $origin ]['_send_waiting'][ $id ] = time() + self::SEND_HOLD_SECONDS;
 			}
+			if ( is_array( $item ) && '' === $callback && '' === $origin ) {
+				$metadata        = self::waiting_turn_metadata( $item );
+				$released[ $id ] = array(
+					'metadata' => $metadata,
+					'until'    => time() + self::SEND_HOLD_SECONDS,
+				);
+				// One turn answers all of an agent's waiting messages, as the last of them. See agents_chat_start_ready_turns().
+				$answers[ $metadata['agent'] ] = (string) $id;
+			}
+		}
+		if ( array() !== $released ) {
+			foreach ( $released as $id => $turn ) {
+				$released[ $id ]['run_id'] = $answers[ $turn['metadata']['agent'] ];
+			}
+			$earlier = $state['runs'][ $run_id ]['_released_turns'] ?? null;
+
+			$state['runs'][ $run_id ]['_released_turns'] = $released + ( is_array( $earlier ) ? $earlier : array() );
 		}
 		unset( $state['runs'][ $run_id ]['_waiting_turns'] );
 		return $state;

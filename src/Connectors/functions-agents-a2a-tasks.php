@@ -134,7 +134,7 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 		return null;
 	}
 	$shared_owner = agents_a2a_shared_task_owner( $input );
-	$run          = WP_Agent_Chat_Run_Control::get_run( $run_id, $context['workspace'], $context['owner'], $shared_owner );
+	$run          = WP_Agent_Chat_Run_Control::get_answering_run( $run_id, $context['workspace'], $context['owner'], $shared_owner );
 	$metadata     = is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array();
 	if ( null === $run || ( $metadata['a2a_addressee'] ?? $metadata['agent'] ?? null ) !== ( $input['agent'] ?? null ) ) {
 		return null;
@@ -143,7 +143,7 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	$session_id = \AgentsAPI\AI\agents_api_scalar_to_string( $run['session_id'] );
 	$owner      = $shared_owner( $session_id ) ?? $context['owner'];
 	$session    = null === $store ? null : WP_Agent_Conversation_Sessions::get_owned_session( $store, $session_id, $context['workspace'] ?? agents_a2a_site_workspace(), $owner );
-	if ( $owner !== $context['owner'] && null === WP_Agent_Chat_Run_Control::get_run( $run_id, $context['workspace'], $owner ) ) {
+	if ( $owner !== $context['owner'] && null === WP_Agent_Chat_Run_Control::get_answering_run( $run_id, $context['workspace'], $owner ) ) {
 		return null;
 	}
 	if ( null === $session ) {
@@ -161,7 +161,7 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	$messages  = is_array( $session['messages'] ?? null ) ? $session['messages'] : array();
 	$questions = WP_Agent_Chat_Run_Control::session_questions( $session_id, $messages, $context['workspace'] );
 	foreach ( $messages as $message ) {
-		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) || ( $message['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id ) {
+		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) || ( $message['metadata']['_agents_chat_run_id'] ?? null ) !== $run['run_id'] ) {
 			continue;
 		}
 		$role     = $message['role'] ?? null;
