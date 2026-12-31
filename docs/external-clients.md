@@ -611,8 +611,8 @@ data: {"jsonrpc":"2.0","id":1,"result":{"statusUpdate":{"taskId":"run-1","contex
 ```
 
 `SubscribeToTask` with `params: {"id":"<task-id>"}` reconnects to a running
-task: it streams the current `task`, then `statusUpdate` events until the task
-ends or the bounded wait expires. A task already in a terminal state returns
+task: it streams the current `task`, then follows status updates if a waiting
+slot is available. A task already in a terminal state returns
 `UnsupportedOperationError` (`-32004`); call `GetTask` instead.
 
 Legacy 0.3 requests (`A2A-Version: 0.3` or none) keep `message/stream` with
@@ -624,8 +624,17 @@ canonical `array( 'type' => 'content', 'text' => $chunk )` deltas and returns th
 same canonical result as its synchronous handler. Without a stream handler,
 the synchronous runtime is used. Queued runs stream newly persisted replies
 until completion, disconnect, or the bounded wait (600 seconds by default;
-`agents_a2a_stream_timeout_seconds` can lower it). A timeout closes the connection
-without changing the task state; use `SubscribeToTask` or `GetTask` to continue.
+`agents_a2a_stream_timeout_seconds` can lower it). The
+`agents_a2a_max_waiting_streams` filter receives the limit (default `2`) and the
+canonical input. It limits waiting streams per site on each machine; set it
+below the site's PHP worker count, or use `0` to disable waiting. Streams
+generating a reply in the request do not need a waiting slot.
+
+If all slots are busy or the server cannot use its local lock files,
+`SendStreamingMessage` and `SubscribeToTask` close after sending the task
+snapshot, without another event. Neither this early close nor a wait timeout
+changes the task state. Poll `GetTask` with the returned task ID if the stream
+closes before the task finishes.
 
 ## Connectors API Boundary
 
