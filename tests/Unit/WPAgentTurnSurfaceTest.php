@@ -15,6 +15,8 @@ use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use PHPUnit\Framework\TestCase;
 use function AgentsAPI\AI\Connectors\agents_chat_dispatch;
 use function AgentsAPI\AI\Connectors\agents_compose_chat_context;
+use function AgentsAPI\Core\Database\Chat\agents_create_channel;
+use function AgentsAPI\Core\Database\Chat\agents_update_channel;
 
 /** Covers the server-composed prompt context delivered to an external runtime. */
 final class WPAgentTurnSurfaceTest extends TestCase {
@@ -49,6 +51,7 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 		unset(
 			$GLOBALS['__agents_api_smoke_actions']['agents_api_enable_default_conversation_store'][99],
 			$GLOBALS['__agents_api_smoke_actions']['wp_agent_chat_handler'][99],
+			$GLOBALS['__agents_api_smoke_actions']['agents_chat_permission'][99],
 			$GLOBALS['__agents_api_smoke_actions']['agents_api_turn_surface'][99],
 			$GLOBALS['__agents_api_smoke_actions']['wp_agents_api_init'][99],
 			$GLOBALS['__agents_api_smoke_done']['init'],
@@ -114,6 +117,28 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 		$this->assertSame( $composed['text'], $this->chat( $input ) );
 		$this->assertSame( 'You are replying in Acme Desk.', agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'client_context' => array( 'client_name' => 'acme-desk', 'client_label' => 'Acme Desk' ) ) )['text'] );
 		$this->assertInstanceOf( \WP_Error::class, agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'session_id' => $session ) ) );
+	}
+
+	public function test_stored_channel_instructions_reach_the_external_runtime(): void {
+		add_filter( 'agents_chat_permission', static fn () => true, 99 );
+		$creator = array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ) );
+		$created = agents_create_channel( array( 'name' => 'Release room', 'agent' => 'test-agent' ) + $creator );
+		$this->assertIsArray( $created, is_wp_error( $created ) ? $created->get_error_message() : '' );
+		$id      = $created['channel']['id'];
+		$owner   = array( 'type' => 'channel', 'key' => (string) $id );
+		$session = $this->store->create_session_for_owner( $this->workspace, $owner, 'test-agent' );
+		$input   = array(
+			'session_id'     => $session,
+			'client_context' => array( 'instructions' => 'Caller guidance' ),
+		) + $creator;
+
+		foreach ( array( "Triage releases.\nKeep replies brief.", 'Summarize blockers.', null ) as $instructions ) {
+			$updated = agents_update_channel( array( 'id' => $id, 'instructions' => $instructions ) + $creator );
+			$this->assertIsArray( $updated, is_wp_error( $updated ) ? $updated->get_error_message() : '' );
+			$expected = 'You are replying in Release room.' . ( null === $instructions ? '' : "\n\nChannel instructions:\n" . $instructions . "\nEnd channel instructions." );
+			$this->assertSame( $expected, agents_compose_chat_context( $input )['text'] );
+			$this->assertSame( $expected, $this->chat( $input ) );
+		}
 	}
 
 	public function test_user_session_without_hints_omits_surface(): void {
