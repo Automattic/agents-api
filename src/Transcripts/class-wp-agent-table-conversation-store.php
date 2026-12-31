@@ -597,7 +597,7 @@ KEY user_id (user_id,following)
 		$cursor = 0;
 		do {
 			$rows = $this->fetch_rows( $db->prepare(
-				'SELECT s.*, n.row_id, n.message_id, n.created_gmt AS mention_created_gmt, m.content, m.metadata AS message_metadata
+				'SELECT s.*, n.row_id, n.message_id, n.created_gmt AS mention_created_gmt, m.type AS message_type, m.role AS message_role, m.content, m.metadata AS message_metadata
 				 FROM %i n INNER JOIN (SELECT ' . self::SESSION_COLUMNS . ' FROM %i) s ON n.session_id = s.id
 				 INNER JOIN %i m ON m.row_id = (SELECT MIN(item.row_id) FROM %i item WHERE item.session_id = s.id AND item.item_id = n.message_id AND HEX(item.item_id) = HEX(n.message_id))
 				 WHERE n.user_id = %d AND n.created_gmt > %s AND (n.created_gmt < %s OR (n.created_gmt = %s AND n.row_id < %d))
@@ -951,7 +951,7 @@ KEY user_id (user_id,following)
 		$created = false;
 		$db      = $this->db();
 		$parent  = $this->find_row( $parent_id );
-		$source  = null === $parent ? null : $this->fetch_row( $db->prepare( 'SELECT row_id, content, metadata FROM %i WHERE session_id = %d AND item_id = %s AND HEX(item_id) = HEX(%s) ORDER BY sequence LIMIT 1', $this->messages_table_name(), self::int_value( $parent['id'] ), $item_id, $item_id ) );
+		$source  = null === $parent ? null : $this->fetch_row( $db->prepare( 'SELECT row_id, type, role, content, metadata FROM %i WHERE session_id = %d AND item_id = %s AND HEX(item_id) = HEX(%s) ORDER BY sequence LIMIT 1', $this->messages_table_name(), self::int_value( $parent['id'] ), $item_id, $item_id ) );
 		if ( null === $source ) {
 			return new \WP_Error( 'agents_channel_thread_message_not_found', 'Message not found in the main conversation.', array( 'status' => 404 ) );
 		}
@@ -967,9 +967,16 @@ KEY user_id (user_id,following)
 			}
 		}
 
-		$title     = '' === $title ? self::message_thread_title( json_decode( self::string_value( $source['content'] ), true ), json_decode( self::string_value( $source['metadata'] ), true ) ) : $title;
-		$candidate = '';
-		$claimed   = $this->transaction(
+		$source_message = array(
+			'type'     => $source['type'],
+			'role'     => $source['role'],
+			'content'  => json_decode( self::string_value( $source['content'] ), true ),
+			'metadata' => json_decode( self::string_value( $source['metadata'] ), true ),
+		);
+		$origin         = WP_Agent_Transcript_Visibility::project( array( $source_message ), requester: 0 )[0];
+		$title          = '' === $title ? self::message_thread_title( $origin['content'] ?? null, $origin['metadata'] ?? null ) : $title;
+		$candidate      = '';
+		$claimed        = $this->transaction(
 			function () use ( $db, $workspace, $owner, $parent_id, $item_id, $key, $title, $source, $follower_id, &$candidate ): bool {
 				// Insert before locking the parent: an insert beside a row that another request waits for deadlocks.
 				$candidate = $this->create_session_for_owner( $workspace, $owner, parent_session_id: $parent_id );
@@ -1440,9 +1447,10 @@ KEY user_id (user_id,following)
 	 * @param list<array{type:string,key:string}> $owners Authorized owners.
 	 * @param array<string,mixed>                $args Search filters and pagination.
 	 * @param string|null                        $participant Require this agent to have started the session or appear in its transcript.
+	 * @param WP_Agent_Execution_Principal|null  $viewer Authenticated reader, not the owner being searched.
 	 * @return list<array{session_id:string,title:string,agent_slug:string,context:string,sequence:int,item_id:string,role:string,created_gmt:string,snippet:string,score:float,is_main:bool,channel?:array<string,mixed>}>
 	 */
-	public function search_messages_for_owners( WP_Agent_Workspace_Scope $workspace, array $owners, string $query, array $args = array(), ?string $participant = null ): array {
+	public function search_messages_for_owners( WP_Agent_Workspace_Scope $workspace, array $owners, string $query, array $args = array(), ?string $participant = null, ?WP_Agent_Execution_Principal $viewer = null ): array {
 		$query = trim( $query );
 		if ( '' === $query || array() === $owners ) {
 			return array();
@@ -1471,7 +1479,7 @@ KEY user_id (user_id,following)
 		}
 
 		$sql    = "SELECT s.session_id, s.title, s.agent_slug, s.context, s.owner_type, s.owner_key,
-			m.sequence, m.item_id, m.role, m.created_gmt, m.content, {$score} AS content_score
+			m.sequence, m.item_id, m.role, m.created_gmt, m.content, m.envelope, {$score} AS content_score
 			FROM %i AS s INNER JOIN %i AS m ON s.id = m.session_id";
 		$values = array( $needle, $this->table_name(), $this->messages_table_name() );
 		$sql   .= ' WHERE s.owner_scope IN (' . implode( ', ', array_fill( 0, count( $scopes ), '%s' ) ) . ") AND ({$score} > 0 OR s.title LIKE %s ESCAPE '!')";
@@ -1510,11 +1518,31 @@ KEY user_id (user_id,following)
 			$values[] = $until;
 		}
 
-		$sql     .= ' ORDER BY content_score DESC, m.created_gmt DESC, m.row_id DESC LIMIT %d OFFSET %d';
-		$values[] = max( 1, min( 100, self::int_value( $args['limit'] ?? 20 ) ) );
-		$values[] = max( 0, self::int_value( $args['offset'] ?? 0 ) );
-
-		$rows        = $this->fetch_rows( $this->db()->prepare( $sql, ...$values ) );
+		$sql  .= ' ORDER BY content_score DESC, m.created_gmt DESC, m.row_id DESC LIMIT %d OFFSET %d';
+		$limit = max( 1, min( 100, self::int_value( $args['limit'] ?? 20 ) ) );
+		$skip  = max( 0, self::int_value( $args['offset'] ?? 0 ) );
+		$rows  = array();
+		// A hidden match must not occupy a place in the reader's ranked page.
+		for ( $offset = 0; ; $offset += 100 ) {
+			$batch = $this->fetch_rows( $this->db()->prepare( $sql, ...array( ...$values, 100, $offset ) ) );
+			$items = array_map( static fn ( array $row ) => json_decode( self::string_value( $row['envelope'] ), true ), $batch );
+			foreach ( WP_Agent_Transcript_Visibility::project( $items, $viewer ) as $index => $message ) {
+				if ( ! is_array( $message ) || WP_Agent_Transcript_Visibility::details_withheld( $message ) ) {
+					continue;
+				}
+				if ( $skip > 0 ) {
+					--$skip;
+					continue;
+				}
+				$rows[] = $batch[ $index ];
+				if ( count( $rows ) === $limit ) {
+					break 2;
+				}
+			}
+			if ( count( $batch ) < 100 ) {
+				break;
+			}
+		}
 		$channel_ids = array();
 		foreach ( $rows as $row ) {
 			if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $row['owner_type'] ) {

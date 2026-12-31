@@ -54,6 +54,7 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Summary_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Transcript_Visibility;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
@@ -255,8 +256,12 @@ class WP_Agent_Default_Chat_Handler {
 		}
 		if ( is_array( $loaded ) ) {
 			// Routed ingress is stored before a responder's declarations are known.
-			$messages = self::without_unaccepted_tool_messages( $messages, $trusted_runtime_tools );
-			$messages = self::history_for_agent( $messages, $starter, $agent_slug );
+			$messages           = self::without_unaccepted_tool_messages( $messages, $trusted_runtime_tools );
+			$claim              = WP_Agent_Chat_Run_Control::transcript_read_claim( $session_id, $input['run_id'] ?? null, $input['_agents_run_claim_token'] ?? null, self::workspace_from_input( $input ) );
+			$requester          = null === $claim ? 0 : WP_Agent_Transcript_Visibility::requester( $claim, $loaded );
+			$messages           = WP_Agent_Message::normalize_many( WP_Agent_Transcript_Visibility::project( $messages, requester: $requester, claimed_run: $claim['run_id'] ?? null ) );
+			$loaded['messages'] = $messages;
+			$messages           = self::history_for_agent( $messages, $starter, $agent_slug );
 		}
 		$tool_declarations = ( new \WP_Agent_Tool_Policy() )->resolve(
 			$tool_declarations,
@@ -362,7 +367,7 @@ class WP_Agent_Default_Chat_Handler {
 					);
 					$run           = '' !== $run_id ? WP_Agent_Chat_Run_Control::get_run( $run_id, $workspace, is_array( $owner ) ? agents_chat_string_keyed_array( $owner ) : null ) : null;
 					foreach ( array_chunk( $turn_messages, 100 ) as $page ) {
-						if ( ! WP_Agent_Conversation_Events::append( $store, $session_id, $page, $run ?? array( 'run_id' => $run_id ) ) ) {
+						if ( ! WP_Agent_Conversation_Events::append( $store, $session_id, $page, $run ?? array() ) ) {
 							throw new \RuntimeException( 'The conversation store rejected the transcript write.' );
 						}
 					}

@@ -226,6 +226,36 @@ ID as a string in `metadata.author_id`, whether or not they are the reader.
 token, `user:<id>` for a caller acting as a WordPress user, or `null` when neither
 identity is available. An app can compare `session.viewer` with `user:` followed
 by a native message's `metadata.author_id` to mark the reader's own messages.
+
+### Tool steps in transcripts
+
+Everyone with conversation read access sees the same ordered `tool_call` and
+`tool_result` steps. Only the WordPress user who started that turn and readers
+with `manage_options` can see its tool input and output, including error text.
+For an owner-backed automation, the owner counts as the requester. When Agents
+API cannot establish the requester from server records, ordinary readers do not
+receive the details. Client-supplied authors, principals and display settings do
+not grant this access.
+
+A withheld step keeps its ID, type, and public tool fields such as
+`payload.tool_name`, `payload.tool_call_id`, `payload.label`, `payload.turn`, and
+`payload.success`, where available. It omits `content` and private payload and
+metadata fields, and sets `metadata.details_withheld: true`. Runtimes can set
+`payload.label` to a short display label. **Labels are public to everyone who can
+read the conversation; never put private data, arguments, results or error text
+in them.** A2A history uses a data part for each projected tool step.
+
+Channel and thread reads use the same policy. Search only matches tool output
+visible to the reader. To export a conversation for a reader, page through
+`agents/get-conversation-session`; do not export directly from the persistence
+store. WordPress content exports do not include the conversation post type, and
+backend migrations are trusted storage operations, not reader-facing exports.
+
+Agents receive at most the tool details available to the requester of their
+turn, not the privileges of their host. A runtime with conversation read access
+can pass its `run_id` and `claim_token` when reading the conversation or composing
+chat context to keep the details of its own run for continuation. A claim does
+not grant conversation access or expose other requesters' tool details.
 Bridged author IDs belong to the external platform, not necessarily WordPress.
 
 `session.active_agents` lists the slugs of the agents working on a turn in the

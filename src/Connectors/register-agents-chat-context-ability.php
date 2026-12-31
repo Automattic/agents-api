@@ -9,6 +9,7 @@ namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Transcript_Visibility;
 
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_context;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_owned_session;
@@ -111,6 +112,7 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 				$input['workspace'] = $claim['workspace']->to_array();
 			}
 		}
+		$claim = null;
 		if ( null !== $token && null !== $run && null !== $agent ) {
 			$run_context = WP_Agent_Chat_Run_Control::context_from_input( array( 'principal' => $context['principal'] ) + $input, true );
 			if ( is_wp_error( $run_context ) ) {
@@ -118,6 +120,7 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 			}
 			$workspace   = $run_context['workspace'];
 			$run_context = null;
+			$claim       = WP_Agent_Chat_Run_Control::transcript_read_claim( $session_id, $run, $token, $workspace );
 			$callback    = WP_Agent_Chat_Run_Control::send_callback( $run, $token, $session_id, $agent, $workspace );
 			if ( null !== $callback ) {
 				// The replies are for the person who asked, whoever composes this turn.
@@ -129,6 +132,11 @@ function agents_compose_chat_context( array $input ): array|\WP_Error {
 					$run_context['workspace'] = $workspace;
 				}
 			}
+		}
+		$transcript = $context['store']->get_session( $session_id );
+		if ( is_array( $transcript['messages'] ?? null ) ) {
+			$requester           = null !== $claim ? WP_Agent_Transcript_Visibility::requester( $claim, $session ) : 0;
+			$session['messages'] = WP_Agent_Transcript_Visibility::project( $transcript['messages'], requester: $requester, claimed_run: $claim['run_id'] ?? null );
 		}
 	}
 

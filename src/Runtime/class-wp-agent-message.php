@@ -482,6 +482,10 @@ class WP_Agent_Message {
 	 * @return string Envelope type.
 	 */
 	private static function inferType( array $message, array $metadata ): string {
+		$type = $message['type'] ?? null;
+		if ( in_array( $type, array( self::TYPE_TOOL_CALL, self::TYPE_TOOL_RESULT ), true ) ) {
+			return $type;
+		}
 		$metadata_type = is_string( $metadata['type'] ?? null ) ? $metadata['type'] : '';
 		if ( in_array( $metadata_type, self::SUPPORTED_TYPES, true ) ) {
 			return $metadata_type;

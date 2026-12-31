@@ -29,8 +29,13 @@ final class WP_Agent_Conversation_Events {
 	 * @param callable(list<mixed>):bool|null $record_authors Trusted channel participant write.
 	 */
 	public static function append( WP_Agent_Conversation_Store $store, string $session_id, array $messages, array $run = array(), ?callable $defer = null, ?array $owner = null, ?callable $record_authors = null ): bool {
-		$run_id = self::nonempty_string( $run['run_id'] ?? null );
+		$run_id  = self::nonempty_string( $run['run_id'] ?? null );
+		$session = null;
 		foreach ( $messages as &$message ) {
+			if ( null !== $run_id && WP_Agent_Transcript_Visibility::is_tool_step( $message ) ) {
+				$session ??= $store->get_session( $session_id, false ) ?? array();
+			}
+			$message = WP_Agent_Transcript_Visibility::stamp( $message, $run, $session ?? array() );
 			if ( ! array_key_exists( 'attachments', $message ) ) {
 				continue;
 			}
@@ -154,7 +159,8 @@ final class WP_Agent_Conversation_Events {
 			$metadata = self::metadata( $message );
 			$agent    = self::nonempty_string( $metadata['agent_slug'] ?? null );
 			$author   = null === $agent && empty( $metadata['author_is_bot'] ) ? self::user_id( $metadata['author_id'] ?? $run_metadata['message_author_user_id'] ?? null ) : 0;
-			$event    = self::envelope( $session_id, $session, $run, $agent, $message );
+			$public   = WP_Agent_Transcript_Visibility::project( array( $message ) );
+			$event    = self::envelope( $session_id, $session, $run, $agent, $public[0] );
 			if ( 'user' === ( $message['role'] ?? null ) && WP_Agent_Message::TYPE_TOOL_RESULT !== WP_Agent_Message::type( $message ) ) {
 				$answered_by = $author;
 			}
@@ -263,7 +269,7 @@ final class WP_Agent_Conversation_Events {
 	/**
 	 * @param array<string,mixed> $session Current session row.
 	 * @param array<string,mixed> $run Trusted run context.
-	 * @param array<string,mixed> $message Appended message, if applicable.
+	 * @param array<mixed> $message Appended message, if applicable.
 	 * @return array<string,mixed>
 	 */
 	private static function envelope( string $id, array $session, array $run, ?string $agent, array $message = array() ): array {

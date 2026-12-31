@@ -46,6 +46,7 @@ use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\AI\WP_Agent_Run_Outcome;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Owner_Access;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Transcript_Visibility;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
@@ -359,6 +360,9 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 	}
 	if ( $run_context['principal'] instanceof WP_Agent_Execution_Principal ) {
 		$metadata['principal'] = $run_context['principal']->to_safe_metadata();
+		if ( ! empty( $input['_agents_send_untrusted_principal'] ) ) {
+			$metadata['_untrusted_tool_requester'] = true;
+		}
 		if ( '' !== $agent && empty( $input['_agents_send_untrusted_principal'] ) && $run_context['principal']->acting_user_id > 0 ) {
 			$metadata['_send_source'] = array( 'user_id' => $run_context['principal']->acting_user_id ) + agents_chat_routing_source( array_intersect_key( $input, array(
 				'allow_only'  => true,
@@ -413,6 +417,11 @@ function agents_chat_run_claimed( array $input, callable $run, ?array $run_conte
 		if ( null !== $session_id && WP_Agent_Channel_Owner_Access::OWNER_TYPE === ( $owner['type'] ?? null ) && null !== $run_context['conversation_store'] ) {
 			$workspace = $run_context['workspace'] ?? WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' );
 			$session   = WP_Agent_Conversation_Sessions::get_owned_session( $run_context['conversation_store'], $session_id, $workspace, $owner );
+		}
+
+		if ( is_array( $session['messages'] ?? null ) ) {
+			$claim               = WP_Agent_Chat_Run_Control::transcript_read_claim( $session_id ?? '', $run_id, $run_claim_token, $run_context['workspace'] );
+			$session['messages'] = WP_Agent_Transcript_Visibility::project( $session['messages'], requester: null === $claim ? 0 : WP_Agent_Transcript_Visibility::requester( $claim, $session ), claimed_run: $claim['run_id'] ?? null );
 		}
 
 		// This is prompt context for both native and external runtimes, not a

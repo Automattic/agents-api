@@ -1429,6 +1429,9 @@ $run( 'update-member', $event_scope + $set_a + array( 'policy' => array( 'respon
 $event_chat = array( 'agent' => 'bot-a', 'session_id' => $event_session );
 $events = array();
 add_action( 'agents_api_conversation_event', static function ( string $type, array $event ) use ( &$events, $assert, $event_session ): void {
+	if ( $event_session !== $event['session_id'] ) {
+		return;
+	}
 	$assert( $event_session, $event['session_id'], 'event identifies its session' );
 	$assert( $type, $event['type'], 'event type matches the action argument' );
 	$assert( null, $event['channel'], 'user-owned event has no channel' );
@@ -1511,6 +1514,73 @@ $none = array( 'listed' => false, 'readable' => false, 'searched' => false );
 $assert( 'members', $native['visibility'], 'native channels default to members-only' );
 $assert( $all, $native_access( 2 ), 'a member who never posted finds, reads and searches the channel' );
 $assert( $none, $native_access( 3 ), 'a site user who is not a member cannot see a members-only channel' );
+$GLOBALS['channel_smoke_user'] = 2;
+// One shared transcript, read by the requester, another member and a site admin.
+$private_session = array( 'session_id' => $native_session, 'agent' => 'bot-a' );
+$private_run = $run( 'start-chat-run', $private_session + array( 'run_id' => 'private-tool-run' ) );
+$private_claim = array_intersect_key( $private_run, array( 'run_id' => true, 'claim_token' => true ) );
+$private_messages = array(
+	array( 'id' => 'private-call', 'role' => 'assistant', 'type' => 'tool_call', 'version' => 1, 'payload' => array( 'tool_name' => 'lookup', 'label' => 'Look up record', 'turn' => 1, 'parameters' => array( 'key' => 'hidden-input' ) ), 'metadata' => array( '_agents_tool_requester' => 5 ) ),
+	array( 'id' => 'private-result', 'role' => 'user', 'type' => 'tool_result', 'version' => 1, 'content' => 'hidden-result', 'payload' => array( 'tool_name' => 'lookup', 'label' => 'Look up record', 'turn' => 1, 'success' => false, 'error' => 'hidden-error' ) ),
+);
+$assert( array( 'private-call', 'private-result' ), array_column( $run( 'append-chat-run-messages', $private_claim + array( 'messages' => $private_messages ) )['messages'], 'id' ), 'runtime persists a private tool exchange' );
+$read_tool_steps = static fn ( array $items ): array => array_values( array_filter( $items, static fn ( array $item ): bool => in_array( $item['id'] ?? null, array( 'private-call', 'private-result' ), true ) ) );
+$a2a_steps = static function ( array $history ): array {
+	return array_values( array_map( static fn ( array $message ): array => (array) $message['parts'][0]['data'], array_filter( $history, static fn ( array $message ): bool => isset( $message['parts'][0]['data'] ) ) ) );
+};
+WP_Agent_Context_Section_Registry::register( 'chat', 'private-tool-test', 10, static fn ( array $context ): string => wp_json_encode( $context['session']['messages'] ?? array() ) ?: '' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $native_scope + array( 'operation' => 'set', 'member' => 'user:5' ) );
+$private_thread = $transcripts->get_or_create_message_thread( AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope::from_parts( 'site', AgentsAPI\Core\Database\Chat\agents_conversation_sessions_default_workspace_id() ), array( 'type' => 'channel', 'key' => (string) $native['id'] ), $native_session, 'private-result', '' );
+$assert( false, str_contains( $private_thread['title'], 'hidden-result' ), 'a thread cannot turn private output into a public title' );
+foreach ( array( 'requester' => array( 2, true ), 'other member' => array( 5, false ), 'site admin' => array( 1, true ) ) as $reader => list( $user, $allowed ) ) {
+	$GLOBALS['channel_smoke_user'] = $user;
+	$transcript = $run( 'get-conversation-session', $private_session );
+	$legacy = AgentsAPI\AI\Connectors\agents_a2a_task_history( $private_session, 0, 20 );
+	$task = AgentsAPI\AI\Connectors\agents_a2a_get_task( 'private-tool-run', $private_session );
+	$export = array();
+	$cursor = 0;
+	do {
+		$page   = $run( 'get-conversation-session', $private_session + array( 'cursor' => $cursor, 'limit' => 1 ) )['session'];
+		$export = array_merge( $export, $page['messages'] );
+		$cursor = $page['next_cursor'] ?? null;
+	} while ( null !== $cursor );
+	$paths = array(
+		'conversation'   => $read_tool_steps( $transcript['session']['messages'] ),
+		'paged export'   => $read_tool_steps( $export ),
+		'legacy history' => $a2a_steps( $legacy['history'] ),
+		'task history'   => $a2a_steps( $task['history'] ?? array() ),
+	);
+	foreach ( $paths as $path => $steps ) {
+		$assert( array( 'private-call', 'private-result' ), array_column( $steps, 'id' ), "$reader sees the same ordered steps in $path" );
+		$assert( array( array( 'lookup', 'Look up record', 1, null ), array( 'lookup', 'Look up record', 1, false ) ), array_map( static fn ( array $step ): array => array( $step['payload']['tool_name'], $step['payload']['label'], $step['payload']['turn'], $step['payload']['success'] ?? null ), $steps ), "$reader sees the same public step fields in $path" );
+		$assert( array( ! $allowed, ! $allowed ), array_map( static fn ( array $step ): bool => true === ( $step['metadata']['details_withheld'] ?? null ), $steps ), "$reader gets the correct withholding marker in $path" );
+		foreach ( array( 'hidden-input', 'hidden-result', 'hidden-error' ) as $secret ) {
+			$assert( $allowed, str_contains( wp_json_encode( $steps ), $secret ), "$reader has the correct detail access in {$path}: $secret" );
+		}
+	}
+	$thread_read = $run( 'get-conversation-session', array( 'session_id' => $private_thread['session_id'] ) );
+	$assert( $read_tool_steps( $transcript['session']['messages'] )[1]['content'] ?? null, $thread_read['session']['messages'][0]['content'] ?? null, "$reader gets the same projection in the linked thread" );
+	$assert( $allowed ? array( 'private-result', 'private-result' ) : array(), array_column( $run( 'search-conversation-sessions', array( 'query' => 'hidden-result' ) )['hits'], 'item_id' ), "$reader searches only visible tool output" );
+}
+$GLOBALS['channel_smoke_user'] = 5;
+$claim_read = $run( 'get-conversation-session', $private_session + $private_claim );
+$assert( 'hidden-result', $read_tool_steps( $claim_read['session']['messages'] )[1]['content'] ?? null, 'a runtime can read its own run under its verified claim' );
+$context = $run( 'compose-chat-context', $private_session + array( 'run_id' => 'private-tool-run', 'claim_token' => 'invalid' ) );
+$assert( false, str_contains( $context['text'], 'hidden-result' ), 'another agent context cannot use an unverified claim to read tool output' );
+$context = $run( 'compose-chat-context', $private_session + $private_claim );
+$assert( true, str_contains( $context['text'], 'hidden-result' ), 'a runtime context keeps its own run details' );
+$run( 'set-chat-run-status', $private_claim + array( 'status' => 'completed' ) );
+$GLOBALS['channel_smoke_user'] = 1;
+$next_context = array( 'session_id' => $native_session, 'agent' => 'bot-b' );
+$next_run = $run( 'start-chat-run', $next_context + array( 'run_id' => 'another-tool-run' ) );
+$next_claim = array_intersect_key( $next_run, array( 'run_id' => true, 'claim_token' => true ) );
+$context = $run( 'compose-chat-context', $next_context + $next_claim );
+$assert( array( true, false ), array( str_contains( $context['text'], 'details_withheld' ), str_contains( $context['text'], 'hidden-result' ) ), 'another agent with a valid claim receives only the step summary for a different requester' );
+$run( 'set-chat-run-status', $next_claim + array( 'status' => 'completed' ) );
+WP_Agent_Context_Section_Registry::unregister( 'chat', 'private-tool-test' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $native_scope + array( 'operation' => 'remove', 'member' => 'user:5' ) );
 $GLOBALS['channel_smoke_user'] = 2;
 // Exercise the registered CLI commands as an admin and as a read-only channel member.
 $members_cli = new ( WP_CLI::$commands['agents members'] )();
