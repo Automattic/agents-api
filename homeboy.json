@@ -434,6 +434,9 @@
     }
   },
   "id": "agents-api",
+  "release": {
+    "owner": "ci"
+  },
   "remote_path": "../wp-content/plugins/agents-api",
   "version_targets": [
     {

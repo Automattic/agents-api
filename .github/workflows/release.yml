@@ -1,0 +1,40 @@
+# Every merge to main releases its unreleased changes with Homeboy: version bump,
+# changelog, tag, GitHub release and zip. Homeboy refuses releases started anywhere
+# else (`release.owner` in homeboy.json), so two can't collide.
+name: Release
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Preview the release without making changes'
+        type: boolean
+        default: false
+      bump:
+        description: 'Explicit bump: major, minor, patch or X.Y.Z. Breaking changes are not released until this is set.'
+        type: string
+        default: ''
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    uses: Extra-Chill/homeboy-action/.github/workflows/release.yml@v2
+    with:
+      dry-run: ${{ inputs.dry-run || false }}
+      args: ${{ inputs.bump && format('--bump {0} --force-lower-bump', inputs.bump) || '' }}
+    secrets:
+      HOMEBOY_APP_ID: ${{ secrets.HOMEBOY_APP_ID }}
+      HOMEBOY_APP_PRIVATE_KEY: ${{ secrets.HOMEBOY_APP_PRIVATE_KEY }}
