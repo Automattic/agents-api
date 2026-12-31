@@ -16,9 +16,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 $failures = array();
 $passes   = 0;
 
-echo "agents-chat-jsonrpc-route-smoke\n";
-
 require_once __DIR__ . '/agents-api-smoke-helpers.php';
+
+$waiting_temp = $argv[1] ?? sys_get_temp_dir() . '/agents-a2a-smoke-' . bin2hex( random_bytes( 8 ) );
+if ( ! function_exists( 'get_temp_dir' ) ) {
+	function get_temp_dir(): string {
+		return $GLOBALS['waiting_temp'] . '/';
+	}
+}
 
 if ( extension_loaded( 'pdo_sqlite' ) ) {
 	require_once __DIR__ . '/fixtures/conversation-sqlite.php';
@@ -167,9 +172,33 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_prepare_turn;
+use function AgentsAPI\AI\Connectors\agents_a2a_try_waiting_stream_slot;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_stream_turn;
 use function AgentsAPI\AI\Connectors\register_chat_handler;
 use function AgentsAPI\AI\Connectors\register_chat_stream_handler;
+
+if ( isset( $argv[1] ) ) {
+	$slots = array( agents_a2a_try_waiting_stream_slot( 2 ), agents_a2a_try_waiting_stream_slot( 2 ) );
+	if ( in_array( null, $slots, true ) ) {
+		exit( 1 );
+	}
+	echo "slots held\n";
+	sleep( 15 ); // Bounded even if the parent exits before killing us.
+	exit;
+}
+
+echo "agents-chat-jsonrpc-route-smoke\n";
+
+mkdir( $waiting_temp, 0700 );
+register_shutdown_function( static function () use ( $waiting_temp ): void {
+	foreach ( glob( $waiting_temp . '/agents-a2a-wait-*', GLOB_ONLYDIR ) as $dir ) {
+		foreach ( glob( $dir . '/*.lock' ) as $file ) {
+			unlink( $file );
+		}
+		rmdir( $dir );
+	}
+	rmdir( $waiting_temp );
+} );
 
 do_action( 'rest_api_init' );
 
@@ -476,7 +505,7 @@ $claim = '';
 register_chat_handler(
 	static function ( array $input ) use ( &$claim ): array {
 		$claim = $input['_agents_run_claim_token'];
-		return 'queued-run' === $input['run_id']
+		return 'Wait for a remote reply' === $input['message']
 			? array( 'reply' => '', 'completed' => false, 'status' => 'pending' )
 			: array( 'reply' => 'sync reply' );
 	}
@@ -593,31 +622,59 @@ if ( extension_loaded( 'pdo_sqlite' ) ) {
 	echo "  SKIP ListTasks channel metadata and ability parity: pdo_sqlite is not available.\n";
 }
 
-$queued = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'queued-run' ) ), 'support-agent' ) );
+$send_queued = $request( 'SendStreamingMessage', array( 'message' => array( 'role' => 'ROLE_USER', 'messageId' => 'queued-message', 'contextId' => 'sess-9', 'parts' => array( array( 'text' => 'Wait for a remote reply' ) ) ) ) );
+$send_queued->set_header( 'A2A-Version', '1.0' );
+$holder = proc_open( array( PHP_BINARY, __FILE__, $waiting_temp ), array( 1 => array( 'pipe', 'w' ) ), $pipes );
+if ( ! is_resource( $holder ) ) {
+	throw new RuntimeException( 'Could not start waiting-slot holder.' );
+}
+add_filter( 'agents_a2a_stream_timeout_seconds', static fn() => 3 );
+try {
+	stream_set_timeout( $pipes[1], 5 );
+	if ( "slots held\n" !== fgets( $pipes[1] ) ) {
+		throw new RuntimeException( 'Waiting-slot holder did not acquire both slots.' );
+	}
+	$frames = array();
+	$write  = static function ( array $frame ) use ( &$frames ): void {
+		$frames[] = $frame['result']['task'] ?? $frame['result'] ?? $frame;
+	};
+	$start = microtime( true );
+	agents_chat_jsonrpc_handle( $send_queued, $write );
+	$queued_id   = $frames[0]['id'] ?? '';
+	$queued_task = static fn(): array => agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => $queued_id ) ) )->data['result'] ?? array();
+	$before      = $queued_task();
+	$subscribe   = $request( 'SubscribeToTask', array( 'id' => $queued_id ) );
+	$subscribe->set_header( 'A2A-Version', '1.0' );
+	agents_chat_jsonrpc_handle( $subscribe, $write );
+	agents_api_smoke_assert_equals( array( array( $queued_id, $queued_id ), 'working', true, $before ), array( array_map( static fn( array $frame ) => $frame['id'] ?? null, $frames ), $before['status']['state'] ?? null, microtime( true ) - $start < 1.5, $queued_task() ), 'at capacity send and subscribe return promptly with just the task and do not change its state', $failures, $passes );
+} finally {
+	proc_terminate( $holder, 9 );
+	fclose( $pipes[1] );
+	proc_close( $holder );
+}
+
 $frames = array();
-add_filter( 'agents_a2a_stream_timeout_seconds', static fn() => 2 );
-agents_chat_jsonrpc_stream_turn(
-	'queued-request',
-	$queued,
-	static function ( array $frame ) use ( &$frames, &$claim ): void {
+agents_chat_jsonrpc_handle(
+	$subscribe,
+	static function ( array $frame ) use ( &$frames, $queued_id, $claim ): void {
 		$frames[] = $frame['result'] ?? $frame;
 		// Simulate the off-request runtime appending after the first poll.
 		if ( 2 === count( $frames ) ) {
-			WP_Agent_Chat_Run_Control::append_run_messages( 'queued-run', $claim, array( array( 'role' => 'user', 'content' => 'Hello world' ), array( 'role' => 'assistant', 'content' => 'later reply' ) ) );
+			WP_Agent_Chat_Run_Control::append_run_messages( $queued_id, $claim, array( array( 'role' => 'user', 'content' => 'Wait for a remote reply' ), array( 'role' => 'assistant', 'content' => 'later reply' ) ) );
 		}
-		if ( 3 === count( $frames ) && 'later reply' === ( $frame['result']['status']['message']['parts'][0]['text'] ?? null ) ) {
-			WP_Agent_Chat_Run_Control::set_run_status( 'queued-run', $claim, 'completed' );
+		if ( 'later reply' === ( $frame['result']['statusUpdate']['status']['message']['parts'][0]['text'] ?? null ) ) {
+			WP_Agent_Chat_Run_Control::set_run_status( $queued_id, $claim, 'completed' );
 		}
 	}
 );
 $last = end( $frames );
-agents_api_smoke_assert_equals( array( 'working', 'later reply', 'completed', true ), array( $frames[2]['status']['state'] ?? null, $frames[2]['status']['message']['parts'][0]['text'] ?? null, $last['status']['state'] ?? null, $last['final'] ?? null ), 'queued run emits the later reply while working and completes the stream', $failures, $passes );
-$get = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'queued-run' ) ) )->data;
-agents_api_smoke_assert_equals( array( 'completed', array( 'later reply' ) ), array( $get['result']['status']['state'] ?? null, array_map( static fn( array $message ): string => $message['parts'][0]['text'], $get['result']['history'] ?? array() ) ), 'tasks/get recovers only this run’s reply', $failures, $passes );
-$wrong_agent = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'queued-run' ), 'other-agent' ) )->data;
+agents_api_smoke_assert_equals( array( 'TASK_STATE_WORKING', 'later reply', 'later reply', 'TASK_STATE_COMPLETED' ), array( $frames[1]['statusUpdate']['status']['state'] ?? null, $frames[2]['statusUpdate']['status']['message']['parts'][0]['text'] ?? null, $frames[3]['artifactUpdate']['artifact']['parts'][0]['text'] ?? null, $last['statusUpdate']['status']['state'] ?? null ), 'after the slot holder is killed, the stream follows the queued run to completion', $failures, $passes );
+$get = $queued_task();
+agents_api_smoke_assert_equals( array( 'completed', array( 'later reply' ) ), array( $get['status']['state'] ?? null, array_map( static fn( array $message ): string => $message['parts'][0]['text'], $get['history'] ?? array() ) ), 'tasks/get recovers only this run’s reply', $failures, $passes );
+$wrong_agent = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => $queued_id ), 'other-agent' ) )->data;
 agents_api_smoke_assert_equals( -32001, $wrong_agent['error']['code'] ?? null, 'tasks/get is bound to the agent endpoint', $failures, $passes );
 $GLOBALS['__agents_api_smoke_current_user_id'] = 8;
-$foreign_task = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'queued-run' ) ) )->data;
+$foreign_task = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => $queued_id ) ) )->data;
 agents_api_smoke_assert_equals( -32001, $foreign_task['error']['code'] ?? null, 'tasks/get does not expose another principal’s run', $failures, $passes );
 $GLOBALS['__agents_api_smoke_current_user_id'] = 7;
 
