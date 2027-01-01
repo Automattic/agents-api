@@ -542,6 +542,10 @@ function agents_chat_jsonrpc_stream_writer(): callable {
 	\AgentsAPI\AI\agents_api_open_sse_response();
 	// Let the turn finish if the client disconnects; it can recover the result with GetTask.
 	ignore_user_abort( true );
+	// A streaming runtime can generate its reply in this request for several minutes.
+	if ( function_exists( 'set_time_limit' ) ) {
+		set_time_limit( 660 );
+	}
 	return __NAMESPACE__ . '\\agents_chat_jsonrpc_write_sse_frame';
 }
 
