@@ -30,6 +30,11 @@ namespace AgentsAPI\AI\Connectors;
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_context;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_owned_session;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_permission;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_row_owner;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_session_owner_allowed;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -106,12 +111,72 @@ add_action(
 					'idempotent'  => true,
 				),
 			),
+			'agents/set-chat-run-activity'          => array(
+				'label'            => 'Set Chat Run Activity',
+				'description'      => 'Replace the public activity label on a running claimed turn, without writing a message.',
+				'input_schema'     => agents_chat_run_write_extend_schema( array( 'label' ), array( 'label' => array( 'type' => array( 'string', 'null' ) ) ), agents_chat_run_write_base_input_schema() ),
+				'output_schema'    => array( 'type' => 'boolean' ),
+				'execute_callback' => __NAMESPACE__ . '\\agents_set_chat_run_activity',
+				'annotations'      => array(
+					'destructive' => false,
+					'idempotent'  => true,
+				),
+			),
+			'agents/set-chat-wait'                  => array(
+				'label'            => 'Set Chat Wait',
+				'description'      => 'Set a conversation wait from a run claim, or change or clear it with its private wait credential.',
+				'input_schema'     => agents_chat_wait_credential_schema( true ),
+				'output_schema'    => array(
+					'type'       => 'object',
+					'properties' => array(
+						'wait_id'     => array( 'type' => array( 'string', 'null' ) ),
+						'wait_token' => array( 'type' => array( 'string', 'null' ) ),
+					),
+				),
+				'execute_callback' => __NAMESPACE__ . '\\agents_set_chat_wait',
+				'permission'       => __NAMESPACE__ . '\\agents_chat_wait_write_permission',
+				'annotations'      => array(
+					'destructive' => false,
+					'idempotent'  => false,
+				),
+			),
+			'agents/request-chat-wait'              => array(
+				'label'            => 'Request Chat Wait Action',
+				'description'      => 'Request wake_now or cancel from the runtime that set the wait, without sending a message.',
+				'input_schema'     => array(
+					'type'                 => 'object',
+					'additionalProperties' => false,
+					'required'             => array( 'session_id', 'agent', 'wait_id', 'action', 'request_id' ),
+					'properties'           => array(
+						'workspace'  => agents_chat_workspace_schema(),
+						'session_id' => array( 'type' => 'string' ),
+						'agent'      => array( 'type' => 'string' ),
+						'wait_id'     => array( 'type' => 'string' ),
+						'action'     => array(
+							'type' => 'string',
+							'enum' => array( 'wake_now', 'cancel' ),
+						),
+						'request_id' => array( 'type' => 'string' ),
+					),
+				),
+				'output_schema'    => array(
+					'type'       => 'object',
+					'properties' => array( 'accepted' => array( 'type' => 'boolean' ) ),
+				),
+				'execute_callback' => __NAMESPACE__ . '\\agents_request_chat_wait',
+				'permission'       => __NAMESPACE__ . '\\agents_chat_wait_request_permission',
+				'annotations'      => array(
+					'destructive' => false,
+					'idempotent'  => true,
+				),
+			),
 			AGENTS_CLAIM_CHAT_RUN_INPUT_ABILITY     => array(
 				'label'            => 'Claim Chat Run Input',
 				'description'      => 'Claim queued user answers (for example to an input_required message) for a chat run the caller holds the run claim for.',
 				'input_schema'     => agents_chat_run_claim_input_schema(),
 				'output_schema'    => agents_chat_run_claim_input_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_claim_chat_run_input',
+				'permission'       => __NAMESPACE__ . '\\agents_chat_wait_write_permission',
 				'annotations'      => array(
 					'destructive' => true,
 					'idempotent'  => false,
@@ -380,6 +445,15 @@ function agents_claim_chat_run_input( array $input ) {
 		return $workspace;
 	}
 
+	if ( isset( $input['wait_token'] ) ) {
+		return WP_Agent_Chat_Run_Control::claim_wait_input(
+			agents_chat_run_control_string( $input['session_id'] ?? '' ),
+			agents_chat_run_control_string( $input['agent'] ?? '' ),
+			agents_chat_run_control_string( $input['wait_token'] ),
+			$workspace
+		);
+	}
+
 	try {
 		return WP_Agent_Chat_Run_Control::claim_run_input(
 			agents_chat_run_control_string( $input['run_id'] ?? '' ),
@@ -389,6 +463,100 @@ function agents_claim_chat_run_input( array $input ) {
 	} catch ( \RuntimeException $error ) {
 		return new \WP_Error( 'agents_chat_run_workspace_unsupported', $error->getMessage() );
 	}
+}
+
+/**
+ * Set the label from a platform turn-step update.
+ *
+ * @param array<string,mixed> $input Ability input.
+ */
+function agents_set_chat_run_activity( array $input ): true|\WP_Error {
+	$workspace = agents_chat_run_write_workspace( $input );
+	return is_wp_error( $workspace ) ? $workspace : WP_Agent_Chat_Run_Control::set_activity(
+		agents_chat_run_control_string( $input['run_id'] ?? '' ),
+		agents_chat_run_control_string( $input['claim_token'] ?? '' ),
+		is_string( $input['label'] ?? null ) ? $input['label'] : null,
+		$workspace
+	);
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_chat_wait_write_permission( array $input ): bool {
+	if ( ! isset( $input['wait_token'] ) ) {
+		return agents_chat_run_write_claim_permission( $input );
+	}
+	$workspace = agents_chat_run_write_workspace( $input );
+	if ( is_wp_error( $workspace ) ) {
+		return false;
+	}
+	try {
+		return WP_Agent_Chat_Run_Control::verify_wait_claim(
+			agents_chat_run_control_string( $input['session_id'] ?? '' ),
+			agents_chat_run_control_string( $input['agent'] ?? '' ),
+			agents_chat_run_control_string( $input['wait_token'] ),
+			$workspace
+		) && (bool) apply_filters( 'agents_chat_run_control_permission', true, $input );
+	} catch ( \RuntimeException $error ) {
+		return false;
+	}
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array{wait_id:?string,wait_token:?string}|\WP_Error
+ */
+function agents_set_chat_wait( array $input ): array|\WP_Error {
+	$workspace = agents_chat_run_write_workspace( $input );
+	return is_wp_error( $workspace ) ? $workspace : WP_Agent_Chat_Run_Control::set_wait( $input, $workspace );
+}
+
+/** @param array<string,mixed> $input Ability input. */
+function agents_chat_wait_request_permission( array $input ): bool {
+	return null !== agents_chat_wait_request_owner( $input );
+}
+
+/**
+ * Authorize against the conversation and the addressed agent, not the wait.
+ *
+ * @param array<string,mixed> $input Ability input.
+ * @return array{type:string,key:string}|null
+ */
+function agents_chat_wait_request_owner( array $input ): ?array {
+	$scope = array_intersect_key( $input, array_flip( array( 'session_id', 'agent', 'workspace' ) ) );
+	if ( ! agents_conversation_sessions_permission( $scope ) ) {
+		return null;
+	}
+	$context = agents_conversation_sessions_context( $scope );
+	if ( is_wp_error( $context ) ) {
+		return null;
+	}
+	$session = agents_conversation_sessions_owned_session( agents_chat_run_control_string( $scope['session_id'] ?? '' ), $context );
+	$owner   = is_wp_error( $session ) ? null : agents_conversation_sessions_row_owner( $session );
+	if ( is_wp_error( $session ) || null === $owner || ! agents_conversation_session_owner_allowed( $context['principal'], $owner, 'append', $session ) || ! agents_chat_sender_can_chat( agents_chat_run_control_string( $scope['agent'] ?? '' ), $scope ) ) {
+		return null;
+	}
+	return $owner;
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array{accepted:bool}|\WP_Error
+ */
+function agents_request_chat_wait( array $input ): array|\WP_Error {
+	$owner = agents_chat_wait_request_owner( $input );
+	if ( null === $owner ) {
+		return new \WP_Error( 'agents_chat_wait_request_forbidden', 'You cannot send to this agent in this conversation.', array( 'status' => 403 ) );
+	}
+	$workspace = agents_chat_run_write_workspace( $input );
+	return is_wp_error( $workspace ) ? $workspace : WP_Agent_Chat_Run_Control::request_wait_control(
+		agents_chat_run_control_string( $input['session_id'] ?? '' ),
+		agents_chat_run_control_string( $input['agent'] ?? '' ),
+		agents_chat_run_control_string( $input['wait_id'] ?? '' ),
+		agents_chat_run_control_string( $input['action'] ?? '' ),
+		agents_chat_run_control_string( $input['request_id'] ?? '' ),
+		$owner,
+		$workspace
+	);
 }
 
 /**
@@ -540,7 +708,36 @@ function agents_set_chat_run_status_input_schema(): array {
 
 /** @return array<string,mixed> */
 function agents_chat_run_claim_input_schema(): array {
-	return agents_chat_run_write_base_input_schema();
+	return agents_chat_wait_credential_schema( false );
+}
+
+/** @return array<string,mixed> */
+function agents_chat_wait_credential_schema( bool $write ): array {
+	$run  = agents_chat_run_write_base_input_schema();
+	$wait = array(
+		'type'       => 'object',
+		'required'   => array( 'session_id', 'agent', 'wait_token' ),
+		'properties' => array(
+			'workspace'  => agents_chat_workspace_schema(),
+			'session_id' => array( 'type' => 'string' ),
+			'agent'      => array( 'type' => 'string' ),
+			'wait_token' => array( 'type' => 'string' ),
+		),
+	);
+	if ( $write ) {
+		$fields                       = array(
+			'wake_at' => array( 'type' => array( 'string', 'null' ) ),
+			'reason' => array( 'type' => array( 'string', 'null' ) ),
+		);
+		$run                          = agents_chat_run_write_extend_schema( array( 'wake_at' ), $fields, $run );
+		$wait                         = agents_chat_run_write_extend_schema( array( 'wake_at' ), $fields, $wait );
+		$run['additionalProperties']  = false;
+		$wait['additionalProperties'] = false;
+	}
+	return array(
+		'type'  => 'object',
+		'anyOf' => array( $run, $wait ),
+	);
 }
 
 /** @return array<string,mixed> */
@@ -617,7 +814,7 @@ function agents_chat_run_write_events_output_schema(): array {
 
 /** @return array<string,mixed> */
 function agents_chat_run_claim_input_output_schema(): array {
-	return agents_chat_run_write_extend_schema(
+	$messages = agents_chat_run_write_extend_schema(
 		array( 'messages', 'count' ),
 		array(
 			'messages' => array(
@@ -644,5 +841,20 @@ function agents_chat_run_claim_input_output_schema(): array {
 			'count'    => array( 'type' => 'integer' ),
 		),
 		agents_chat_run_write_run_output_schema()
+	);
+	$events   = array(
+		'type'       => 'object',
+		'required'   => array( 'events', 'count' ),
+		'properties' => array(
+			'events' => array(
+				'type'  => 'array',
+				'items' => array( 'type' => 'object' ),
+			),
+			'count'  => array( 'type' => 'integer' ),
+		),
+	);
+	return array(
+		'type'  => 'object',
+		'anyOf' => array( $messages, $events ),
 	);
 }

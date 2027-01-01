@@ -14,6 +14,7 @@ namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Message;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_session_working_agents;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -946,7 +947,7 @@ function agents_chat_jsonrpc_client_context( array $message ): array {
  *
  * @param array<string,mixed> $output Canonical output.
  * @param array<string,mixed> $input Prepared turn.
- * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>}
+ * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>,metadata?:array<string,mixed>}
  */
 function agents_chat_jsonrpc_task_from_output( array $output, array $input = array() ): array {
 	$run_id     = agents_chat_optional_string( $input['run_id'] ?? $output['run_id'] ?? null ) ?? WP_Agent_Chat_Run_Control::generate_run_id();
@@ -954,7 +955,11 @@ function agents_chat_jsonrpc_task_from_output( array $output, array $input = arr
 	$outcome    = \AgentsAPI\AI\WP_Agent_Run_Outcome::normalize( $output['run_outcome'] ?? null, $output );
 	$state      = 'incomplete' === $outcome['status'] ? 'input-required' : agents_a2a_state( \AgentsAPI\AI\WP_Agent_Run_Outcome::run_control_status( $output ) );
 	$task       = agents_chat_jsonrpc_task( $run_id, $context_id, ( $output['queued'] ?? false ) === true ? 'submitted' : $state );
-	$reply      = \AgentsAPI\AI\agents_api_scalar_to_string( $output['reply'] ?? null );
+	$read_owner = agents_a2a_shared_task_owner( $input );
+	if ( null !== $read_owner( $context_id ) ) {
+		$task['metadata'] = agents_a2a_working_metadata( agents_conversation_session_working_agents( $context_id, $input ) );
+	}
+	$reply = \AgentsAPI\AI\agents_api_scalar_to_string( $output['reply'] ?? null );
 	if ( '' !== $reply ) {
 		$task['status']['message'] = agents_chat_jsonrpc_agent_message( $reply, $run_id, $context_id );
 	}
