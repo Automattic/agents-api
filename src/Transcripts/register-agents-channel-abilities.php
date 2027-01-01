@@ -579,14 +579,21 @@ function agents_list_mentions( ?array $input = null ): array|\WP_Error {
 				continue;
 			}
 
-			$metadata   = agents_conversation_sessions_array_value( json_decode( agents_conversation_sessions_string_value( $row['message_metadata'] ), true ) );
-			$mentions[] = array(
+			$stored_message = array(
+				'type'     => $row['message_type'],
+				'role'     => $row['message_role'],
+				'content'  => json_decode( agents_conversation_sessions_string_value( $row['content'] ), true ),
+				'metadata' => json_decode( agents_conversation_sessions_string_value( $row['message_metadata'] ), true ),
+			);
+			$message        = WP_Agent_Transcript_Visibility::project( array( $stored_message ), requester: 0 )[0];
+			$metadata       = agents_conversation_sessions_array_value( $message['metadata'] ?? null );
+			$mentions[]     = array(
 				'session_id'    => $id,
 				'session_title' => agents_conversation_sessions_string_value( $row['title'] ),
 				'channel'       => agents_a2a_task_channel( $row, $channels ),
 				'message_id'    => agents_conversation_sessions_string_value( $row['message_id'] ),
 				'author'        => agents_message_author( $metadata ),
-				'preview'       => WP_Agent_Conversation_Events::preview( json_decode( agents_conversation_sessions_string_value( $row['content'] ), true ) ),
+				'preview'       => WP_Agent_Conversation_Events::preview( $message['content'] ?? '' ),
 				'created_gmt'   => agents_conversation_sessions_string_value( $row['mention_created_gmt'] ),
 			);
 			if ( count( $mentions ) >= $limit ) {

@@ -15,6 +15,7 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Cpt_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Transcript_Visibility;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\agents_api_numeric_to_int;
 use function AgentsAPI\AI\agents_api_scalar_to_string;
@@ -160,7 +161,7 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	$prompt    = null;
 	$messages  = is_array( $session['messages'] ?? null ) ? $session['messages'] : array();
 	$questions = WP_Agent_Chat_Run_Control::session_questions( $session_id, $messages, $context['workspace'] );
-	foreach ( $messages as $message ) {
+	foreach ( WP_Agent_Transcript_Visibility::project( $messages, $context['principal'] ) as $message ) {
 		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) || ( $message['metadata']['_agents_chat_run_id'] ?? null ) !== $run['run_id'] ) {
 			continue;
 		}
@@ -168,7 +169,9 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 		$id       = agents_api_scalar_to_string( $message['id'] ?? null );
 		$question = $questions[ $id ] ?? null;
 		$details  = agents_a2a_interaction_metadata( $message['metadata'], $question );
-		if ( 'user' === $role ) {
+		if ( WP_Agent_Transcript_Visibility::is_tool_step( $message ) ) {
+			$history[] = array_replace( agents_chat_jsonrpc_agent_message( '', $run_id, $session_id, $id ), array( 'parts' => agents_a2a_message_parts( $message ) ) );
+		} elseif ( 'user' === $role ) {
 			$parts = agents_a2a_message_parts( $message );
 			if ( isset( $details['answer_to'] ) || in_array( 'file', array_column( $parts, 'kind' ), true ) ) {
 					$history[] = array_replace( agents_chat_jsonrpc_agent_message( '', $run_id, $session_id, $id ), array(
@@ -210,7 +213,12 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 	if ( WP_Agent_Chat_Run_Control::STATUS_WAITING_FOR_AGENT === $run['status'] ) {
 		$notice = 'The agent is offline. It will answer when it is back.';
 	} elseif ( WP_Agent_Chat_Run_Control::STATUS_FAILED === $run['status'] ) {
-		$notice = \AgentsAPI\AI\agents_api_scalar_to_string( $failure['message'] ?? null );
+		$failure_step = array(
+			'role'    => 'tool',
+			'content' => agents_api_scalar_to_string( $failure['message'] ?? null ),
+		);
+		$failure_view = WP_Agent_Transcript_Visibility::project( array( WP_Agent_Transcript_Visibility::stamp( $failure_step, $run, $session ) ), $context['principal'] )[0];
+		$notice       = agents_api_scalar_to_string( $failure_view['content'] ?? '' );
 	}
 	if ( '' !== $notice ) {
 		$task['status']['message'] = agents_chat_jsonrpc_agent_message( $notice, $run_id, $session_id, $run_id . '-status' );
@@ -671,7 +679,7 @@ function agents_a2a_task_history( array $input, int $start, int $limit ): array|
 		$id      = '' !== $id ? $id : (string) $index;
 		++$index;
 		$role = $message['role'] ?? null;
-		if ( 'user' !== $role && 'assistant' !== $role && ! ( 'tool' === $role && 'input_required' === ( $message['type'] ?? null ) ) ) {
+		if ( 'user' !== $role && 'assistant' !== $role && ! WP_Agent_Transcript_Visibility::is_tool_step( $message ) && ! ( 'tool' === $role && 'input_required' === ( $message['type'] ?? null ) ) ) {
 			continue;
 		}
 		$metadata = agents_conversation_sessions_array_value( $message['metadata'] ?? null );
@@ -732,6 +740,14 @@ function agents_a2a_interaction_metadata( array $metadata, ?array $question ): a
  * @return list<array<string,mixed>>
  */
 function agents_a2a_message_parts( array $message ): array {
+	if ( WP_Agent_Transcript_Visibility::is_tool_step( $message ) ) {
+		return array(
+			array(
+				'kind' => 'data',
+				'data' => (object) $message,
+			),
+		);
+	}
 	$text  = agents_api_scalar_to_string( $message['content'] ?? null );
 	$parts = '' === $text ? array() : array(
 		array(

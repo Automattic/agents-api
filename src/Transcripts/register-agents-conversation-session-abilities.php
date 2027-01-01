@@ -632,7 +632,7 @@ function agents_search_conversation_sessions( array $input ) {
 				'key'  => (string) $id,
 			);
 		}
-		return array( 'hits' => $store->search_messages_for_owners( $workspace, $owners, $query, $args, $slug ) );
+		return array( 'hits' => $store->search_messages_for_owners( $workspace, $owners, $query, $args, $slug, $principal ) );
 	}
 
 	if ( ! $store instanceof WP_Agent_Table_Conversation_Store && ( isset( $args['connector'] ) || isset( $args['channel_id'] ) ) ) {
@@ -647,14 +647,46 @@ function agents_search_conversation_sessions( array $input ) {
 			$args['agent_slug']       = $slug;
 			$args['exact_agent_slug'] = true;
 		}
-		$hits = $store->search_messages_for_owner( $workspace, $owner, $query, $args );
+		$hits = $store instanceof WP_Agent_Table_Conversation_Store
+			? $store->search_messages_for_owners( $workspace, array( $owner ), $query, $args, null, $context['principal'] )
+			: agents_conversation_search_visible_hits( $store, $store->search_messages_for_owner( $workspace, $owner, $query, $args ), $context['principal'] );
 		return array( 'hits' => null === $slug ? $hits : array_values( array_filter( $hits, static fn( array $hit ): bool => $slug === $hit['agent_slug'] ) ) );
 	}
 	$user_id = (int) $owner['key'];
 	if ( $store instanceof WP_Agent_Searchable_Conversation_Store && WP_Agent_Execution_Principal::OWNER_TYPE_USER === $owner['type'] && $user_id > 0 && (string) $user_id === $owner['key'] ) {
-		return array( 'hits' => $store->search_messages( $workspace, $user_id, $query, $args ) );
+		return array( 'hits' => agents_conversation_search_visible_hits( $store, $store->search_messages( $workspace, $user_id, $query, $args ), $context['principal'] ) );
 	}
 	return new \WP_Error( 'agents_conversation_session_search_unsupported', 'The registered conversation store does not support search for this owner.', array( 'status' => 501 ) );
+}
+
+/**
+ * Custom stores return hits without visibility information. Resolve each hit
+ * against the transcript and fail closed if the item cannot be identified.
+ *
+ * @template T of array{session_id:string,item_id:string}
+ * @param WP_Agent_Conversation_Store $store Search backend.
+ * @param list<T> $hits Ranked hits.
+ * @return list<T>
+ */
+function agents_conversation_search_visible_hits( WP_Agent_Conversation_Store $store, array $hits, WP_Agent_Execution_Principal $viewer ): array {
+	$sessions = array();
+	$visible  = array();
+	foreach ( $hits as $hit ) {
+		$id = $hit['session_id'];
+		if ( ! isset( $sessions[ $id ] ) ) {
+			$row             = $store->get_session( $id );
+			$sessions[ $id ] = array();
+			foreach ( WP_Agent_Transcript_Visibility::project( is_array( $row['messages'] ?? null ) ? $row['messages'] : array(), $viewer ) as $message ) {
+				if ( is_array( $message ) && is_string( $message['id'] ?? null ) ) {
+					$sessions[ $id ][ $message['id'] ] = ! WP_Agent_Transcript_Visibility::details_withheld( $message );
+				}
+			}
+		}
+		if ( ! empty( $sessions[ $id ][ $hit['item_id'] ] ) ) {
+			$visible[] = $hit;
+		}
+	}
+	return $visible;
 }
 
 /** @param array<string,mixed> $input Ability input. */
@@ -708,6 +740,7 @@ function agents_conversation_sessions_working_agents( array $session_ids, array 
  * @return array<string, mixed>|\WP_Error
  */
 function agents_get_conversation_session( array $input ) {
+	$input   = agents_conversation_search_input_with_principal( $input );
 	$context = agents_conversation_sessions_context( $input );
 	if ( is_wp_error( $context ) ) {
 		return $context;
@@ -779,7 +812,12 @@ function agents_get_conversation_session( array $input ) {
 	}
 	$principal = $context['principal'];
 	$workspace = agents_conversation_sessions_workspace( $context['input'] );
-	$session   = agents_conversation_session_full( $page + $session, $principal, $context['store'], is_wp_error( $workspace ) ? null : $workspace );
+	$binding   = WP_Agent_Ability_Dispatcher::current_chat_claim();
+	$scope     = null !== $binding ? $binding['workspace'] : ( isset( $input['workspace'] ) && ! is_wp_error( $workspace ) ? $workspace : null );
+	$claim     = WP_Agent_Chat_Run_Control::transcript_read_claim( $session_id, $binding['run_id'] ?? $input['run_id'] ?? null, $binding['token'] ?? $input['claim_token'] ?? null, $scope );
+	$requester = null !== $claim ? WP_Agent_Transcript_Visibility::requester( $claim, $session ) : null;
+	$run_id    = $claim['run_id'] ?? null;
+	$session   = agents_conversation_session_full( $page + $session, $principal, $context['store'], is_wp_error( $workspace ) ? null : $workspace, $requester, $run_id );
 	if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 		$slug              = WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
 		$session['viewer'] = null === $slug ? null : 'agent:' . $slug;
@@ -926,7 +964,7 @@ function agents_create_conversation_session( array $input ) {
 	}
 
 	$session = $context['store']->get_session( $session_id );
-	return array( 'session' => agents_conversation_session_full( is_array( $session ) ? agents_conversation_sessions_array_value( $session ) : array( 'session_id' => $session_id ) ) );
+	return array( 'session' => agents_conversation_session_full( is_array( $session ) ? agents_conversation_sessions_array_value( $session ) : array( 'session_id' => $session_id ), $context['principal'] ) );
 }
 
 /**
@@ -1362,13 +1400,13 @@ function agents_conversation_session_summary( array $session ): array {
  * @param array<string,mixed> $session Session row.
  * @return array<string,mixed>
  */
-function agents_conversation_session_full( array $session, ?WP_Agent_Execution_Principal $viewer = null, ?WP_Agent_Conversation_Store $store = null, ?WP_Agent_Workspace_Scope $workspace = null ): array {
+function agents_conversation_session_full( array $session, ?WP_Agent_Execution_Principal $viewer = null, ?WP_Agent_Conversation_Store $store = null, ?WP_Agent_Workspace_Scope $workspace = null, ?int $requester = null, ?string $claimed_run = null ): array {
 	$references          = array(
 		'_agents_send_origin' => 'origin',
 		'_agents_sent'        => 'sent',
 	);
 	$readable            = array();
-	$session['messages'] = is_array( $session['messages'] ?? null ) ? $session['messages'] : array();
+	$session['messages'] = WP_Agent_Transcript_Visibility::project( is_array( $session['messages'] ?? null ) ? $session['messages'] : array(), $viewer, $requester, $claimed_run );
 	foreach ( $session['messages'] as &$message ) {
 		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) ) {
 			continue;
@@ -1621,11 +1659,13 @@ function agents_thread_following_input_schema(): array {
 function agents_conversation_session_page_input_schema(): array {
 	$schema = agents_conversation_session_id_input_schema();
 	if ( is_array( $schema['properties'] ) ) {
-		$schema['properties']['cursor'] = array(
+		$schema['properties']['run_id']      = array( 'type' => 'string' );
+		$schema['properties']['claim_token'] = array( 'type' => 'string' );
+		$schema['properties']['cursor']      = array(
 			'type'    => 'integer',
 			'minimum' => 0,
 		);
-		$schema['properties']['limit']  = array(
+		$schema['properties']['limit']       = array(
 			'type'    => 'integer',
 			'minimum' => 1,
 			'maximum' => 100,

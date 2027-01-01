@@ -1383,6 +1383,10 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 		}
 
 		if ( WP_Agent_Message::TYPE_TOOL_RESULT === $type ) {
+			if ( true === ( $metadata['details_withheld'] ?? null ) ) {
+				// Without this the model could take the missing output for an empty result.
+				$payload['notice'] = 'The output is private to the person who asked for this step.';
+			}
 			$tool_name = is_string( $payload['tool_name'] ?? null ) ? $payload['tool_name'] : '';
 			$call_id   = self::tool_call_id( $metadata, $payload );
 			if ( ( '' === $tool_name && '' === $call_id ) || ! class_exists( \WordPress\AiClient\Tools\DTO\FunctionResponse::class ) ) {

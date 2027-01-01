@@ -11,6 +11,7 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Transcript_Visibility;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
@@ -1378,6 +1379,22 @@ class WP_Agent_Chat_Run_Control {
 		return $run instanceof \WP_Error ? $run : self::claimed_run_view( $run );
 	}
 
+	/** @return array{run_id:string,metadata:mixed}|null Verified run, confined to this conversation. */
+	public static function transcript_read_claim( string $session_id, mixed $run_id, mixed $token, ?WP_Agent_Workspace_Scope $workspace ): ?array {
+		if ( ! is_string( $run_id ) || '' === $run_id || ! is_string( $token ) || '' === $token ) {
+			return null;
+		}
+		try {
+			$run = self::verify_run_claim( $run_id, $token, $workspace );
+			return is_array( $run ) && $session_id === $run['session_id'] ? array(
+				'run_id'   => $run_id,
+				'metadata' => $run['metadata'],
+			) : null;
+		} catch ( \RuntimeException $error ) {
+			return null;
+		}
+	}
+
 	/**
 	 * Read the private sender context of a running, runtime-bound turn.
 	 *
@@ -1526,7 +1543,7 @@ class WP_Agent_Chat_Run_Control {
 		}
 
 		foreach ( $appended as &$message ) {
-			if ( self::tracks_reply( $target['run'] ) || WP_Agent_Message::TYPE_INPUT_REQUIRED === $message['type'] ) {
+			if ( self::tracks_reply( $target['run'] ) || WP_Agent_Message::TYPE_INPUT_REQUIRED === $message['type'] || WP_Agent_Transcript_Visibility::is_tool_step( $message ) ) {
 				$message['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array() );
 			}
 		}
@@ -1612,15 +1629,16 @@ class WP_Agent_Chat_Run_Control {
 				continue;
 			}
 
-			if ( self::tracks_reply( $target['run'] ) || WP_Agent_Message::TYPE_INPUT_REQUIRED === $replacement['type'] ) {
-				if ( self::tracks_reply( $target['run'] ) && ( ! is_array( $stored['metadata'] ?? null ) || ( $stored['metadata']['_agents_chat_run_id'] ?? null ) !== $run_id ) ) {
-					break;
-				}
-				$replacement['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $replacement['metadata'] ?? null ) ? $replacement['metadata'] : array() );
-			}
-			// An in-place edit is not a new contribution to the session.
+			// An in-place edit cannot transfer a tool step to another requester.
 			$stored_metadata = is_array( $stored['metadata'] ?? null ) ? $stored['metadata'] : array();
 			$new_metadata    = is_array( $replacement['metadata'] ?? null ) ? $replacement['metadata'] : array();
+			$tracks_run      = self::tracks_reply( $target['run'] ) || WP_Agent_Transcript_Visibility::is_tool_step( $stored );
+			if ( $tracks_run && ( $stored_metadata['_agents_chat_run_id'] ?? null ) !== $run_id ) {
+				break;
+			}
+			if ( $tracks_run || WP_Agent_Message::TYPE_INPUT_REQUIRED === $replacement['type'] || WP_Agent_Transcript_Visibility::is_tool_step( $replacement ) ) {
+				$new_metadata['_agents_chat_run_id'] = $run_id;
+			}
 			if ( isset( $stored_metadata['_agents_sent'] ) ) {
 				break;
 			}
@@ -1632,6 +1650,7 @@ class WP_Agent_Chat_Run_Control {
 				}
 			}
 			$replacement['metadata'] = $new_metadata;
+			$replacement             = WP_Agent_Transcript_Visibility::stamp( $replacement, $target['run'], $target['session'] );
 
 			$replacement['id'] = $message_id;
 			if ( ! isset( $replacement['created_at'] ) && is_string( $stored['created_at'] ?? null ) && '' !== $stored['created_at'] ) {

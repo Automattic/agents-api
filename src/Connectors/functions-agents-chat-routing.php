@@ -17,6 +17,7 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Pause_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Transcript_Visibility;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
@@ -363,8 +364,12 @@ function agents_chat_route_message( array $input, array $context, array $routing
 		return new \WP_Error( 'agents_chat_run_session_unreadable', 'No conversation session is available.' );
 	}
 	$prepare = static fn() => agents_chat_add_members( $routing, $plan['add'] ) ? null : agents_member_store_unavailable();
+	$ingress = array(
+		'run_id'   => $input['run_id'],
+		'metadata' => array( 'principal' => $principal?->to_safe_metadata() ),
+	);
 	$pending = array(
-		'append' => static fn( callable $defer ): bool => WP_Agent_Conversation_Events::append( $store, $id, array_values( $messages ), array( 'run_id' => $input['run_id'] ), $defer, $context['owner'] ),
+		'append' => static fn( callable $defer ): bool => WP_Agent_Conversation_Events::append( $store, $id, array_values( $messages ), $ingress, $defer, $context['owner'] ),
 	);
 	if ( array() === $plan['turns'] && empty( $send['start_thread'] ) ) {
 		$output = array(
@@ -385,8 +390,8 @@ function agents_chat_route_message( array $input, array $context, array $routing
 		$owner             = $context['owner'];
 		$workspace         = $context['workspace'] ?? agents_a2a_site_workspace();
 		$created           = false;
-		$pending['target'] = static function ( callable $defer ) use ( $store, $workspace, $owner, $id, $origin, $messages, $input, $send, $principal, &$created ): string|\WP_Error {
-			if ( ! WP_Agent_Conversation_Events::append( $store, $id, array_values( $messages ), array( 'run_id' => $input['run_id'] ), $defer, $owner ) ) {
+		$pending['target'] = static function ( callable $defer ) use ( $store, $workspace, $owner, $id, $origin, $messages, $ingress, $send, $principal, &$created ): string|\WP_Error {
+			if ( ! WP_Agent_Conversation_Events::append( $store, $id, array_values( $messages ), $ingress, $defer, $owner ) ) {
 				return new \WP_Error( 'agents_chat_transcript_write_failed', 'The conversation store rejected the message.' );
 			}
 			$thread = $store->get_or_create_message_thread( $workspace, $owner, $id, $origin, $send['title'] ?? '', $created, ! empty( $send['start_thread'] ) ? ( $principal->acting_user_id ?? 0 ) : 0 );
@@ -1160,9 +1165,10 @@ function agents_chat_send_reply_context( array $input, array $context ): string 
 		if ( agents_chat_send_target_hidden( $origin, $target ) ) {
 			$text .= "\nNot everyone in this conversation can read that one. Do not repeat private details from it.";
 		}
-		$session = $store->get_session( (string) $id );
-		$replies = array();
-		foreach ( is_array( $session['messages'] ?? null ) ? $session['messages'] : array() as $message ) {
+		$session  = $store->get_session( (string) $id );
+		$replies  = array();
+		$messages = WP_Agent_Transcript_Visibility::project( is_array( $session['messages'] ?? null ) ? $session['messages'] : array(), requester: $person->acting_user_id );
+		foreach ( $messages as $message ) {
 			if ( ! is_array( $message ) || 'assistant' !== ( $message['role'] ?? null ) ) {
 				continue;
 			}

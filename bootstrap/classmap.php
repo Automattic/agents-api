@@ -176,6 +176,7 @@ return array(
 	'agentsapi\\core\\database\\chat\\wp_agent_searchable_conversation_store' => 'src/Transcripts/class-wp-agent-searchable-conversation-store.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_sessions_cli_command' => 'src/Transcripts/class-wp-agent-sessions-cli-command.php',
 	'agentsapi\\core\\database\\chat\\wp_agent_table_conversation_store' => 'src/Transcripts/class-wp-agent-table-conversation-store.php',
+	'agentsapi\\core\\database\\chat\\wp_agent_transcript_visibility' => 'src/Transcripts/class-wp-agent-transcript-visibility.php',
 	'agentsapi\\core\\filesrepository\\wp_agent_memory_list_entry' => 'src/Memory/class-wp-agent-memory-list-entry.php',
 	'agentsapi\\core\\filesrepository\\wp_agent_memory_metadata' => 'src/Memory/class-wp-agent-memory-metadata.php',
 	'agentsapi\\core\\filesrepository\\wp_agent_memory_query' => 'src/Memory/class-wp-agent-memory-query.php',
