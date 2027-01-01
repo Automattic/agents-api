@@ -40,28 +40,24 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 
 	/**
 	 * @param string $store_key Store key.
-	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
 	 */
 	public function get_state( string $store_key ): array {
 		if ( ! function_exists( 'get_option' ) ) {
-			return array( 'runs' => array(), 'queues' => array(), 'events' => array() );
+			return array(
+				'runs'   => array(),
+				'queues' => array(),
+				'events' => array(),
+			);
 		}
 		$db    = $this->wordpress_database();
 		$state = $this->read_wordpress_option( $db, static fn() => get_option( $store_key, array() ) );
-		if ( ! is_array( $state ) ) {
-			$state = array();
-		}
-
-		return array(
-			'runs'   => $this->stored_runs( $state['runs'] ?? array() ),
-			'queues' => $this->stored_queues( $state['queues'] ?? array() ),
-			'events' => $this->stored_queues( $state['events'] ?? array() ),
-		);
+		return $this->normalize_state( $state );
 	}
 
 	/**
 	 * @param string $store_key Store key.
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state State envelope.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state State envelope.
 	 */
 	public function save_state( string $store_key, array $state ): void {
 		if ( ! function_exists( 'update_option' ) ) {
@@ -89,6 +85,9 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		try {
 			$state   = $this->read_option_state( $db, $table, $store_key );
 			$mutated = $this->mutation_result( $mutation( $state ) );
+			if ( $state === $mutated['state'] ) {
+				return $mutated['result'];
+			}
 			$lock_value = $this->commit_under_lock(
 				$db,
 				$table,
@@ -117,7 +116,7 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 	 *
 	 * Omitted workspaces continue through get_state() and remain site-local.
 	 *
-	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
 	 */
 	public function get_workspace_state( string $store_key, WP_Agent_Workspace_Scope $workspace ): array {
 		if ( ! function_exists( 'get_site_option' ) ) {
@@ -126,21 +125,13 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 
 		$db    = $this->wordpress_database();
 		$state = $this->read_wordpress_option( $db, fn() => get_site_option( $this->workspace_option_key( $store_key, $workspace ), array() ) );
-		if ( ! is_array( $state ) ) {
-			$state = array();
-		}
-
-		return array(
-			'runs'   => $this->stored_runs( $state['runs'] ?? array() ),
-			'queues' => $this->stored_queues( $state['queues'] ?? array() ),
-			'events' => $this->stored_queues( $state['events'] ?? array() ),
-		);
+		return $this->normalize_state( $state );
 	}
 
 	/**
 	 * Save explicit workspace state in the network-wide option table.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state State envelope.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state State envelope.
 	 */
 	public function save_workspace_state( string $store_key, WP_Agent_Workspace_Scope $workspace, array $state ): void {
 		if ( ! function_exists( 'update_site_option' ) || ! function_exists( 'get_site_option' ) ) {
@@ -171,7 +162,7 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		}
 
 		$this->active_claims[ $lock_name ] = true;
-		$primary_error = null;
+		$primary_error                     = null;
 		try {
 			$callback();
 			return true;
@@ -207,6 +198,9 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		try {
 			$state   = $this->read_workspace_state( $db, $option_key );
 			$mutated = $this->mutation_result( $mutation( $state ) );
+			if ( $state === $mutated['state'] ) {
+				return $mutated['result'];
+			}
 			$lock_value = $this->commit_under_lock(
 				$db,
 				$lock_table,
@@ -381,13 +375,13 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		return ! is_array( $decoded ) || ! is_numeric( $decoded['expires_at'] ?? null ) || (float) $decoded['expires_at'] <= microtime( true );
 	}
 
-	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} */
+	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} */
 	private function read_option_state( \wpdb $db, string $table, string $store_key ): array {
 		$value = $this->get_var( $db, $db->prepare( 'SELECT option_value FROM %i WHERE option_name = %s LIMIT 1', $table, $store_key ) );
 		return $this->decode_state( $value );
 	}
 
-	/** @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state */
+	/** @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state */
 	private function write_option_state( \wpdb $db, string $table, string $store_key, array $state ): void {
 		$written = $this->query( $db, $db->prepare( "INSERT INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'no') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = 'no'", $table, $store_key, $this->serialize_value( $state ) ) );
 		if ( false === $written ) {
@@ -395,13 +389,13 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		}
 	}
 
-	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} */
+	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} */
 	private function read_workspace_state( \wpdb $db, string $option_key ): array {
 		$value = $this->get_var( $db, $db->prepare( 'SELECT meta_value FROM %i WHERE site_id = %d AND meta_key = %s ORDER BY meta_id ASC LIMIT 1', $db->sitemeta, $this->network_id( $db ), $option_key ) );
 		return $this->decode_state( $value );
 	}
 
-	/** @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state */
+	/** @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state */
 	private function write_workspace_state( \wpdb $db, string $option_key, array $state ): void {
 		$value   = $this->serialize_value( $state );
 		$updated = $this->query( $db, $db->prepare( 'UPDATE %i SET meta_value = %s WHERE site_id = %d AND meta_key = %s', $db->sitemeta, $value, $this->network_id( $db ), $option_key ) );
@@ -435,7 +429,7 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		return function_exists( 'maybe_unserialize' ) ? maybe_unserialize( $value ) : @unserialize( $value );
 	}
 
-	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} */
+	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} */
 	private function decode_state( mixed $value ): array {
 		if ( null === $value ) {
 			return $this->normalize_state( array() );
@@ -452,12 +446,15 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		$runs   = $state['runs'] ?? array();
 		$queues = $state['queues'] ?? array();
 		$events = $state['events'] ?? array();
-		if ( ! is_array( $runs ) || ! is_array( $queues ) || ! is_array( $events ) ) {
+		$waits  = $state['waits'] ?? array();
+		if ( ! is_array( $runs ) || ! is_array( $queues ) || ! is_array( $events ) || ! is_array( $waits ) ) {
 			return false;
 		}
-		foreach ( $runs as $run_id => $run ) {
-			if ( ! is_string( $run_id ) || ! is_array( $run ) ) {
-				return false;
+		foreach ( array( $runs, $waits ) as $records ) {
+			foreach ( $records as $key => $record ) {
+				if ( ! is_string( $key ) || ! is_array( $record ) ) {
+					return false;
+				}
 			}
 		}
 		foreach ( array( $queues, $events ) as $collection ) {
@@ -475,17 +472,17 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		return true;
 	}
 
-	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} */
+	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} */
 	private function normalize_state( mixed $state ): array {
 		$state = is_array( $state ) ? $state : array();
 		return array(
 			'runs'   => $this->stored_runs( $state['runs'] ?? array() ),
 			'queues' => $this->stored_queues( $state['queues'] ?? array() ),
 			'events' => $this->stored_queues( $state['events'] ?? array() ),
-		);
+		) + ( empty( $state['waits'] ) ? array() : array( 'waits' => $this->stored_runs( $state['waits'] ) ) );
 	}
 
-	/** @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:mixed} */
+	/** @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>},result:mixed} */
 	private function mutation_result( mixed $mutation ): array {
 		if ( ! is_array( $mutation ) || ! is_array( $mutation['state'] ?? null ) || ! array_key_exists( 'result', $mutation ) ) {
 			throw new \RuntimeException( 'Atomic run-control mutations must return state and result.' );
@@ -496,7 +493,7 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		);
 	}
 
-	/** @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state */
+	/** @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state */
 	private function refresh_site_cache( string $store_key, array $state ): void {
 		if ( function_exists( 'wp_cache_delete' ) ) {
 			wp_cache_delete( $store_key, 'options' );
@@ -508,7 +505,7 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 		}
 	}
 
-	/** @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state */
+	/** @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state */
 	private function refresh_workspace_cache( int $network_id, string $option_key, array $state ): void {
 		if ( function_exists( 'wp_cache_delete' ) ) {
 			wp_cache_delete( $network_id . ':' . $option_key, 'site-options' );
@@ -532,7 +529,7 @@ class WP_Agent_Option_Run_Control_Store implements WP_Agent_Atomic_Workspace_Run
 			throw new \RuntimeException( 'Atomic run-control query preparation failed.' );
 		}
 		$db->last_error = '';
-		$value = $db->get_var( $query );
+		$value          = $db->get_var( $query );
 		if ( $this->database_has_error( $db ) ) {
 			throw new WP_Agent_Run_Control_Store_Exception( 'Atomic run-control state read failed.' );
 		}

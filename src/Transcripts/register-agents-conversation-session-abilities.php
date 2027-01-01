@@ -463,7 +463,7 @@ function agents_list_conversation_sessions( array $input ) {
 		$sessions              = $store instanceof WP_Agent_Table_Conversation_Store
 			? $store->list_added_sessions( $workspace, $context['principal'], $args )
 			: array();
-		return array( 'sessions' => agents_conversation_sessions_viewer_access( array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions ), $context['principal'], $input ) );
+		return array( 'sessions' => agents_conversation_sessions_viewer_access( agents_conversation_sessions_with_working_agents( $sessions, $input ), $context['principal'], $input ) );
 	}
 	if ( $context['store'] instanceof WP_Agent_Table_Conversation_Store && WP_Agent_Channel_Owner_Access::is_site_user( $context['principal'] ) ) {
 		$args['following_user_id'] = $context['principal']->acting_user_id;
@@ -491,16 +491,9 @@ function agents_list_conversation_sessions( array $input ) {
 	if ( null !== $slug ) {
 		$sessions = array_values( array_filter( $sessions, static fn( array $session ): bool => ( $session['agent_slug'] ?? null ) === $slug ) );
 	}
-	$sessions = array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions );
-	if ( true === ( $args['followed_only'] ?? false ) && array() !== $sessions ) {
-		// Lets a client tell a finished reply from one still being written.
-		$agents = agents_conversation_sessions_working_agents( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_string_value', array_column( $sessions, 'session_id' ) ), $input );
-		foreach ( $sessions as $index => $session ) {
-			$sessions[ $index ] = $session + $agents[ agents_conversation_sessions_string_value( $session['session_id'] ) ];
-		}
-	}
+	$sessions = agents_conversation_sessions_with_working_agents( $sessions, $input );
 	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ) {
-		$sessions = agents_conversation_sessions_viewer_access( array_values( $sessions ), $context['principal'], $input );
+		$sessions = agents_conversation_sessions_viewer_access( $sessions, $context['principal'], $input );
 	}
 	return array( 'sessions' => $sessions );
 }
@@ -710,16 +703,30 @@ function agents_conversation_search_input_with_principal( array $input ): array 
  *
  * @param string              $session_id Conversation the caller may read.
  * @param array<string,mixed> $input      Canonical input.
- * @return array{active_agents:list<string>,next_agents:list<string>}
+ * @return array{active_agents:list<string>,next_agents:list<string>,activity:list<array{agent:string,run_id:string,label:string}>,waiting_agents:list<array<string,mixed>>}
  */
 function agents_conversation_session_working_agents( string $session_id, array $input ): array {
 	return agents_conversation_sessions_working_agents( array( $session_id ), $input )[ $session_id ];
 }
 
 /**
+ * @param array<array<string,mixed>> $sessions Readable session rows.
+ * @param array<string,mixed>        $input    Canonical input.
+ * @return list<array<string,mixed>>
+ */
+function agents_conversation_sessions_with_working_agents( array $sessions, array $input ): array {
+	$summaries = array_values( array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions ) );
+	$agents    = agents_conversation_sessions_working_agents( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_string_value', array_column( $summaries, 'session_id' ) ), $input );
+	foreach ( $summaries as &$session ) {
+		$session = $agents[ agents_conversation_sessions_string_value( $session['session_id'] ) ] + $session;
+	}
+	return $summaries;
+}
+
+/**
  * @param list<string>        $session_ids Conversations the caller may read.
  * @param array<string,mixed> $input       Canonical input.
- * @return array<string,array{active_agents:list<string>,next_agents:list<string>}> By session ID.
+ * @return array<string,array{active_agents:list<string>,next_agents:list<string>,activity:list<array{agent:string,run_id:string,label:string}>,waiting_agents:list<array<string,mixed>>}> By session ID.
  */
 function agents_conversation_sessions_working_agents( array $session_ids, array $input ): array {
 	// Like a chat turn, use the site's runs unless the caller names a workspace.
@@ -731,6 +738,8 @@ function agents_conversation_sessions_working_agents( array $session_ids, array 
 		return array_fill_keys( $session_ids, array(
 			'active_agents' => array(),
 			'next_agents'   => array(),
+			'waiting_agents' => array(),
+			'activity'      => array(),
 		) );
 	}
 }
@@ -1789,6 +1798,29 @@ function agents_conversation_session_row_schema( bool $include_viewer = false ):
 			'updated_at'           => array( 'type' => array( 'string', 'null' ) ),
 			'last_read_at'         => array( 'type' => array( 'string', 'null' ) ),
 			'expires_at'           => array( 'type' => array( 'string', 'null' ) ),
+			'waiting_agents'        => array(
+				'type'  => 'array',
+				'items' => array(
+					'type'       => 'object',
+					'properties' => array(
+						'agent'  => array( 'type' => 'string' ),
+						'wait_id' => array( 'type' => 'string' ),
+						'wake_at' => array( 'type' => 'string' ),
+						'reason' => array( 'type' => array( 'string', 'null' ) ),
+					),
+				),
+			),
+			'activity'             => array(
+				'type'  => 'array',
+				'items' => array(
+					'type'       => 'object',
+					'properties' => array(
+						'agent'  => array( 'type' => 'string' ),
+						'run_id' => array( 'type' => 'string' ),
+						'label'  => array( 'type' => 'string' ),
+					),
+				),
+			),
 			'active_agents'        => array(
 				'type'        => 'array',
 				'items'       => array( 'type' => 'string' ),

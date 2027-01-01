@@ -556,7 +556,7 @@ class WP_Agent_Run_Control {
 		return self::store() instanceof WP_Agent_Workspace_Run_Control_Store;
 	}
 
-	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} */
+	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} */
 	public static function state( string $store_key, ?WP_Agent_Workspace_Scope $workspace = null ): array {
 		$store = self::store();
 		if ( null === $workspace ) {
@@ -570,7 +570,7 @@ class WP_Agent_Run_Control {
 	}
 
 	/**
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state
 	 */
 	public static function save_state( string $store_key, array $state, ?WP_Agent_Workspace_Scope $workspace = null ): void {
 		$store = self::store();
@@ -588,7 +588,7 @@ class WP_Agent_Run_Control {
 	/**
 	 * Serialize a read-modify-write mutation through the registered store.
 	 *
-	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:mixed} $mutation State mutation.
+	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>},result:mixed} $mutation State mutation.
 	 * @return mixed Mutation result.
 	 */
 	public static function mutate_state( string $store_key, callable $mutation, ?WP_Agent_Workspace_Scope $workspace = null ): mixed {
@@ -616,7 +616,7 @@ class WP_Agent_Run_Control {
 	 * non-atomic read-modify-write behavior. Atomic-store failures always
 	 * propagate so callers can retry without an unlocked fallback write.
 	 *
-	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:mixed} $mutation State mutation.
+	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>},result:mixed} $mutation State mutation.
 	 * @return mixed Mutation result.
 	 */
 	private static function mutate_run_state( string $store_key, callable $mutation, ?WP_Agent_Workspace_Scope $workspace = null ): mixed {
@@ -728,9 +728,9 @@ class WP_Agent_Run_Control {
 	}
 
 	/**
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state
 	 * @param array<string,mixed> $metadata Event metadata.
-	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
 	 */
 	private static function record_event_in_state( array $state, string $run_id, string $type, array $metadata = array() ): array {
 		$events                     = array_values( $state['events'][ $run_id ] ?? array() );

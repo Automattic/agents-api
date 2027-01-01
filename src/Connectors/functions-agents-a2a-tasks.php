@@ -23,6 +23,7 @@ use function AgentsAPI\Core\Database\Chat\agents_channel_read_permission;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_session_owner_allowed;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_session_summary;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_session_working_agents;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_working_agents;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_array_value;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_context;
 use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_owned_session;
@@ -126,7 +127,7 @@ function agents_a2a_shared_task_owner( array $input ): callable {
  *
  * @param string              $run_id Run id.
  * @param array<string,mixed> $input  Canonical access and store scope.
- * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>}|null
+ * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>,metadata?:array<string,mixed>}|null
  * @phpstan-impure Reads live run state, which changes between calls.
  */
 function agents_a2a_get_task( string $run_id, array $input ): ?array {
@@ -151,8 +152,9 @@ function agents_a2a_get_task( string $run_id, array $input ): ?array {
 		return null;
 	}
 
-	$task      = agents_chat_jsonrpc_task( $run_id, $session_id, agents_a2a_state( $run['status'] ) );
-	$timestamp = strtotime( \AgentsAPI\AI\agents_api_scalar_to_string( $run['updated_at'] ) );
+	$task             = agents_chat_jsonrpc_task( $run_id, $session_id, agents_a2a_state( $run['status'] ) );
+	$task['metadata'] = agents_a2a_working_metadata( agents_conversation_session_working_agents( $session_id, $input ) );
+	$timestamp        = strtotime( \AgentsAPI\AI\agents_api_scalar_to_string( $run['updated_at'] ) );
 	if ( false !== $timestamp ) {
 		$task['status']['timestamp'] = gmdate( DATE_ATOM, $timestamp );
 	}
@@ -417,7 +419,10 @@ function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_siz
 		$sessions = array_values( array_filter( $sessions, static fn( array $session ): bool => agents_a2a_session_activity( $session ) >= $after ) );
 	}
 	$result['totalSize'] = count( $sessions );
-	foreach ( array_slice( $sessions, $offset, $page_size ) as $session ) {
+	$page                = array_slice( $sessions, $offset, $page_size );
+	// The route's workspace is an access hint, so read the site's runs.
+	$working_agents = agents_conversation_sessions_working_agents( array_map( 'AgentsAPI\\AI\\agents_api_scalar_to_string', array_column( $page, 'session_id' ) ), array() );
+	foreach ( $page as $session ) {
 		$id                          = agents_api_scalar_to_string( $session['session_id'] );
 		$task                        = agents_chat_jsonrpc_task( $id, $id, 'completed' );
 		$metadata                    = agents_conversation_sessions_array_value( $session['metadata'] ?? null );
@@ -428,13 +433,8 @@ function agents_a2a_list_tasks( array $scope, ?string $context_id, int $page_siz
 			'messageCount' => agents_api_numeric_to_int( $session['message_count'] ?? null ),
 		);
 
-		if ( null !== $context_id ) {
-			// The route's workspace is an access hint, so read the site's runs.
-			$agents                           = agents_conversation_session_working_agents( $id, array() );
-			$task['metadata']['activeAgents'] = $agents['active_agents'];
-			$task['metadata']['nextAgents']   = $agents['next_agents'];
-		}
-		$channel = agents_a2a_task_channel( $session, $channels );
+		$task['metadata'] += agents_a2a_working_metadata( $working_agents[ $id ] );
+		$channel           = agents_a2a_task_channel( $session, $channels );
 		if ( null !== $channel ) {
 			$task['metadata']['channel'] = $channel;
 		}
@@ -927,6 +927,19 @@ function agents_a2a_stream_status( string $task_id, string $context_id, array $t
 	}
 
 	// Timeout is not a task transition. Poll GetTask (0.3: tasks/get) to continue.
+}
+
+/**
+ * @param array{active_agents:list<string>,next_agents:list<string>,activity:list<array{agent:string,run_id:string,label:string}>,waiting_agents:list<array<string,mixed>>} $agents Working state from a readable conversation.
+ * @return array<string,mixed>
+ */
+function agents_a2a_working_metadata( array $agents ): array {
+	return array(
+		'activeAgents'  => $agents['active_agents'],
+		'nextAgents'    => $agents['next_agents'],
+		'waitingAgents' => $agents['waiting_agents'],
+		'activity'      => $agents['activity'],
+	);
 }
 
 /**

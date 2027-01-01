@@ -33,6 +33,8 @@ class WP_Agent_Chat_Run_Control {
 	public const STATUS_STALLED              = 'stalled';
 	public const STATUS_INTERRUPTED          = 'interrupted';
 	public const STATUS_WAITING_FOR_AGENT    = 'waiting_for_agent';
+	private const WAIT_GRACE_SECONDS         = 300;
+	private const MAX_WAIT_REQUESTS          = 100;
 	private const SEND_HOLD_SECONDS          = 900;
 	private const OPTION_KEY                 = 'agents_api_chat_run_control';
 
@@ -484,10 +486,10 @@ class WP_Agent_Chat_Run_Control {
 	 * A waiting turn is private to the run it waits for, not interactive run input.
 	 * A message that starts no turn is only appended.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
 	 * @param array{entry?:array<string,mixed>,append:callable(callable(\Closure():void):void):bool}|null $pending Routed ingress.
 	 * @param callable(\Closure():void):void $defer Capture post-commit notification.
-	 * @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:array<string,mixed>|\WP_Error}
+	 * @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>},result:array<string,mixed>|\WP_Error}
 	 */
 	private static function enqueue_routed_message( array $state, string $active, string $run_id, string $session_id, string $owner, ?array $pending, int $cap, callable $defer ): array {
 		$run   = $state['runs'][ $active ];
@@ -688,9 +690,9 @@ class WP_Agent_Chat_Run_Control {
 	 * when it ends. A waiting run keeps its own turn, so a later reply can still
 	 * call on other agents.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
 	 * @param array<string,mixed> $run Stored run.
-	 * @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:array<string,mixed>}
+	 * @return array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>},result:array<string,mixed>}
 	 */
 	private static function transition_result( array $state, array $run, bool $claimed = false, mixed $previous_status = null ): array {
 		$view = $claimed ? self::claimed_run_view( $run ) : self::normalize_run( $run );
@@ -716,6 +718,9 @@ class WP_Agent_Chat_Run_Control {
 		if ( self::has_let_go( $status ) ) {
 			$view['_waiting_turns'] = $run['_waiting_turns'] ?? null;
 			$state                  = self::detach_waiting_turns( $state, $run_id );
+		}
+		if ( self::STATUS_RUNNING !== $status ) {
+			unset( $state['runs'][ $run_id ]['_activity_label'] );
 		}
 		if ( $ended ) {
 			$view['_terminal_transition'] = true;
@@ -877,7 +882,7 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
 	 * @param array<mixed> $messages Complete saved transcript.
 	 * @return array<string,array<string,mixed>>
 	 */
@@ -940,7 +945,7 @@ class WP_Agent_Chat_Run_Control {
 	 * The agents working on a session, and those whose turn comes after them.
 	 * The caller must have checked access to the session.
 	 *
-	 * @return array{active_agents:list<string>,next_agents:list<string>} Agent slugs, in order.
+	 * @return array{active_agents:list<string>,next_agents:list<string>,activity:list<array{agent:string,run_id:string,label:string}>,waiting_agents:list<array<string,mixed>>}
 	 */
 	public static function session_agents( string $session_id, ?WP_Agent_Workspace_Scope $workspace = null ): array {
 		return self::sessions_agents( array( $session_id ), $workspace )[ $session_id ];
@@ -951,25 +956,32 @@ class WP_Agent_Chat_Run_Control {
 	 * The caller must have checked access to the sessions.
 	 *
 	 * @param list<string> $session_ids Session IDs.
-	 * @return array<string,array{active_agents:list<string>,next_agents:list<string>}> By session ID.
+	 * @return array<string,array{active_agents:list<string>,next_agents:list<string>,activity:list<array{agent:string,run_id:string,label:string}>,waiting_agents:list<array<string,mixed>>}> By session ID.
 	 */
 	public static function sessions_agents( array $session_ids, ?WP_Agent_Workspace_Scope $workspace = null ): array {
-		$runs   = self::state( $workspace )['runs'];
+		$state = self::state( $workspace );
+		$waits = array();
+		foreach ( $state['waits'] ?? array() as $wait ) {
+			if ( self::wait_visible( $wait ) ) {
+				$waits[ self::string_value( $wait['session_id'] ?? '' ) ][] = array_intersect_key( $wait, array_flip( array( 'agent', 'wait_id', 'wake_at', 'reason' ) ) );
+			}
+		}
 		$agents = array();
 		foreach ( $session_ids as $session_id ) {
-			$agents[ $session_id ] = self::agents_in_runs( $runs, $session_id );
+			$agents[ $session_id ] = self::agents_in_runs( $state['runs'], $session_id ) + array( 'waiting_agents' => $waits[ $session_id ] ?? array() );
 		}
 		return $agents;
 	}
 
 	/**
 	 * @param array<string,array<string,mixed>> $runs Runs by ID.
-	 * @return array{active_agents:list<string>,next_agents:list<string>}
+	 * @return array{active_agents:list<string>,next_agents:list<string>,activity:list<array{agent:string,run_id:string,label:string}>}
 	 */
 	private static function agents_in_runs( array $runs, string $session_id ): array {
-		$active = array();
-		$next   = array();
-		foreach ( $runs as $run ) {
+		$active   = array();
+		$next     = array();
+		$activity = array();
+		foreach ( $runs as $run_id => $run ) {
 			$status = $run['status'] ?? null;
 			if ( ( $run['session_id'] ?? null ) !== $session_id || self::has_let_go( $status ) ) {
 				continue;
@@ -978,6 +990,13 @@ class WP_Agent_Chat_Run_Control {
 			// A paused run waits on a person, so its agent isn't working.
 			if ( in_array( $status, array( self::STATUS_RUNNING, self::STATUS_CANCELLING, self::STATUS_QUEUED ), true ) ) {
 				$active[] = self::string_value( $metadata['agent'] ?? '' );
+			}
+			if ( self::STATUS_RUNNING === $status && is_string( $run['_activity_label'] ?? null ) ) {
+				$activity[] = array(
+					'agent'  => self::run_agent( $run ),
+					'run_id' => (string) $run_id,
+					'label'  => $run['_activity_label'],
+				);
 			}
 			foreach ( is_array( $metadata['next_agents'] ?? null ) ? $metadata['next_agents'] : array() as $slug ) {
 				$next[] = self::string_value( $slug );
@@ -992,6 +1011,7 @@ class WP_Agent_Chat_Run_Control {
 		return array(
 			'active_agents' => $active,
 			'next_agents'   => array_values( array_diff( array_unique( array_filter( $next ) ), $active ) ),
+			'activity'      => $activity,
 		);
 	}
 
@@ -1258,7 +1278,7 @@ class WP_Agent_Chat_Run_Control {
 	/**
 	 * Select the latest question under the same lock that admits its answer.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
 	 * @param array<string,mixed> $run Target run.
 	 * @param array<string,mixed> $input Queue input.
 	 */
@@ -1509,7 +1529,7 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
 	 * @return array<string,mixed>|\WP_Error
 	 */
 	private static function send_run( array $state, string $run_id, string $token, string $agent ): array|\WP_Error {
@@ -1851,6 +1871,288 @@ class WP_Agent_Chat_Run_Control {
 		return is_array( $result ) ? self::publish_transition( $result, $workspace ) : new \WP_Error( 'agents_chat_run_atomic_unavailable', 'Atomic chat status transition returned an invalid result.' );
 	}
 
+	/** Update only the run-control row, without a heartbeat, event or transcript write. */
+	public static function set_activity( string $run_id, string $claim_token, ?string $label, ?WP_Agent_Workspace_Scope $workspace ): true|\WP_Error {
+		$label = self::display_line( $label );
+		try {
+			$result = self::commit_state(
+				static function ( array $state ) use ( $run_id, $claim_token, $label ): array {
+					$run = self::running_claim( $state, $run_id, $claim_token );
+					if ( is_wp_error( $run ) ) {
+						return array(
+							'state'  => $state,
+							'result' => $run,
+						);
+					}
+					if ( '' === $label ) {
+						unset( $state['runs'][ $run_id ]['_activity_label'] );
+					} elseif ( ( $run['_activity_label'] ?? null ) !== $label ) {
+						$state['runs'][ $run_id ]['_activity_label'] = $label;
+					}
+					return array(
+						'state'  => $state,
+						'result' => true,
+					);
+				},
+				$workspace,
+				false
+			);
+			return $result instanceof \WP_Error ? $result : true;
+		} catch ( \RuntimeException $error ) {
+			return self::atomic_unavailable( $error );
+		}
+	}
+
+	/**
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
+	 * @return array<string,mixed>|\WP_Error
+	 */
+	private static function running_claim( array $state, string $run_id, string $claim_token ): array|\WP_Error {
+		$run = self::claimed_run_from_state( $state, $run_id, $claim_token );
+		if ( is_wp_error( $run ) ) {
+			return $run;
+		}
+		if ( self::STATUS_RUNNING !== ( $run['status'] ?? null ) || ! empty( $run['_session_pending'] ) || ( isset( $run['_lease_until'] ) && self::int_value( $run['_lease_until'] ) <= time() ) ) {
+			return new \WP_Error( 'agents_chat_run_not_running', 'The run is not running.' );
+		}
+		return $run;
+	}
+
+	private static function display_line( ?string $text ): string {
+		return mb_substr( trim( preg_replace( '/[\p{Z}\p{Cc}]+/u', ' ', wp_strip_all_tags( $text ?? '' ) ) ?? '' ), 0, 160, 'UTF-8' );
+	}
+
+	private static function wait_key( string $session_id, string $agent ): string {
+		return hash( 'sha256', $session_id . "\0" . $agent );
+	}
+
+	/** @param array<string,mixed> $wait Stored wait. */
+	private static function wait_visible( array $wait ): bool {
+		return self::int_value( $wait['_expires'] ?? 0 ) > time();
+	}
+
+	/**
+	 * Set a wait from a running claim, or update/clear it using its own credential.
+	 * The agent's running turn replaces or clears an earlier wait, whose credential may be lost.
+	 *
+	 * @param array<string,mixed> $input Canonical ability input.
+	 * @return array{wait_id:?string,wait_token:?string}|\WP_Error
+	 */
+	public static function set_wait( array $input, ?WP_Agent_Workspace_Scope $workspace ): array|\WP_Error {
+		if ( ! array_key_exists( 'wake_at', $input ) ) {
+			return new \WP_Error( 'agents_chat_wait_invalid_time', 'wake_at is required.' );
+		}
+		$wake_at = $input['wake_at'];
+		$wake    = null;
+		if ( null !== $wake_at ) {
+			// Accept UTC ISO 8601, including the milliseconds emitted by Date.toISOString().
+			$wake = is_string( $wake_at ) && preg_match( '/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|\+00:00)$/D', $wake_at ) ? strtotime( $wake_at ) : false;
+			if ( ! is_string( $wake_at ) || false === $wake || ! checkdate( (int) substr( $wake_at, 5, 2 ), (int) substr( $wake_at, 8, 2 ), (int) substr( $wake_at, 0, 4 ) ) || substr( $wake_at, 11, 8 ) !== gmdate( 'H:i:s', $wake ) ) {
+				return new \WP_Error( 'agents_chat_wait_invalid_time', 'wake_at must be a UTC ISO 8601 timestamp or null.' );
+			}
+		}
+		$reason = self::display_line( self::string_value( $input['reason'] ?? '' ) );
+		return self::mutate_waits(
+			static function ( array $state ) use ( $input, $wake, $reason ): array {
+				$token = self::string_value( $input['wait_token'] ?? '' );
+				if ( isset( $input['wait_token'] ) ) {
+					$key  = self::wait_key( self::string_value( $input['session_id'] ?? '' ), self::string_value( $input['agent'] ?? '' ) );
+					$wait = self::authorized_wait( $state['waits'][ $key ] ?? array(), $token );
+					if ( is_wp_error( $wait ) ) {
+						return array(
+							'state'  => $state,
+							'result' => $wait,
+						);
+					}
+				} else {
+					$run_id = self::string_value( $input['run_id'] ?? '' );
+					$run    = self::running_claim( $state, $run_id, self::string_value( $input['claim_token'] ?? '' ) );
+					if ( is_wp_error( $run ) ) {
+						return array(
+							'state'  => $state,
+							'result' => $run,
+						);
+					}
+					$session_id = self::string_value( $run['session_id'] ?? '' );
+					$agent      = self::run_agent( $run );
+					$key        = self::wait_key( $session_id, $agent );
+					if ( '' === $agent || '' === $session_id ) {
+						return array(
+							'state'  => $state,
+							'result' => new \WP_Error( 'agents_chat_wait_unavailable', 'A wait requires a running conversation turn of an agent.' ),
+						);
+					}
+					$token = 'wait_claim_' . bin2hex( random_bytes( 32 ) );
+					$wait  = array(
+						'wait_id'     => self::generate_run_id( 'wait_' ),
+						'session_id' => $session_id,
+						'agent'      => $agent,
+						'run_id'     => $run_id,
+						'_owner'     => self::string_value( $run['_owner'] ?? '' ),
+						'_token'     => hash( 'sha256', $token ),
+					);
+				}
+				if ( null === $wake ) {
+					unset( $state['waits'][ $key ] );
+					return array(
+						'state'  => $state,
+						'result' => array(
+							'wait_id'     => null,
+							'wait_token' => null,
+						),
+					);
+				}
+				if ( $wake + self::WAIT_GRACE_SECONDS <= time() ) {
+					return array(
+						'state'  => $state,
+						'result' => new \WP_Error( 'agents_chat_wait_invalid_time', 'wake_at is past the wait grace period.' ),
+					);
+				}
+				$wait['wake_at']         = gmdate( 'Y-m-d\TH:i:s\Z', $wake );
+				$wait['reason']         = '' === $reason ? null : $reason;
+				$wait['_expires']       = $wake + self::WAIT_GRACE_SECONDS;
+				$state['waits'][ $key ] = $wait;
+				return array(
+					'state'  => $state,
+					'result' => array(
+						'wait_id'     => self::string_value( $wait['wait_id'] ),
+						'wait_token' => $token,
+					),
+				);
+			},
+			$workspace
+		);
+	}
+
+	/**
+	 * @param array<string,mixed> $wait Stored wait.
+	 * @return array<string,mixed>|\WP_Error
+	 */
+	private static function authorized_wait( array $wait, string $token ): array|\WP_Error {
+		if ( ! self::wait_visible( $wait ) || '' === $token || ! hash_equals( self::string_value( $wait['_token'] ?? '' ), hash( 'sha256', $token ) ) ) {
+			return new \WP_Error( 'agents_chat_wait_forbidden', 'The wait is unavailable to the presented wait credential.' );
+		}
+		return $wait;
+	}
+
+	/**
+	 * Queue a control for the original runtime. The caller must authorize sending.
+	 *
+	 * @param array{type:string,key:string} $owner Verified conversation owner.
+	 * @return array{accepted:bool}|\WP_Error
+	 */
+	public static function request_wait_control( string $session_id, string $agent, string $wait_id, string $action, string $request_id, array $owner, ?WP_Agent_Workspace_Scope $workspace ): array|\WP_Error {
+		if ( ! in_array( $action, array( 'wake_now', 'cancel' ), true ) || ! self::is_valid_run_id( $request_id ) ) {
+			return new \WP_Error( 'agents_chat_wait_invalid_control', 'A valid action and request_id are required.' );
+		}
+		$key    = self::wait_key( $session_id, $agent );
+		$result = self::mutate_waits(
+			static function ( array $state ) use ( $key, $owner, $wait_id, $action, $request_id ): array {
+				$wait = $state['waits'][ $key ] ?? array();
+				if ( ! self::wait_visible( $wait ) || ( $wait['wait_id'] ?? null ) !== $wait_id || ! self::owner_matches( $wait['_owner'] ?? null, $owner ) ) {
+					return array(
+						'state'  => $state,
+						'result' => new \WP_Error( 'agents_chat_wait_not_found', 'No matching wait was found.', array( 'status' => 404 ) ),
+					);
+				}
+				$requests = is_array( $wait['_requests'] ?? null ) ? $wait['_requests'] : array();
+				if ( isset( $requests[ $request_id ] ) ) {
+					$result = $requests[ $request_id ] === $action ? array() : new \WP_Error( 'agents_chat_wait_request_conflict', 'This request_id already identifies another action.' );
+					return array(
+						'state'  => $state,
+						'result' => $result,
+					);
+				}
+				if ( count( $requests ) >= self::MAX_WAIT_REQUESTS ) {
+					return array(
+						'state'  => $state,
+						'result' => new \WP_Error( 'agents_chat_wait_queue_full', 'This wait cannot accept more requests.' ),
+					);
+				}
+				$item                                = array(
+					'run_id'            => $wait['run_id'] ?? '',
+					'session_id'        => $wait['session_id'] ?? '',
+					'agent_slug'        => $wait['agent'] ?? '',
+					'wait_id'            => $wait_id,
+					'queued_message_id' => self::generate_run_id( 'wait_input_' ),
+					'request_id'        => $request_id,
+					'action'            => $action,
+				);
+				$state['waits'][ $key ]['_requests'] = array( $request_id => $action ) + $requests;
+				$state['waits'][ $key ]['_input']    = array_merge( is_array( $wait['_input'] ?? null ) ? $wait['_input'] : array(), array( $item ) );
+				return array(
+					'state'  => $state,
+					'result' => $item,
+				);
+			},
+			$workspace
+		);
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		if ( array() !== $result ) {
+			do_action( 'agents_chat_run_input_queued', $result, $workspace );
+		}
+		return array( 'accepted' => true );
+	}
+
+	/** Verify the independent wait credential without exposing it to readers. */
+	public static function verify_wait_claim( string $session_id, string $agent, string $token, ?WP_Agent_Workspace_Scope $workspace ): bool {
+		$key   = self::wait_key( $session_id, $agent );
+		$state = WP_Agent_Run_Control::state( self::OPTION_KEY, $workspace );
+		return ! is_wp_error( self::authorized_wait( $state['waits'][ $key ] ?? array(), $token ) );
+	}
+
+	/** @return array<string,mixed>|\WP_Error */
+	public static function claim_wait_input( string $session_id, string $agent, string $token, ?WP_Agent_Workspace_Scope $workspace ): array|\WP_Error {
+		$key = self::wait_key( $session_id, $agent );
+		return self::mutate_waits(
+			static function ( array $state ) use ( $key, $token ): array {
+				$wait = self::authorized_wait( $state['waits'][ $key ] ?? array(), $token );
+				if ( is_wp_error( $wait ) ) {
+					return array(
+						'state'  => $state,
+						'result' => $wait,
+					);
+				}
+				$items = is_array( $wait['_input'] ?? null ) ? array_values( $wait['_input'] ) : array();
+				unset( $state['waits'][ $key ]['_input'] );
+				return array(
+					'state'  => $state,
+					'result' => array(
+						'events' => $items,
+						'count'  => count( $items ),
+					),
+				);
+			},
+			$workspace
+		);
+	}
+
+	/**
+	 * @template TResult of array<string,mixed>
+	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>},result:TResult|\WP_Error} $mutation Wait mutation.
+	 * @return TResult|\WP_Error
+	 */
+	private static function mutate_waits( callable $mutation, ?WP_Agent_Workspace_Scope $workspace ): array|\WP_Error {
+		try {
+			$result = self::commit_state(
+				static function ( array $state ) use ( $mutation ): array {
+					$mutated = $mutation( self::prune_waits( $state ) );
+					if ( empty( $mutated['state']['waits'] ) ) {
+						unset( $mutated['state']['waits'] );
+					}
+					return $mutated;
+				},
+				$workspace,
+				false
+			);
+			return $result;
+		} catch ( \RuntimeException $error ) {
+			return self::atomic_unavailable( $error );
+		}
+	}
+
 	/**
 	 * Claim queued user input for a claimed run.
 	 *
@@ -1921,7 +2223,7 @@ class WP_Agent_Chat_Run_Control {
 	/**
 	 * Resolve the raw stored run for a presented claim token.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Stored state.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Stored state.
 	 * @return array<string,mixed>|\WP_Error Raw stored run.
 	 */
 	private static function claimed_run_from_state( array $state, string $run_id, string $claim_token ) {
@@ -2175,7 +2477,7 @@ class WP_Agent_Chat_Run_Control {
 		);
 	}
 
-	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} */
+	/** @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} */
 	private static function state( ?WP_Agent_Workspace_Scope $workspace = null ): array {
 		return self::expire_leases( WP_Agent_Run_Control::state( self::OPTION_KEY, $workspace ) );
 	}
@@ -2185,9 +2487,9 @@ class WP_Agent_Chat_Run_Control {
 	 * never holds its session. A suspended run waits on a person, not a runtime.
 	 * A run that waited too long for its agent ends as failed.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state
 	 * @param list<array<string,mixed>> $expired Receives each run ended here.
-	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
 	 */
 	private static function expire_leases( array $state, array &$expired = array() ): array {
 		$expired = array();
@@ -2202,7 +2504,7 @@ class WP_Agent_Chat_Run_Control {
 						'message' => $message,
 					),
 				) + ( is_array( $run['metadata'] ?? null ) ? $run['metadata'] : array() );
-				unset( $run['_continuation'], $run['_send_routing'] );
+				unset( $run['_continuation'], $run['_send_routing'], $run['_activity_label'] );
 				$state['runs'][ $run_id ] = $run;
 				$state                    = self::record_event( $state, (string) $run_id, 'run_finished', array( 'status' => $run['status'] ), $message );
 				$expired[]                = self::normalize_run( $run );
@@ -2213,7 +2515,7 @@ class WP_Agent_Chat_Run_Control {
 			}
 			$run['status']     = self::is_cancellation_requested( $run ) ? self::STATUS_CANCELLED : self::STATUS_INTERRUPTED;
 			$run['updated_at'] = gmdate( 'c', self::int_value( $run['_lease_until'] ) );
-			unset( $run['_send_routing'] );
+			unset( $run['_send_routing'], $run['_activity_label'] );
 			$run                      = self::normalize_cancellation_state( $run );
 			$state['runs'][ $run_id ] = $run;
 			$state                    = self::record_event( $state, (string) $run_id, 'run_finished', array( 'status' => $run['status'] ) );
@@ -2269,7 +2571,7 @@ class WP_Agent_Chat_Run_Control {
 
 	/**
 	 * @param array<string,mixed> $input Queue input.
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Stored state.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Stored state.
 	 * @return array{run_id:string,owner_fingerprint:string}|\WP_Error
 	 */
 	private static function queue_target_from_state( array $input, array $state, string $canonical_owner ) {
@@ -2309,9 +2611,9 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state
 	 * @param array<string,mixed> $metadata
-	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
 	 */
 	private static function record_event( array $state, string $run_id, string $type, array $metadata, string $message = '' ): array {
 		$events                     = array_values( $state['events'][ $run_id ] ?? array() );
@@ -2370,7 +2672,7 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:mixed} $mutation
+	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>},result:mixed} $mutation
 	 */
 	private static function mutate_state( callable $mutation, ?WP_Agent_Workspace_Scope $workspace, bool $allow_unowned_site_legacy ): mixed {
 		$expired  = array();
@@ -2378,7 +2680,7 @@ class WP_Agent_Chat_Run_Control {
 		$inner    = $mutation;
 		$ready    = array();
 		$mutation = static function ( array $state ) use ( $inner, &$expired, &$waiting, &$ready ): array {
-			/** @var array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state */
+			/** @var array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state */
 			$current = self::expire_leases( $state, $expired );
 			$waiting = array();
 			foreach ( array_column( $expired, 'run_id' ) as $run_id ) {
@@ -2406,7 +2708,9 @@ class WP_Agent_Chat_Run_Control {
 	}
 
 	/**
-	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>},result:mixed} $mutation
+	 * @template TResult
+	 * @param callable(array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}):array{state:array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>},result:TResult} $mutation
+	 * @return TResult
 	 */
 	private static function commit_state( callable $mutation, ?WP_Agent_Workspace_Scope $workspace, bool $allow_unowned_site_legacy ): mixed {
 		$store = WP_Agent_Run_Control::store();
@@ -2470,8 +2774,8 @@ class WP_Agent_Chat_Run_Control {
 	/**
 	 * Give turns taken out of the waiting queue time to reach their next claim.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
-	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
 	 */
 	private static function detach_waiting_turns( array $state, string $run_id ): array {
 		$items    = $state['runs'][ $run_id ]['_waiting_turns'] ?? null;
@@ -2529,8 +2833,8 @@ class WP_Agent_Chat_Run_Control {
 	/**
 	 * Expire handover holds, but not turns still attached to a busy run.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
-	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
 	 */
 	private static function expire_send_holds( array $state ): array {
 		$now = time();
@@ -2560,9 +2864,9 @@ class WP_Agent_Chat_Run_Control {
 	 * Claim a single return turn under the same lock that finishes target and sender runs.
 	 * Keep only transcript references, not target reply text, in the waiting turn.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state Run state.
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
 	 * @param list<array<string,mixed>> $ready Turns to start after commit.
-	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
 	 */
 	private static function ready_send_callbacks( array $state, array &$ready ): array {
 		$calls = array();
@@ -2665,10 +2969,11 @@ class WP_Agent_Chat_Run_Control {
 	 * Terminal runs are evicted by age and count together with their events,
 	 * and queued messages are dropped once their run is terminal or evicted.
 	 *
-	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>} $state
-	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>}
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
 	 */
 	private static function prune_state( array $state ): array {
+		$state  = self::prune_waits( $state );
 		$pinned = array();
 		foreach ( $state['runs'] as $id => $run ) {
 			foreach ( is_array( $run['_waiting_turns'] ?? null ) ? $run['_waiting_turns'] : array() as $item ) {
@@ -2737,6 +3042,22 @@ class WP_Agent_Chat_Run_Control {
 			}
 		}
 
+		return $state;
+	}
+
+	/**
+	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
+	 * @return array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>}
+	 */
+	private static function prune_waits( array $state ): array {
+		foreach ( $state['waits'] ?? array() as $key => $wait ) {
+			if ( ! self::wait_visible( $wait ) ) {
+				unset( $state['waits'][ $key ] );
+			}
+		}
+		if ( empty( $state['waits'] ) ) {
+			unset( $state['waits'] );
+		}
 		return $state;
 	}
 

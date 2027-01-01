@@ -541,7 +541,7 @@ foreach ( array( '2026-01-02T12:00:00Z' => array( 'latest' ), '2026-01-02T13:00:
 }
 $filtered = $list( array( 'contextId' => 'latest', 'historyLength' => 3 ) )['result'];
 $task     = $filtered['tasks'][0];
-agents_api_smoke_assert_equals( array( 1, 'latest', 'completed', '2026-01-02T12:00:00+00:00', array( 'title' => null, 'source' => 'studio', 'messageCount' => 4, 'activeAgents' => array(), 'nextAgents' => array() ) ), array( $filtered['totalSize'], $task['contextId'], $task['status']['state'], $task['status']['timestamp'], $task['metadata'] ), 'ListTasks filters and projects the session summary', $failures, $passes );
+agents_api_smoke_assert_equals( array( 1, 'latest', 'completed', '2026-01-02T12:00:00+00:00', array( 'title' => null, 'source' => 'studio', 'messageCount' => 4, 'activeAgents' => array(), 'nextAgents' => array(), 'waitingAgents' => array(), 'activity' => array() ) ), array( $filtered['totalSize'], $task['contextId'], $task['status']['state'], $task['status']['timestamp'], $task['metadata'] ), 'ListTasks filters and projects the session summary', $failures, $passes );
 agents_api_smoke_assert_equals( array( array( 'agent', 'user', 'agent' ), array( '1', '2', 'm-4' ), 'Latest question', array( 'author' => 'Reader', 'createdAt' => '2026-01-02T12:00:00+00:00' ) ), array( array_column( $task['history'], 'role' ), array_column( $task['history'], 'messageId' ), $task['history'][1]['parts'][0]['text'], (array) $task['history'][1]['metadata'] ), 'ListTasks returns the transcript tail with A2A roles and message metadata', $failures, $passes );
 agents_api_smoke_assert_equals( array( 'agent' => 'support-agent' ), (array) $task['history'][2]['metadata'], 'ListTasks names the agent that wrote each agent message', $failures, $passes );
 $joined = $list( array( 'contextId' => 'wrong-agent', 'historyLength' => 1 ) )['result'];
@@ -598,7 +598,7 @@ if ( extension_loaded( 'pdo_sqlite' ) ) {
 	agents_api_smoke_assert_equals( $expected_channel, $tasks['another-discord-thread']['metadata']['channel'] ?? null, 'ListTasks projects the same channel for another thread', $failures, $passes );
 	$parent_reads = array_filter( $GLOBALS['wpdb']->reads, static fn( string $sql ): bool => str_contains( $sql, 'WHERE c.id IN (' . $server['id'] . ')' ) );
 	agents_api_smoke_assert_equals( 1, count( $parent_reads ), 'ListTasks resolves a shared parent only once per request', $failures, $passes );
-	agents_api_smoke_assert_equals( array( 'title' => null, 'source' => 'studio', 'messageCount' => 4 ), $tasks['latest']['metadata'] ?? null, 'ListTasks leaves user-owned task metadata unchanged', $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'title' => null, 'source' => 'studio', 'messageCount' => 4, 'activeAgents' => array(), 'nextAgents' => array(), 'waitingAgents' => array(), 'activity' => array() ), $tasks['latest']['metadata'] ?? null, 'ListTasks projects working state for user-owned tasks', $failures, $passes );
 	$thread = $list( array( 'contextId' => 'discord-thread' ) )['result']['tasks'][0] ?? null;
 	agents_api_smoke_assert_equals( $expected_channel, $thread['metadata']['channel'] ?? null, 'ListTasks projects channel metadata when filtering by context ID', $failures, $passes );
 

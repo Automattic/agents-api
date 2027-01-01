@@ -264,6 +264,47 @@ order. Everyone who can read the conversation gets both, so an app can show who
 is working whoever asked. An agent that waits for an approval, a tool result or
 its own computer isn't active.
 
+#### Waits and activity
+
+Conversation reads return `session.waiting_agents` and `session.activity`.
+A2A `GetTask` and `ListTasks` put the same arrays in `metadata.waitingAgents`
+and `metadata.activity`. A wait is `{ agent, wait_id, wake_at, reason }`; an
+activity line is `{ agent, run_id, label }`. Only people and agents with read
+access to the conversation can see them. Render `reason` and `label` as plain
+text: Agents API strips tags, collapses line breaks and whitespace, and keeps
+at most 160 characters. Neither field is a transcript message.
+
+- **Set a wait:** Call `agents/set-chat-wait` with `run_id`, `claim_token`,
+  `wake_at` (an ISO 8601 UTC timestamp, such as `Date.toISOString()`), and an
+  optional `reason`. Save the returned `wait_token` privately. There is one
+  wait per agent in a conversation; a later running turn of the same
+  agent replaces or clears it with its own claim, which also ends the old token.
+  Change it with `session_id`, `agent`, `wait_token`, and the new `wake_at` and
+  `reason` (omitting `reason` clears it). Pass `wake_at: null` to clear the wait.
+  This credential cannot write the run or transcript. Use the same `workspace`
+  on all calls if the run used an explicit one.
+- **Check now and Cancel:** The client calls `agents/request-chat-wait` with
+  `session_id`, `agent`, `wait_id`, `action` (`wake_now` or `cancel`), and a
+  unique `request_id` (for example, a UUID). Reuse the ID on retry: the same
+  request queues one event and emits one `agents_chat_run_input_queued`
+  notification after commit. The caller must be able to read and send to the
+  agent in the conversation. The notification carries the original `run_id`,
+  `session_id`, `agent_slug`, `queued_message_id`, `wait_id`, `request_id` and
+  `action`; it carries no credential. The original runtime uses `session_id`,
+  `agent`, and `wait_token` with `agents/claim-chat-run-input` to atomically
+  drain `{ events, count }`, even after that run is gone. The notification is
+  a wake-up hint; runtimes can also poll the queue. There is no automatic
+  redelivery of a claimed event.
+- **Wait lifetime:** Setting a wait does not suspend a run or block the next
+  turn. New messages and wait controls do not clear it; the runtime decides
+  when to clear it. Agents API does not schedule the wake. A wait and its
+  controls expire five minutes after `wake_at` if the runtime hasn't cleared
+  or rescheduled it. A wait accepts up to 100 distinct control requests.
+- **Activity:** Send a short public label to
+  `agents/set-chat-run-activity` with `run_id` and `claim_token`. Pass `null`
+  to clear it. Each update replaces the previous line; unchanged labels do
+  not write state. The line disappears when the run stops running.
+
 Poll `agents/list-mentions` as a signed-in WordPress user to get mentions of
 that user, newest first. Pass `limit` (default 20, maximum 100) and optionally
 `after_gmt` (`Y-m-d H:i:s`, UTC) to return only mentions strictly newer than that
