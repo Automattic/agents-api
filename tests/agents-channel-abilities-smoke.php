@@ -582,6 +582,7 @@ $assert( array( array( 'bot-a', 'bot-b' ), array() ), $working(), 'both tagged a
 $assert( true, $run( 'chat', $chat + array( 'message' => 'one more for B', 'mentions' => array( $mention( 'bot-b' ) ) ) )['queued'] ?? false, 'a second message for B waits for B' );
 $queue = false;
 $write = static fn ( array $turn, string $ability, array $fields ) => $run( $ability, array( 'run_id' => $turn['run_id'], 'claim_token' => $turn['_agents_run_claim_token'] ) + $fields );
+$assert( 0, $write( $pair['bot-a'], 'claim-chat-run-input', array() )['count'] ?? null, 'A cannot take a message the response policy sent only to B' );
 $draft = $write( $pair['bot-a'], 'append-chat-run-messages', array( 'messages' => array( array( 'role' => 'assistant', 'content' => 'Draft from A' ) ) ) )['messages'][0]['id'];
 $write( $pair['bot-b'], 'append-chat-run-messages', array( 'messages' => array( array( 'role' => 'assistant', 'content' => 'Answer from B' ) ) ) );
 $write( $pair['bot-a'], 'update-chat-run-message', array( 'message_id' => $draft, 'message' => array( 'role' => 'assistant', 'content' => 'Answer from A' ) ) );
@@ -635,6 +636,7 @@ $run( 'chat', $chat + array( 'message' => 'C is busy', 'mentions' => array( $men
 $busy = $held['bot-c'];
 $parts = $split( array( 'bot-b', 'bot-c' ) );
 $ends( $parts['bot-b'], array( 'bot-a' ) );
+$assert( 0, $write( $busy, 'claim-chat-run-input', array() )['count'] ?? null, 'a waiting call between agents is not offered as user input' );
 $ends( $busy, array() );
 $assert( array( 'bot-a', 'bot-b', 'bot-c' ), $called, 'A also waits for an agent that was busy when it called on it' );
 $ends( $held['bot-c'], array( 'bot-a' ) );
@@ -672,6 +674,62 @@ $assert( array( array( 'bot-a' ), array( array( 'bot-a' ), array( 'bot-b' ) ) ),
 $queue = false;
 $write( $claim, 'set-chat-run-status', array( 'status' => 'completed' ) );
 $assert( array( 'bot-a', 'bot-b' ), $called, 'B follows A' );
+
+foreach ( array( 'claim first', 'do not claim', 'finish first' ) as $mode ) {
+	$called = array();
+	$queue  = true;
+	$run( 'chat', $chat + array( 'message' => 'start ' . $mode ) );
+	$active = $claim;
+	$wake   = array();
+	$on_input = static function ( array $event ) use ( &$wake ): void {
+		$wake[] = $event;
+	};
+	add_action( 'agents_chat_run_input_queued', $on_input );
+	$attachment = array( 'url' => 'https://example.test/correction.txt', 'name' => 'correction.txt' );
+	$correction = $chat + array( 'message' => 'First correction', 'attachments' => array( $attachment ), 'run_id' => 'correction-' . str_replace( ' ', '-', $mode ) );
+	$run( 'chat', $correction );
+	$run( 'chat', $chat + array( 'message' => 'Second correction' ) );
+	remove_filter( 'agents_chat_run_input_queued', $on_input );
+	$saved = array_slice( WP_Agent_Conversation_Sessions::get_store()->get_session( $routed['session_id'] )['messages'], -2 );
+	$expected_wake = array_map( static fn ( array $message ): array => array(
+		'run_id'            => $active['run_id'],
+		'session_id'        => $active['session_id'],
+		'agent_slug'        => 'bot-a',
+		'queued_message_id' => $message['id'],
+	), $saved );
+	$assert( $expected_wake, $wake, $mode . ': one payload-free wake per saved message; B waits behind A' );
+	$assert( array( 'bot-a' ), $called, $mode . ': no second turn starts while A holds its run' );
+	$assert( 'permission_denied', $run( 'claim-chat-run-input', array( 'run_id' => $active['run_id'], 'claim_token' => 'wrong' ) ), $mode . ': wrong claim cannot consume input' );
+
+	if ( 'claim first' === $mode ) {
+		$deny = static fn ( $allowed, array $input ) => 'bot-a' === ( $input['agent'] ?? null ) ? false : $allowed;
+		add_filter( 'agents_chat_permission', $deny, 10, 2 );
+		$assert( 0, $write( $active, 'claim-chat-run-input', array() )['count'] ?? null, 'input is not disclosed when the sender loses chat access' );
+		remove_filter( 'agents_chat_permission', $deny );
+		$taken    = $write( $active, 'claim-chat-run-input', array() );
+		$messages = $taken['messages'] ?? array();
+		$assert( array( 2, array( 'First correction', 'Second correction' ), array( '1', '1' ), array_column( $saved, 'id' ), array( $attachment ) ), array( $taken['count'] ?? null, array_column( $messages, 'message' ), array_column( $messages, 'author_id' ), array_column( $messages, 'message_id' ), $messages[0]['attachments'] ?? null ), 'claim returns saved user messages in order, with author, ID, and files' );
+		$assert( 0, $write( $active, 'claim-chat-run-input', array() )['count'] ?? null, 'the runtime cannot take an input twice' );
+		$assert( 'agents_chat_run_already_started', $run( 'chat', $correction ), 'replaying a claimed message cannot start or queue its turn again' );
+	}
+	$late = null;
+	$on_terminal = static function ( array $ended ) use ( $active, $write, &$late ): void {
+		if ( $active['run_id'] === $ended['run_id'] ) {
+			$late = $write( $active, 'claim-chat-run-input', array() );
+		}
+	};
+	if ( 'finish first' === $mode ) {
+		// Compete after the terminal state commits, before waiting turns dispatch.
+		add_action( 'agents_chat_run_terminal', $on_terminal );
+	}
+	$queue = false;
+	$write( $active, 'set-chat-run-status', array( 'status' => 'completed' ) );
+	remove_filter( 'agents_chat_run_terminal', $on_terminal );
+	if ( 'finish first' === $mode ) {
+		$assert( array( 'completed', 0 ), array( $late['status'] ?? null, $late['count'] ?? null ), 'a claim racing completion cannot take a message already released to routing' );
+	}
+	$assert( 'claim first' === $mode ? array( 'bot-a', 'bot-b', 'bot-b' ) : array( 'bot-a', 'bot-b', 'bot-a', 'bot-b' ), $called, $mode . ': B keeps its turn and only unclaimed input starts another turn for A' );
+}
 $run( 'update-member', $routed_scope + array( 'operation' => 'set', 'member' => 'agent:bot-b', 'policy' => array( 'respond' => 'mention' ) ) );
 
 $called = array();

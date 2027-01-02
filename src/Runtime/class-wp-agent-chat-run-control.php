@@ -14,6 +14,10 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Transcript_Visibility;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
+use function AgentsAPI\AI\Connectors\agents_chat_waiting_input_allowed;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_row_owner;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_sessions_session_matches_workspace;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -311,6 +315,15 @@ class WP_Agent_Chat_Run_Control {
 			$result = self::mutate_state(
 				static function ( array $state ) use ( $run_id, $session_id, $metadata, $canonical_owner, $claim_token, $lease, $pending, $cap, $defer ): array {
 					$existing = $state['runs'][ $run_id ] ?? null;
+					foreach ( $state['runs'] as $other ) {
+						$released = is_array( $other['_released_turns'] ?? null ) ? $other['_released_turns'] : array();
+						if ( is_array( $released[ $run_id ] ?? null ) && ! empty( $released[ $run_id ]['input_claimed'] ) ) {
+							return array(
+								'state'  => $state,
+								'result' => new \WP_Error( 'agents_chat_run_already_started', 'The run_id has already been claimed as chat run input.' ),
+							);
+						}
+					}
 					if ( is_array( $existing ) && ! self::fingerprint_matches( $existing['_owner'] ?? null, $canonical_owner ) ) {
 						return array(
 							'state'  => $state,
@@ -472,6 +485,11 @@ class WP_Agent_Chat_Run_Control {
 		if ( null !== $publish && ( ! is_wp_error( $result ) || isset( $pending['target'] ) ) ) {
 			$publish();
 		}
+		if ( is_array( $result ) && is_array( $result['_input_queued'] ?? null ) ) {
+			$event = $result['_input_queued'];
+			unset( $result['_input_queued'] );
+			self::publish_input_queued( $event, $workspace );
+		}
 		if ( $result instanceof \WP_Error ) {
 			return $result;
 		}
@@ -483,7 +501,7 @@ class WP_Agent_Chat_Run_Control {
 
 	/**
 	 * Append under the run-state lock so completion cannot overtake admission.
-	 * A waiting turn is private to the run it waits for, not interactive run input.
+	 * Only a routed user message for the blocking run's own agent can wake it.
 	 * A message that starts no turn is only appended.
 	 *
 	 * @param array{runs:array<string,array<string,mixed>>,queues:array<string,array<int,array<string,mixed>>>,events:array<string,array<int,array<string,mixed>>>,waits?:array<string,array<string,mixed>>} $state Run state.
@@ -513,12 +531,21 @@ class WP_Agent_Chat_Run_Control {
 					$state['runs'][ $origin ]['_send_waiting'] = $waiting;
 				}
 			}
-			$result = array(
+			$result     = array(
 				'session_id'       => $session_id,
 				'queued'           => true,
 				'message_appended' => true,
 				'responders'       => array(),
 			);
+			$message_id = null === $entry ? '' : self::waiting_input_id( $entry, $run );
+			if ( '' !== $message_id ) {
+				$result['_input_queued'] = array(
+					'run_id'            => $active,
+					'session_id'        => $session_id,
+					'agent_slug'        => self::run_agent( $run ),
+					'queued_message_id' => $message_id,
+				);
+			}
 		}
 		return array(
 			'state'  => $state,
@@ -801,13 +828,13 @@ class WP_Agent_Chat_Run_Control {
 		foreach ( $runs as $run ) {
 			$waiting  = is_array( $run['_waiting_turns'] ?? null ) ? $run['_waiting_turns'] : array();
 			$released = is_array( $run['_released_turns'] ?? null ) ? $run['_released_turns'] : array();
-			if ( is_array( $waiting[ $run_id ] ?? null ) ) {
+			if ( is_array( $waiting[ $run_id ] ?? null ) && empty( $waiting[ $run_id ]['input_claimed'] ) ) {
 				$metadata = self::waiting_turn_metadata( $waiting[ $run_id ] );
 			} elseif ( is_array( $released[ $run_id ] ?? null ) ) {
 				$metadata = is_array( $released[ $run_id ]['metadata'] ?? null ) ? $released[ $run_id ]['metadata'] : array();
 				$next     = self::string_value( $released[ $run_id ]['run_id'] ?? null );
-				// Only a later message's run can answer this one, so this ends.
-				$answer = $next === $run_id ? null : self::answering_run( $runs, $next );
+				// A claimed input points directly to the run that took it. Other aliases point forward to a later message.
+				$answer = ! empty( $released[ $run_id ]['input_claimed'] ) ? $run : ( $next === $run_id ? null : self::answering_run( $runs, $next ) );
 				if ( null !== $answer ) {
 					$answer['metadata'] = $metadata + ( is_array( $answer['metadata'] ?? null ) ? $answer['metadata'] : array() );
 					return $answer;
@@ -1252,6 +1279,17 @@ class WP_Agent_Chat_Run_Control {
 			$publish();
 		}
 		$queued = self::normalize_run( WP_Agent_Run_Control::string_keyed_array( $result ) );
+		self::publish_input_queued( array(
+			'run_id'            => $queued['run_id'],
+			'session_id'        => $queued['session_id'],
+			'agent_slug'        => $agent_slug,
+			'queued_message_id' => $queued['queued_message_id'],
+		) );
+		return $queued;
+	}
+
+	/** @param array<mixed> $event Queued input identifiers only. */
+	private static function publish_input_queued( array $event, ?WP_Agent_Workspace_Scope $workspace = null ): void {
 		try {
 			/**
 			 * Fires once after a message or an answer is queued for a running chat run.
@@ -1262,17 +1300,15 @@ class WP_Agent_Chat_Run_Control {
 			 *
 			 * @param array $event run_id, session_id, agent_slug (the run's agent), and queued_message_id.
 			 */
-			do_action( 'agents_chat_run_input_queued', array(
-				'run_id'            => $queued['run_id'],
-				'session_id'        => $queued['session_id'],
-				'agent_slug'        => $agent_slug,
-				'queued_message_id' => $queued['queued_message_id'],
-			) );
+			if ( null === $workspace ) {
+				do_action( 'agents_chat_run_input_queued', $event );
+			} else {
+				do_action( 'agents_chat_run_input_queued', $event, $workspace );
+			}
 		} catch ( \Throwable $error ) {
 			// The message is queued, whatever a listener does.
 			unset( $error );
 		}
-		return $queued;
 	}
 
 	/**
@@ -2158,8 +2194,8 @@ class WP_Agent_Chat_Run_Control {
 	 *
 	 * Interactive turns (for example `input_required`) are answered by clients
 	 * through `agents/queue-chat-message`; this drains those answers for the
-	 * runtime holding the run claim. Only items queued for this run by its own
-	 * conversation owner are returned.
+	 * runtime holding the run claim, along with routed user messages that would
+	 * otherwise start a new turn for this agent.
 	 *
 	 * @param string $run_id      Run ID.
 	 * @param string $claim_token Presented run claim token.
@@ -2169,7 +2205,7 @@ class WP_Agent_Chat_Run_Control {
 		$allow_legacy = null === $workspace && ( ! class_exists( '\wpdb' ) || self::run_is_unowned( $run_id, $workspace ) );
 		try {
 			$result = self::mutate_state(
-				static function ( array $state ) use ( $run_id, $claim_token ): array {
+				static function ( array $state ) use ( $run_id, $claim_token, $workspace ): array {
 					$run = self::claimed_run_from_state( $state, $run_id, $claim_token );
 					if ( $run instanceof \WP_Error ) {
 						return array(
@@ -2199,6 +2235,9 @@ class WP_Agent_Chat_Run_Control {
 						$state['queues'][ $session_id ] = $remaining;
 					}
 
+					$waiting                  = self::claim_waiting_messages( $run, $workspace );
+					$state['runs'][ $run_id ] = $waiting['run'];
+					$claimed                  = array_merge( $claimed, $waiting['messages'] );
 					return array(
 						'state'  => $state,
 						'result' => self::claimed_run_view( $run ) + array(
@@ -2218,6 +2257,104 @@ class WP_Agent_Chat_Run_Control {
 			return $result;
 		}
 		return is_array( $result ) ? WP_Agent_Run_Control::string_keyed_array( $result ) : new \WP_Error( 'agents_chat_run_atomic_unavailable', 'Atomic chat input claim returned an invalid result.' );
+	}
+
+	/**
+	 * Identify a routed user message the blocking run can take as input.
+	 * One the agent still has to judge needs its own turn.
+	 *
+	 * @param array<mixed>        $item Waiting turn.
+	 * @param array<string,mixed> $run  Blocking run.
+	 */
+	private static function waiting_input_id( array $item, array $run ): string {
+		$input = is_array( $item['input'] ?? null ) ? $item['input'] : array();
+		$turn  = is_array( $item['turn'] ?? null ) ? $item['turn'] : array();
+		$agent = self::run_agent( $run );
+		if ( ! empty( $item['input_claimed'] ) || self::has_let_go( $run['status'] ?? null ) || self::is_cancellation_requested( $run ) || '' === $agent || ( $turn['agent_slug'] ?? null ) !== $agent
+			|| ! empty( $turn['judge'] ) || 0 !== ( $turn['depth'] ?? null ) || isset( $input['_agents_send_origin'] ) || isset( $input['_agents_send_callback_for'] ) ) {
+			return '';
+		}
+		return self::string_value( $input['_agents_chat_input_id'] ?? null );
+	}
+
+	/**
+	 * Resolve the payload before consuming anything. Both marking the head and
+	 * keeping the other responders are part of the run-state mutation.
+	 *
+	 * @param array<string,mixed> $run Claimed run.
+	 * @return array{run:array<string,mixed>,messages:list<array<string,mixed>>}
+	 */
+	private static function claim_waiting_messages( array $run, ?WP_Agent_Workspace_Scope $workspace ): array {
+		$items = is_array( $run['_waiting_turns'] ?? null ) ? $run['_waiting_turns'] : array();
+		$ids   = array();
+		foreach ( $items as $id => $item ) {
+			$message_id = is_array( $item ) ? self::waiting_input_id( $item, $run ) : '';
+			if ( '' !== $message_id ) {
+				$ids[ $id ] = $message_id;
+			}
+		}
+		$result = array(
+			'run'      => $run,
+			'messages' => array(),
+		);
+		if ( array() === $ids ) {
+			return $result;
+		}
+
+		$session_id = self::string_value( $run['session_id'] ?? '' );
+		$store      = WP_Agent_Conversation_Sessions::get_store();
+		$session    = $store?->get_session( $session_id );
+		$owner      = null === $session ? null : agents_conversation_sessions_row_owner( $session );
+		$scope      = $workspace ?? WP_Agent_Workspace_Scope::from_parts( 'site', function_exists( 'get_current_blog_id' ) ? (string) get_current_blog_id() : 'default' );
+		if ( null === $session || ( $session['session_id'] ?? null ) !== $session_id || null === $owner
+			|| ! self::fingerprint_matches( $run['_owner'] ?? null, self::owner_fingerprint( $owner ) ) || ! agents_conversation_sessions_session_matches_workspace( $session, $scope ) ) {
+			return $result;
+		}
+		$messages = array();
+		foreach ( is_array( $session['messages'] ?? null ) ? $session['messages'] : array() as $message ) {
+			if ( is_array( $message ) && 'user' === ( $message['role'] ?? null ) && ! WP_Agent_Transcript_Visibility::is_tool_step( $message ) && is_string( $message['id'] ?? null ) ) {
+				$messages[ $message['id'] ] = $message;
+			}
+		}
+		$agent    = self::run_agent( $run );
+		$run_id   = self::string_value( $run['run_id'] ?? '' );
+		$released = is_array( $run['_released_turns'] ?? null ) ? $run['_released_turns'] : array();
+		foreach ( $ids as $id => $message_id ) {
+			$item     = $items[ $id ];
+			$message  = $messages[ $message_id ] ?? null;
+			$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+			if ( ! is_array( $item ) || null === $message || ( $metadata['_agents_chat_ingress_id'] ?? null ) !== $message_id
+				|| ! agents_chat_waiting_input_allowed( $item, $agent, $owner, $session ) ) {
+				continue;
+			}
+			$result['messages'][] = array(
+				'queued_message_id'   => $message_id,
+				'message_id'          => $message_id,
+				'run_id'              => $run_id,
+				'session_id'          => $session_id,
+				'agent'               => $agent,
+				'message'             => self::string_value( $message['content'] ?? '' ),
+				'attachments'         => WP_Agent_Message::url_attachments( $message['attachments'] ?? null ),
+				'author_id'           => self::string_value( $metadata['author_id'] ?? '' ),
+				'author_display_name' => self::string_value( $metadata['author_display_name'] ?? '' ),
+				'created_at'          => self::string_value( $message['created_at'] ?? '' ),
+			);
+			$released[ $id ]      = array(
+				'run_id'        => $run_id,
+				'metadata'      => self::waiting_turn_metadata( $item ),
+				'input_claimed' => true,
+			);
+			if ( empty( $item['turns'] ) ) {
+				unset( $items[ $id ] );
+			} else {
+				$items[ $id ] = array( 'input_claimed' => true ) + $item;
+			}
+		}
+		if ( array() !== $result['messages'] ) {
+			$result['run']['_waiting_turns']  = $items;
+			$result['run']['_released_turns'] = $released;
+		}
+		return $result;
 	}
 
 	/**
@@ -2791,7 +2928,7 @@ class WP_Agent_Chat_Run_Control {
 			if ( is_array( $state['runs'][ $origin ]['_send_waiting'] ?? null ) && isset( $state['runs'][ $origin ]['_send_waiting'][ $id ] ) ) {
 				$state['runs'][ $origin ]['_send_waiting'][ $id ] = time() + self::SEND_HOLD_SECONDS;
 			}
-			if ( is_array( $item ) && '' === $callback && '' === $origin ) {
+			if ( is_array( $item ) && empty( $item['input_claimed'] ) && '' === $callback && '' === $origin ) {
 				$metadata        = self::waiting_turn_metadata( $item );
 				$released[ $id ] = array(
 					'metadata' => $metadata,

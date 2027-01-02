@@ -98,7 +98,7 @@ section without the options, and `WP_Agent_Ability_Dispatcher::dispatch_for_mode
 binds the abilities the agent calls to that turn. Return only a claim the host was
 handed, never one from ability input. Agents API checks it against the run.
 
-In a routed conversation, a message for a busy agent is appended at once and its turn starts when that agent's run ends or starts waiting for its agent, including after cancellation. Ordinary messages waiting for the same agent are answered in one turn. Send work and callbacks keep their own routing context. If every selected agent is busy, `agents/chat` returns `session_id`, `queued: true`, `message_appended: true`, and an empty `responders` list, with no `reply` or new `run_id`. Synchronous REST and JSON-RPC return HTTP 202; JSON-RPC puts the receipt flags in the submitted Task's metadata. If some of them could start, `responders` lists those.
+In a routed conversation, a message for a busy agent is appended at once. Unless the runtime [claims it as input](#queued-run-input), its turn starts when that agent's run ends or starts waiting for its agent, including after cancellation. Ordinary unclaimed messages waiting for the same agent are answered in one turn. Send work and callbacks keep their own routing context. If every selected agent is busy, `agents/chat` returns `session_id`, `queued: true`, `message_appended: true`, and an empty `responders` list, with no `reply` or new `run_id`. Synchronous REST and JSON-RPC return HTTP 202; JSON-RPC puts the receipt flags in the submitted Task's metadata. If some of them could start, `responders` lists those.
 
 Waiting turns are separate from `agents/queue-chat-message`, which sends input to one active run. Use `agents_chat_pending_message_limit` to change how many turns can wait for one run (default 20). A full queue, and a second message to a busy agent in a session that isn't routed, return `409 agents_chat_run_session_busy`.
 
@@ -237,7 +237,7 @@ These runs have a lease (`lease_seconds`, 900 by default). Each `agents/set-chat
 | `agents/update-chat-run-message` | Replace one previously appended message by its stable `id`, so streamed text is edited in place. |
 | `agents/append-chat-run-events` | Append lifecycle events to the same event stream served by `agents/list-chat-run-events`. |
 | `agents/set-chat-run-status` | Transition run status (`running` → `completed`/`failed`/`cancelled`, a suspended status such as `approval_required`, or [`waiting_for_agent`](#agents-that-cant-be-reached)). The response always carries `cancelled`, so a status heartbeat doubles as cancellation observation. An optional `reply` is the text the run's A2A task returns. |
-| `agents/claim-chat-run-input` | Drain queued user answers (for example to an `input_required` message) submitted through `agents/queue-chat-message`. |
+| `agents/claim-chat-run-input` | Drain queued user answers and take routed user messages waiting to start a turn for the claimed run's agent. |
 
 Authorization is bound to the run claim: the presented `claim_token` must match the token stored when the run was reserved, so a runtime can only write runs it claimed, for sessions it was handed. A client-supplied `principal` or `session_owner` never grants write access, and the permission callbacks never consult the current user's capabilities. Hosts can veto (never widen) the decision with the `agents_chat_run_write_claim_permission` filter.
 
@@ -282,7 +282,11 @@ The action fires once per successful commit, so one chat turn usually fires it f
 
 ### Queued run input
 
-Listen to `agents_chat_run_input_queued` to wake the runtime that claimed a run when someone sends it a message or answers its question. It takes one argument with `run_id`, `session_id`, `agent_slug` (the run's agent), and `queued_message_id`, and fires once after the input is queued. It has no message text; the runtime reads the input with `agents/claim-chat-run-input`. Answers always use the built-in queue, so `wp_agent_chat_message_queue_handler` doesn't run for them.
+Listen to `agents_chat_run_input_queued` to wake the runtime when a routed user message starts waiting for its agent or someone answers its question. The action fires after the input is committed and carries only `run_id`, `session_id`, `agent_slug`, and `queued_message_id`. For routed input in an explicit workspace, a second argument carries the workspace scope. Answers always use the built-in queue, so `wp_agent_chat_message_queue_handler` doesn't run for them.
+
+To take input at the next step of a run, call `agents/claim-chat-run-input` with its `run_id`, `claim_token`, and the same `workspace` if explicit. The `messages` list contains queued answers as before, followed by eligible routed messages in arrival order. A routed message has `message_id` (its saved transcript ID, also used as `queued_message_id`), `message` (text), `author_id`, `author_display_name`, and `attachments` (saved HTTP(S) references, not inline data). It is already in the transcript; don't append it again. Only messages routed to this agent in this session can be taken, with the sender's normal access checks. Calls between agents, tool continuations, and messages the agent still has to judge aren't offered.
+
+Claiming is opt-in. Each routed message taken by the runtime replaces only that agent's waiting turn; other responders still run. If the run ends before the claim, or the runtime never calls the ability, the message follows the usual waiting-turn path. The wake action is a hint: it does not reserve or consume anything, and runtimes can also poll without listening.
 
 Listeners run in the request that saved the messages, so hand slow work to a background job. An exception in a listener is swallowed and doesn't affect the save. Code that writes to a conversation store directly, instead of through the abilities or the chat runtime, doesn't fire the action.
 
