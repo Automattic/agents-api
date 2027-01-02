@@ -622,7 +622,7 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 | `agents/search-conversation-sessions` | Search messages and session titles across readable conversations in the requested workspace. |
 | `agents/get-conversation-session` | Read one session owned by the current principal. |
 | `agents/create-conversation-session` | Create an empty session for the current principal. |
-| `agents/update-conversation-session-title` | Update the stored display title. |
+| `agents/update-conversation-session-title` | Update the stored display title. People can rename a thread in a native channel if they can post in it, including through site-team access or thread membership. External channels still require participation, and people cannot rename direct conversations. Agent-token permissions are unchanged. |
 | `agents/delete-conversation-session` | Idempotently delete the session. |
 | `agents/upload-file` | Save a file to the Media Library as the signed-in user with `upload_files` and return attachment metadata and a URL accessible to anyone who has it. See [External Clients](external-clients.md#upload-a-conversation-file). |
 

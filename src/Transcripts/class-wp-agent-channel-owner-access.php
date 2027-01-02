@@ -66,7 +66,8 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 	}
 
 	/**
-	 * Preserve pre-membership title permissions for recorders and observed participants.
+	 * Keep the append rule for agent tokens and for people in native channels.
+	 * People cannot rename direct conversations, and external channels require participation.
 	 *
 	 * @param array{type:string,key:string} $owner Owner identity.
 	 * @param array<string,mixed>|null $session Stored session.
@@ -78,7 +79,10 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		$store   = self::store();
 		$id      = (int) $owner['key'];
 		$channel = $id > 0 && (string) $id === $owner['key'] ? $store?->get_channel( $id ) : null;
-		return null !== $store && null !== $channel && array() === WP_Agent_Channel_Store::direct_pair( $channel ) && self::is_participant( $store, $channel, $id, $principal );
+		if ( null === $store || null === $channel || array() !== WP_Agent_Channel_Store::direct_pair( $channel ) ) {
+			return false;
+		}
+		return '' === $channel['connector'] ? $this->can_append( $principal, $owner, $session ) : self::is_participant( $store, $channel, $id, $principal );
 	}
 
 	/**

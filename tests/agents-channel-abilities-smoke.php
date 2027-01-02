@@ -67,6 +67,7 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use function AgentsAPI\AI\Connectors\agents_a2a_get_task;
 use function AgentsAPI\AI\Connectors\agents_a2a_list_tasks;
+use function AgentsAPI\Core\Database\Chat\agents_update_conversation_session_title;
 
 $GLOBALS['wpdb'] = new class() extends wpdb {
 	public ?Closure $after_main_read = null;
@@ -1966,6 +1967,26 @@ $assert( $access_of( 1, false, false, false ), $between_people['viewer_access'],
 $assert( 'agents_direct_channel_delete_forbidden', $run( 'delete-channel', $direct_input ), 'the opener cannot delete a direct channel between people' );
 $direct_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $between_people['id'] ) );
 $direct_main  = $run( 'create-conversation-session', $direct_owner + array( 'main' => true ) )['session']['session_id'];
+
+// Title updates in native channels use posting access without requiring a participant row.
+$run( 'update-member', $added_scope + $add_carol );
+$assert( false, $store->has_participant( $native['id'], array( 'wp:3' ) ), 'the team member has no native participant row' );
+$run( 'update-member', $thread_scope + array( 'operation' => 'set', 'member' => 'user:1' ) );
+$assert( $id['session_id'], $run( 'get-conversation-session', $id + $owner )['session']['session_id'] ?? null, 'the external roster member can read without being a participant' );
+$renamed_title   = 'Renamed thread';
+$title_forbidden = 'agents_conversation_session_owner_forbidden';
+foreach ( array(
+	'team member in a site-visible channel' => array( 3, array( 'session_id' => $private_thread['session_id'] ), $renamed_title ),
+	'thread-only member with an explicit channel owner' => array( 3, $people_chat + $people_owner, $renamed_title ),
+	'person without thread access' => array( 6, array( 'session_id' => $private_thread['session_id'] ), $title_forbidden ),
+	'member of a direct conversation' => array( 1, array( 'session_id' => $direct_main ), $title_forbidden ),
+	'external roster member who is not a participant' => array( 1, $id + $owner, $title_forbidden ),
+) as $label => list( $user, $target, $expected ) ) {
+	$GLOBALS['channel_smoke_user'] = $user;
+	$result = agents_update_conversation_session_title( $target + array( 'title' => $renamed_title ) );
+	$assert( $expected, is_array( $result ) ? $result['session']['title'] : $result, "rename: $label" );
+}
+
 $GLOBALS['channel_smoke_user'] = 2;
 $reverse = $run( 'open-direct-channel', array( 'member' => 'user:1' ) )['channel'];
 $listed  = array_column( $run( 'list-channels' )['channels'], null, 'id' );
