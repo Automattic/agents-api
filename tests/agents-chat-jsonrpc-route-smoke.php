@@ -18,13 +18,6 @@ $passes   = 0;
 
 require_once __DIR__ . '/agents-api-smoke-helpers.php';
 
-$waiting_temp = $argv[1] ?? sys_get_temp_dir() . '/agents-a2a-smoke-' . bin2hex( random_bytes( 8 ) );
-if ( ! function_exists( 'get_temp_dir' ) ) {
-	function get_temp_dir(): string {
-		return $GLOBALS['waiting_temp'] . '/';
-	}
-}
-
 if ( extension_loaded( 'pdo_sqlite' ) ) {
 	require_once __DIR__ . '/fixtures/conversation-sqlite.php';
 }
@@ -172,33 +165,11 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_prepare_turn;
-use function AgentsAPI\AI\Connectors\agents_a2a_try_waiting_stream_slot;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_stream_turn;
 use function AgentsAPI\AI\Connectors\register_chat_handler;
 use function AgentsAPI\AI\Connectors\register_chat_stream_handler;
 
-if ( isset( $argv[1] ) ) {
-	$slots = array( agents_a2a_try_waiting_stream_slot( 2 ), agents_a2a_try_waiting_stream_slot( 2 ) );
-	if ( in_array( null, $slots, true ) ) {
-		exit( 1 );
-	}
-	echo "slots held\n";
-	sleep( 15 ); // Bounded even if the parent exits before killing us.
-	exit;
-}
-
 echo "agents-chat-jsonrpc-route-smoke\n";
-
-mkdir( $waiting_temp, 0700 );
-register_shutdown_function( static function () use ( $waiting_temp ): void {
-	foreach ( glob( $waiting_temp . '/agents-a2a-wait-*', GLOB_ONLYDIR ) as $dir ) {
-		foreach ( glob( $dir . '/*.lock' ) as $file ) {
-			unlink( $file );
-		}
-		rmdir( $dir );
-	}
-	rmdir( $waiting_temp );
-} );
 
 do_action( 'rest_api_init' );
 
@@ -622,55 +593,48 @@ if ( extension_loaded( 'pdo_sqlite' ) ) {
 	echo "  SKIP ListTasks channel metadata and ability parity: pdo_sqlite is not available.\n";
 }
 
-$send_queued = $request( 'SendStreamingMessage', array( 'message' => array( 'role' => 'ROLE_USER', 'messageId' => 'queued-message', 'contextId' => 'sess-9', 'parts' => array( array( 'text' => 'Wait for a remote reply' ) ) ) ) );
-$send_queued->set_header( 'A2A-Version', '1.0' );
-$holder = proc_open( array( PHP_BINARY, __FILE__, $waiting_temp ), array( 1 => array( 'pipe', 'w' ) ), $pipes );
-if ( ! is_resource( $holder ) ) {
-	throw new RuntimeException( 'Could not start waiting-slot holder.' );
-}
-add_filter( 'agents_a2a_stream_timeout_seconds', static fn() => 3 );
-try {
-	stream_set_timeout( $pipes[1], 5 );
-	if ( "slots held\n" !== fgets( $pipes[1] ) ) {
-		throw new RuntimeException( 'Waiting-slot holder did not acquire both slots.' );
+$v1_call = static function ( string $method, array $params, ?string $version ): array {
+	$v1_request = new WP_REST_Request( array( 'agent_id' => 'support-agent' ), array( 'jsonrpc' => '2.0', 'id' => 'v1-' . $method, 'method' => $method, 'params' => $params ) );
+	if ( null !== $version ) {
+		$v1_request->set_header( 'A2A-Version', $version );
 	}
-	$frames = array();
-	$write  = static function ( array $frame ) use ( &$frames ): void {
-		$frames[] = $frame['result']['task'] ?? $frame['result'] ?? $frame;
-	};
-	$start = microtime( true );
-	agents_chat_jsonrpc_handle( $send_queued, $write );
-	$queued_id   = $frames[0]['id'] ?? '';
-	$queued_task = static fn(): array => agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => $queued_id ) ) )->data['result'] ?? array();
-	$before      = $queued_task();
-	$subscribe   = $request( 'SubscribeToTask', array( 'id' => $queued_id ) );
-	$subscribe->set_header( 'A2A-Version', '1.0' );
-	agents_chat_jsonrpc_handle( $subscribe, $write );
-	agents_api_smoke_assert_equals( array( array( $queued_id, $queued_id ), 'working', true, $before ), array( array_map( static fn( array $frame ) => $frame['id'] ?? null, $frames ), $before['status']['state'] ?? null, microtime( true ) - $start < 1.5, $queued_task() ), 'at capacity send and subscribe return promptly with just the task and do not change its state', $failures, $passes );
-} finally {
-	proc_terminate( $holder, 9 );
-	fclose( $pipes[1] );
-	proc_close( $holder );
+	$frames   = array();
+	$response = agents_chat_jsonrpc_handle(
+		$v1_request,
+		static function ( array $frame ) use ( &$frames ): void {
+			$frames[] = $frame;
+		}
+	);
+	return null === $response ? array( 'frames' => $frames ) : (array) $response->data;
+};
+$v1_message = static fn( string $text, array $extra = array() ): array => array(
+	'message' => array(
+		'role'      => 'ROLE_USER',
+		'messageId' => 'msg-' . md5( $text . wp_json_encode( $extra ) ),
+		'parts'     => array( array( 'text' => $text ) ),
+	) + $extra,
+);
+
+$start     = microtime( true );
+$send      = $v1_call( 'SendStreamingMessage', $v1_message( 'Wait for a remote reply', array( 'contextId' => 'sess-9' ) ), '1.0' );
+$queued_id = $send['frames'][0]['result']['task']['id'] ?? '';
+$subscribe = $v1_call( 'SubscribeToTask', array( 'id' => $queued_id ), '1.0' );
+$prompt    = microtime( true ) - $start < 1.5;
+foreach ( array( 'send' => $send, 'subscribe' => $subscribe ) as $operation => $stream ) {
+	$results = array_map( static fn( array $frame ): array => $frame['result'] ?? array(), $stream['frames'] ?? array() );
+	agents_api_smoke_assert_equals( array( true, array( array( 'task' ) ), $queued_id ), array( $prompt && '' !== $queued_id, array_map( 'array_keys', $results ), $results[0]['task']['id'] ?? null ), 'queued ' . $operation . ' returns promptly with just the task and its id', $failures, $passes );
 }
 
-$frames = array();
-agents_chat_jsonrpc_handle(
-	$subscribe,
-	static function ( array $frame ) use ( &$frames, $queued_id, $claim ): void {
-		$frames[] = $frame['result'] ?? $frame;
-		// Simulate the off-request runtime appending after the first poll.
-		if ( 2 === count( $frames ) ) {
-			WP_Agent_Chat_Run_Control::append_run_messages( $queued_id, $claim, array( array( 'role' => 'user', 'content' => 'Wait for a remote reply' ), array( 'role' => 'assistant', 'content' => 'later reply' ) ) );
-		}
-		if ( 'later reply' === ( $frame['result']['statusUpdate']['status']['message']['parts'][0]['text'] ?? null ) ) {
-			WP_Agent_Chat_Run_Control::set_run_status( $queued_id, $claim, 'completed' );
-		}
-	}
-);
-$last = end( $frames );
-agents_api_smoke_assert_equals( array( 'TASK_STATE_WORKING', 'later reply', 'later reply', 'TASK_STATE_COMPLETED' ), array( $frames[1]['statusUpdate']['status']['state'] ?? null, $frames[2]['statusUpdate']['status']['message']['parts'][0]['text'] ?? null, $frames[3]['artifactUpdate']['artifact']['parts'][0]['text'] ?? null, $last['statusUpdate']['status']['state'] ?? null ), 'after the slot holder is killed, the stream follows the queued run to completion', $failures, $passes );
+$queued_task = static fn(): array => $v1_call( 'GetTask', array( 'id' => $queued_id ), '1.0' )['result'] ?? array();
+agents_api_smoke_assert_equals( 'TASK_STATE_WORKING', $queued_task()['status']['state'] ?? null, 'closing the stream leaves the queued turn working', $failures, $passes );
+WP_Agent_Chat_Run_Control::append_run_messages( $queued_id, $claim, array(
+	array( 'role' => 'user', 'content' => 'Wait for a remote reply' ),
+	array( 'role' => 'assistant', 'content' => 'First reply' ),
+	array( 'role' => 'assistant', 'content' => 'Second reply' ),
+) );
+WP_Agent_Chat_Run_Control::set_run_status( $queued_id, $claim, 'completed' );
 $get = $queued_task();
-agents_api_smoke_assert_equals( array( 'completed', array( 'later reply' ) ), array( $get['status']['state'] ?? null, array_map( static fn( array $message ): string => $message['parts'][0]['text'], $get['history'] ?? array() ) ), 'tasks/get recovers only this run’s reply', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'TASK_STATE_COMPLETED', array( 'First reply', 'Second reply' ) ), array( $get['status']['state'] ?? null, array_map( static fn( array $message ): string => $message['parts'][0]['text'], $get['history'] ?? array() ) ), 'GetTask recovers both later replies in order and the completed status', $failures, $passes );
 $wrong_agent = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => $queued_id ), 'other-agent' ) )->data;
 agents_api_smoke_assert_equals( -32001, $wrong_agent['error']['code'] ?? null, 'tasks/get is bound to the agent endpoint', $failures, $passes );
 $GLOBALS['__agents_api_smoke_current_user_id'] = 8;
@@ -721,27 +685,6 @@ agents_api_smoke_assert_equals( array_fill( 0, 2, array( 'failed', 'No AI provid
 // --- A2A 1.0 binding (A2A-Version: 1.0) ---------------------------------------
 // One table of client calls; later rows read ids produced by earlier rows.
 $a2a = new ArrayObject( array( 'task' => '', 'ctx' => '' ) );
-$v1_call = static function ( string $method, array $params, ?string $version ): array {
-	$v1_request = new WP_REST_Request( array( 'agent_id' => 'support-agent' ), array( 'jsonrpc' => '2.0', 'id' => 'v1-' . $method, 'method' => $method, 'params' => $params ) );
-	if ( null !== $version ) {
-		$v1_request->set_header( 'A2A-Version', $version );
-	}
-	$frames   = array();
-	$response = agents_chat_jsonrpc_handle(
-		$v1_request,
-		static function ( array $frame ) use ( &$frames ): void {
-			$frames[] = $frame;
-		}
-	);
-	return null === $response ? array( 'frames' => $frames ) : (array) $response->data;
-};
-$v1_message = static fn( string $text, array $extra = array() ): array => array(
-	'message' => array(
-		'role'      => 'ROLE_USER',
-		'messageId' => 'msg-' . md5( $text . wp_json_encode( $extra ) ),
-		'parts'     => array( array( 'text' => $text ) ),
-	) + $extra,
-);
 // The producer uses the same claim-bound abilities as an external runtime.
 $run_ability = static function ( string $name, array $input ) {
 	$ability = wp_get_ability( 'agents/' . $name );

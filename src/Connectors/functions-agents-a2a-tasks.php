@@ -781,152 +781,26 @@ function agents_a2a_state( mixed $status ): string {
 }
 
 /**
- * Try to reserve one waiting-stream slot on this machine for the current site.
+ * Send a final status for an ended task or one that needs input.
  *
- * @return resource|null Close the handle to release the slot. Never unlink a slot file.
- */
-function agents_a2a_try_waiting_stream_slot( int $limit ) {
-	if ( $limit <= 0 || ! function_exists( 'flock' ) ) {
-		return null;
-	}
-
-	// phpcs:disable WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors -- Local flock requires native handles. Missing files and creation races are handled without writing warnings to SSE.
-	$temp = @realpath( get_temp_dir() );
-	if ( false === $temp ) {
-		return null;
-	}
-	$site = hash( 'sha256', ABSPATH . ':' . agents_a2a_site_workspace()->workspace_id );
-	$dir  = $temp . '/agents-a2a-wait-' . $site;
-	clearstatcache( true, $dir );
-	$directory = @lstat( $dir );
-	if ( false === $directory ) {
-		@mkdir( $dir, 0700 );
-		clearstatcache( true, $dir );
-		$directory = @lstat( $dir );
-	}
-	// Require a private directory, not a symlink, before opening any slot paths.
-	if ( false === $directory || 040700 !== ( $directory['mode'] & 0170777 ) || ! is_writable( $dir ) || ( function_exists( 'posix_geteuid' ) && posix_geteuid() !== $directory['uid'] ) ) {
-		return null;
-	}
-
-	for ( $index = 0; $index < $limit; ++$index ) {
-		$path = $dir . '/' . $index . '.lock';
-		clearstatcache( true, $path );
-		$file = @lstat( $path );
-		// Exclusive creation refuses symlinks, including dangling ones. If another
-		// request created the file first, check it before opening without truncation.
-		$slot = false === $file ? @fopen( $path, 'x+e' ) : false;
-		if ( false === $slot ) {
-			clearstatcache( true, $path );
-			$file = @lstat( $path );
-			if ( false === $file || 0100000 !== ( $file['mode'] & 0170000 ) || $directory['uid'] !== $file['uid'] || 1 !== $file['nlink'] ) {
-				return null;
-			}
-			$slot = @fopen( $path, 'r+e' );
-			if ( false === $slot ) {
-				return null;
-			}
-		}
-		if ( @flock( $slot, LOCK_EX | LOCK_NB, $would_block ) ) {
-			return $slot;
-		}
-		fclose( $slot );
-		if ( ! $would_block ) {
-			return null;
-		}
-	}
-
-	// phpcs:enable WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
-	return null;
-}
-
-/**
- * Watch a queued turn without changing its durable state when the stream closes.
+ * The caller must send a Task with its ID first. Clients poll GetTask for ongoing work.
  *
- * The caller must send a Task with its ID before calling this function.
- *
- * @param array{status:array{state:string,timestamp:string,message?:array<string,mixed>}} $task Task snapshot.
- * @param array<string,mixed> $input Canonical input.
+ * @param array{id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>}} $task Task snapshot.
  * @param callable(array<string,mixed>):void $send Result writer.
  * @param array<string,mixed> $metadata Who answered, for a routed message.
  */
-function agents_a2a_stream_status( string $task_id, string $context_id, array $task, array $input, callable $send, array $metadata = array() ): void {
-	$update = static function ( array $status, bool $is_final ) use ( $task_id, $context_id, $send, $metadata ): void {
-		$send( array(
-			'kind'      => 'status-update',
-			'taskId'    => $task_id,
-			'contextId' => $context_id,
-			'status'    => $status,
-			'final'     => $is_final,
-		) + ( array() === $metadata ? array() : array( 'metadata' => $metadata ) ) );
-	};
-	$status = $task['status'];
-	if ( ! in_array( $status['state'], array( 'submitted', 'working' ), true ) ) {
-		$update( $status, true );
+function agents_a2a_stream_status( array $task, callable $send, array $metadata = array() ): void {
+	if ( in_array( $task['status']['state'], array( 'submitted', 'working' ), true ) ) {
 		return;
 	}
 
-	/**
-	 * Filters the maximum number of A2A requests waiting for queued replies per site and machine.
-	 *
-	 * @param int                 $limit Maximum waiting streams. Zero disables waiting.
-	 * @param array<string,mixed> $input Canonical input.
-	 */
-	$slot = agents_a2a_try_waiting_stream_slot( agents_api_numeric_to_int( apply_filters( 'agents_a2a_max_waiting_streams', 2, $input ) ) );
-	if ( null === $slot ) {
-		// The caller already sent a Task. The client can poll GetTask without a waiting worker.
-		return;
-	}
-
-	try {
-		$seconds        = max( 0, min( 600, agents_api_numeric_to_int( apply_filters( 'agents_a2a_stream_timeout_seconds', 600, $input ) ) ) );
-		$deadline       = microtime( true ) + $seconds;
-		$seen           = array();
-		$state          = '';
-		$last_status_at = 0.0;
-		// Queued runs are written by another request. Avoid stale per-request caches.
-		// The production SSE wrapper raises the PHP execution limit separately.
-		do {
-			if ( function_exists( 'wp_cache_flush_runtime' ) ) {
-				wp_cache_flush_runtime();
-			}
-			$snapshot = agents_a2a_get_task( $task_id, $input );
-			if ( null === $snapshot || $snapshot['contextId'] !== $context_id ) {
-				break;
-			}
-			$status = $snapshot['status'];
-			$final  = ! in_array( $status['state'], array( 'submitted', 'working' ), true );
-			foreach ( $snapshot['history'] ?? array() as $message ) {
-				$id = agents_api_scalar_to_string( $message['messageId'] ?? null );
-				if ( 'agent' !== ( $message['role'] ?? null ) || ( $final && ( $status['message']['messageId'] ?? null ) === $id ) ) {
-					continue; // Ingress is history only; the final status already carries its reply.
-				}
-				$version = wp_json_encode( $message );
-				if ( ( $seen[ $id ] ?? null ) !== $version ) {
-					$update( array( 'message' => $message ) + $status, false );
-					$seen[ $id ] = $version;
-				}
-			}
-			// Periodic status updates keep idle connections alive through proxies.
-			if ( $final || $state !== $status['state'] || microtime( true ) - $last_status_at >= 15 ) {
-				$update( $status, $final );
-				$state          = $status['state'];
-				$last_status_at = microtime( true );
-			}
-			if ( $final || connection_aborted() ) {
-				return;
-			}
-			$remaining = $deadline - microtime( true );
-			if ( $remaining <= 0 ) {
-				break;
-			}
-			usleep( (int) min( 250000, $remaining * 1000000 ) );
-		} while ( microtime( true ) <= $deadline );
-	} finally {
-		fclose( $slot ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closing the native handle releases the flock.
-	}
-
-	// Timeout is not a task transition. Poll GetTask (0.3: tasks/get) to continue.
+	$send( array(
+		'kind'      => 'status-update',
+		'taskId'    => $task['id'],
+		'contextId' => $task['contextId'],
+		'status'    => $task['status'],
+		'final'     => true,
+	) + ( array() === $metadata ? array() : array( 'metadata' => $metadata ) ) );
 }
 
 /**

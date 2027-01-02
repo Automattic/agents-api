@@ -684,11 +684,12 @@ field does not include stored channel metadata or participant information.
 #### Streaming
 
 `SendStreamingMessage` uses the same params and sends JSON-RPC results as SSE
-`data:` frames. Each `result` is a 1.0 `StreamResponse`: a `task` comes first,
-followed by `artifactUpdate` text chunks and/or `statusUpdate` events. The
-stream closes after a terminal state (for example `TASK_STATE_COMPLETED`); 1.0
-has no `final` flag. A completed reply is always an artifact with the ID
-`<task-id>-reply`, in streams and in `SendMessage` and `GetTask` results.
+`data:` frames. Each `result` is a 1.0 `StreamResponse`, starting with a
+`task` that includes its ID. Replies generated in the request can follow as
+`artifactUpdate` chunks and `statusUpdate` events. The final status marks a
+terminal state or a task that needs input; 1.0 has no `final` flag. A completed
+reply is an artifact with the ID `<task-id>-reply`, in streams and in
+`SendMessage` and `GetTask` results.
 
 ```text
 data: {"jsonrpc":"2.0","id":1,"result":{"task":{"id":"run-1","contextId":"ctx-1","status":{"state":"TASK_STATE_WORKING","timestamp":"2026-01-01T00:00:00Z"}}}}
@@ -698,10 +699,10 @@ data: {"jsonrpc":"2.0","id":1,"result":{"artifactUpdate":{"taskId":"run-1","cont
 data: {"jsonrpc":"2.0","id":1,"result":{"statusUpdate":{"taskId":"run-1","contextId":"ctx-1","status":{"state":"TASK_STATE_COMPLETED","timestamp":"2026-01-01T00:00:01Z"}}}}
 ```
 
-`SubscribeToTask` with `params: {"id":"<task-id>"}` reconnects to a running
-task: it streams the current `task`, then follows status updates if a waiting
-slot is available. A task already in a terminal state returns
-`UnsupportedOperationError` (`-32004`); call `GetTask` instead.
+`SubscribeToTask` with `params: {"id":"<task-id>"}` sends the current `task`
+and closes, with a final status update if the task needs input. A task already
+in a terminal state returns `UnsupportedOperationError` (`-32004`); call
+`GetTask` instead.
 
 Legacy 0.3 requests (`A2A-Version: 0.3` or none) keep `message/stream` with
 `kind`-discriminated results (`task`, `artifact-update`, `status-update` with
@@ -710,19 +711,14 @@ Legacy 0.3 requests (`A2A-Version: 0.3` or none) keep `message/stream` with
 A streaming runtime registered with `register_chat_stream_handler()` emits
 canonical `array( 'type' => 'content', 'text' => $chunk )` deltas and returns the
 same canonical result as its synchronous handler. Without a stream handler,
-the synchronous runtime is used. Queued runs stream newly persisted replies
-until completion, disconnect, or the bounded wait (600 seconds by default;
-`agents_a2a_stream_timeout_seconds` can lower it). The
-`agents_a2a_max_waiting_streams` filter receives the limit (default `2`) and the
-canonical input. It limits waiting streams per site on each machine; set it
-below the site's PHP worker count, or use `0` to disable waiting. Streams
-generating a reply in the request do not need a waiting slot.
+the synchronous runtime is used. When another request will write a queued
+reply, `SendStreamingMessage` and `SubscribeToTask` send the current task and
+close without waiting or changing its state.
 
-If all slots are busy or the server cannot use its local lock files,
-`SendStreamingMessage` and `SubscribeToTask` close after sending the task
-snapshot, without another event. Neither this early close nor a wait timeout
-changes the task state. Poll `GetTask` with the returned task ID if the stream
-closes before the task finishes.
+Poll `GetTask` with the returned task ID to follow a queued reply. Start at
+250 ms, back off to 2 seconds while nothing changes, and reset to 250 ms when
+a message or status changes. The full `task.history` contains every agent
+message; read it rather than relying on `status.message` for new replies.
 
 ## Connectors API Boundary
 
