@@ -367,6 +367,16 @@ local entry restores inheritance. Set site defaults in the
 to `respond: mention`, and the agent a session was started with to `respond: always`.
 Adding a member never changes how another one answers.
 
+`continue: addressed` lets a person keep talking to the agents they last mentioned
+in this conversation, even with `respond: mention`. An unmentioned follow-up goes
+to those agents in roster order, provided they are still members and the person
+can chat with them. Each person's latest structured mention is tracked separately;
+mentions from agents do not count, and mentioning only people clears the earlier
+agent addressees. A thread includes its origin message but not the rest of the
+parent conversation. A new conversation or thread still needs a mention, including
+each new post in a per-message channel's main conversation. Audience restrictions,
+`respond: never`, and pauses still apply.
+
 `criteria` says in plain words which messages the agent should answer, such as
 "Questions about events or venues" (up to 1,000 characters). It makes the agent
 judge each message (`continue: judge`) unless `continue` is set. An agent judges

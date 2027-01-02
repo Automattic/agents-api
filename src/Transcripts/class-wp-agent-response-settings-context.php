@@ -77,6 +77,7 @@ final class WP_Agent_Response_Settings_Context {
 		$lines[] = 'Setting replaces local overrides: first use the same command with `list` instead of `update` and only the scope option. Keep any local `overrides` for who, join, other, and agents in the new JSON.';
 		$lines[] = 'Answer everything: {"respond":"always","start":"message","continue":"eligible","criteria":""}';
 		$lines[] = 'Only when mentioned: {"respond":"mention","start":"mention","continue":"eligible","criteria":""}';
+		$lines[] = 'Answer mentions and follow-ups: {"respond":"mention","start":"mention","continue":"addressed","criteria":""}. Each person can keep talking to the agents they last mentioned in this conversation without naming them again. Mentioning only a person ends that; a new conversation or thread needs a mention.';
 		$lines[] = 'Only some messages: {"respond":"always","start":"message","continue":"judge","criteria":"<which messages>"}';
 		$lines[] = 'Never: {"respond":"never"}';
 		$lines[] = 'Shell-quote the policy JSON as one argument, then tell the person what changed.';

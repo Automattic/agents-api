@@ -234,6 +234,33 @@ function agents_chat_transcript_authors( array $messages ): array {
 }
 
 /**
+ * Find the agent slugs in this person's latest mention, even if it named only people.
+ *
+ * @param array<mixed> $messages Stored conversation messages, oldest first.
+ * @param string       $author   Authenticated author principal.
+ * @return list<string>
+ */
+function agents_chat_last_addressed( array $messages, string $author ): array {
+	if ( ! str_starts_with( $author, 'user:' ) || ! WP_Agent_Response_Policy::is_member( $author ) ) {
+		return array();
+	}
+	$message = end( $messages );
+	while ( null !== key( $messages ) ) {
+		$metadata = is_array( $message ) && is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+		$message  = prev( $messages );
+		$id       = agents_chat_optional_string( $metadata['author_id'] ?? null );
+		if ( null !== agents_chat_optional_string( $metadata['agent_slug'] ?? null ) || "user:$id" !== $author ) {
+			continue;
+		}
+		$mentions = agents_chat_mentions( $metadata['mentions'] ?? null );
+		if ( array() !== $mentions ) {
+			return array_column( array_filter( $mentions, static fn( array $mention ): bool => 'agent' === $mention['type'] ), 'id' );
+		}
+	}
+	return array();
+}
+
+/**
  * Decide which registered and authorized agents may answer a message.
  *
  * @param array<mixed> $input Original chat input.
@@ -254,8 +281,12 @@ function agents_chat_response_plan( array $input, array $routing, array $facts, 
 		$facts['mentions'] = array_values( array_filter( $facts['mentions'], static fn( array $mention ): bool => 'agent' === $mention['type'] && in_array( 'agent:' . $mention['id'], $pair, true ) ) );
 	}
 	$messages = 'per-message' === $routing['threads'] ? array() : $routing['messages'];
+	$facts   += array(
+		'is_new_conversation' => array() === $messages,
+		'last_addressed'      => array() === $facts['mentions'] ? agents_chat_last_addressed( $messages, $facts['author'] ) : array(),
+	);
 	$authors  = agents_chat_transcript_authors( $messages );
-	$decision = WP_Agent_Response_Router::decide( $routing['roster'], $facts + array( 'is_new_conversation' => array() === $messages ), $authors, WP_Agent_Conversation_Member_Store::site_policy() );
+	$decision = WP_Agent_Response_Router::decide( $routing['roster'], $facts, $authors, WP_Agent_Conversation_Member_Store::site_policy() );
 	$turns    = array();
 	$named    = array_column( array_filter( $facts['mentions'], static fn( array $mention ): bool => 'agent' === $mention['type'] ), 'id' );
 	foreach ( $decision['responders'] as $slug ) {

@@ -55,6 +55,32 @@ foreach ( $policies as $label => list( $policy, $message, $expected ) ) {
 	agents_api_smoke_assert_equals( $expected, $result['decisions']['a'], $label, $failures, $passes );
 }
 
+// The connector supplies the current person's last addressees as trusted facts.
+$addressed_a = array( 'member' => 'agent:a', 'policy' => array( 'respond' => 'mention', 'continue' => 'addressed', 'other' => 'context' ) );
+$addressed_b = array( 'member' => 'agent:b', 'policy' => array( 'respond' => 'always', 'continue' => 'addressed' ) );
+$addressed_members = array( $addressed_a, $addressed_b );
+$addressed_cases = array(
+	'yes please after addressing A' => array( array( 'last_addressed' => array( 'a' ) ), array( 'a' ) ),
+	'explicitly switch to B' => array( array( 'last_addressed' => array( 'a' ), 'mentions' => array( $mention( 'b' ) ) ), array( 'b' ) ),
+	'go on after addressing B' => array( array( 'last_addressed' => array( 'b' ) ), array( 'b' ) ),
+	'continue with both, in the same order as a joint mention' => array( array( 'last_addressed' => array( 'b', 'a' ) ), array( 'a', 'b' ) ),
+	'a mention of a person takes precedence' => array( array( 'last_addressed' => array( 'a' ), 'mentions' => array( array( 'type' => 'user', 'id' => 2 ) ) ), array() ),
+	'after addressing only a person' => array( array( 'last_addressed' => array() ), array() ),
+	'a teammate who has not mentioned anyone' => array( array( 'author' => 'user:2' ), array() ),
+	'an agent does not follow up via stale mentions' => array( array( 'author' => 'agent:c', 'last_addressed' => array( 'a' ) ), array(), array( array_replace( $addressed_a, array( 'policy' => array( 'agents' => 'message' ) + $addressed_a['policy'] ) ) ) ),
+	'a new conversation or thread needs a mention' => array( array( 'is_new_conversation' => true, 'last_addressed' => array( 'a', 'b' ) ), array() ),
+	'a mention starts a conversation or thread' => array( array( 'is_new_conversation' => true, 'mentions' => array( $mention( 'a' ) ) ), array( 'a' ) ),
+	'removed agents do not rejoin from history' => array( array( 'last_addressed' => array( 'b' ) ), array(), array( $addressed_a ) ),
+	'audience restrictions apply to follow-ups' => array( array( 'author' => 'user:2', 'last_addressed' => array( 'a' ) ), array(), array( array_replace( $addressed_a, array( 'policy' => array( 'who' => array( 'user:1' ) ) + $addressed_a['policy'] ) ) ) ),
+	'never still wins' => array( array( 'last_addressed' => array( 'a' ) ), array(), array( array_replace( $addressed_a, array( 'policy' => array( 'respond' => 'never' ) + $addressed_a['policy'] ) ) ) ),
+);
+foreach ( $addressed_cases as $label => $case ) {
+	$result = WP_Agent_Response_Router::decide( $case[2] ?? $addressed_members, $case[0] + array( 'author' => 'user:1' ), array( 'user:1', 'user:2' ) );
+	agents_api_smoke_assert_equals( array( $case[1], array() ), array( $result['responders'], $result['to_add'] ), $label, $failures, $passes );
+}
+$result = WP_Agent_Response_Router::decide( $addressed_members, array( 'author' => 'user:1', 'last_addressed' => array( 'b' ) ), array( 'user:1' ) );
+agents_api_smoke_assert_equals( $context, $result['decisions']['a'], 'unaddressed member can still keep context', $failures, $passes );
+
 // Two agents that answer everything, in a chat with one person: each judges by its own criteria.
 $events = array( 'member' => 'agent:events', 'policy' => array( 'respond' => 'always', 'criteria' => 'Questions about events' ) );
 $venues = array( 'member' => 'agent:venues', 'policy' => array( 'respond' => 'always', 'criteria' => 'Questions about venues' ) );
