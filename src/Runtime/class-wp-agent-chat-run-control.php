@@ -2261,6 +2261,7 @@ class WP_Agent_Chat_Run_Control {
 
 	/**
 	 * Identify a routed user message the blocking run can take as input.
+	 * One the agent still has to judge needs its own turn.
 	 *
 	 * @param array<mixed>        $item Waiting turn.
 	 * @param array<string,mixed> $run  Blocking run.
@@ -2270,7 +2271,7 @@ class WP_Agent_Chat_Run_Control {
 		$turn  = is_array( $item['turn'] ?? null ) ? $item['turn'] : array();
 		$agent = self::run_agent( $run );
 		if ( ! empty( $item['input_claimed'] ) || self::has_let_go( $run['status'] ?? null ) || self::is_cancellation_requested( $run ) || '' === $agent || ( $turn['agent_slug'] ?? null ) !== $agent
-			|| 0 !== ( $turn['depth'] ?? null ) || isset( $input['_agents_send_origin'] ) || isset( $input['_agents_send_callback_for'] ) ) {
+			|| ! empty( $turn['judge'] ) || 0 !== ( $turn['depth'] ?? null ) || isset( $input['_agents_send_origin'] ) || isset( $input['_agents_send_callback_for'] ) ) {
 			return '';
 		}
 		return self::string_value( $input['_agents_chat_input_id'] ?? null );
