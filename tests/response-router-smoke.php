@@ -72,6 +72,7 @@ $addressed_cases = array(
 	'a mention starts a conversation or thread' => array( array( 'is_new_conversation' => true, 'mentions' => array( $mention( 'a' ) ) ), array( 'a' ) ),
 	'removed agents do not rejoin from history' => array( array( 'last_addressed' => array( 'b' ) ), array(), array( $addressed_a ) ),
 	'audience restrictions apply to follow-ups' => array( array( 'author' => 'user:2', 'last_addressed' => array( 'a' ) ), array(), array( array_replace( $addressed_a, array( 'policy' => array( 'who' => array( 'user:1' ) ) + $addressed_a['policy'] ) ) ) ),
+	'a command counts as a mention' => array( array( 'is_command' => true ), array( 'a' ), array( $addressed_a ) ),
 	'never still wins' => array( array( 'last_addressed' => array( 'a' ) ), array(), array( array_replace( $addressed_a, array( 'policy' => array( 'respond' => 'never' ) + $addressed_a['policy'] ) ) ) ),
 );
 foreach ( $addressed_cases as $label => $case ) {

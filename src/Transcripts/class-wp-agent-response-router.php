@@ -106,7 +106,7 @@ final class WP_Agent_Response_Router {
 		if ( ( $key === $author && ( empty( $message['allow_self_mention'] ) || ! $mentioned ) ) || 'never' === $policy['respond'] || ( $is_agent && 'never' === $policy['agents'] ) || ! self::matches_who( $policy['who'], $message ) ) {
 			return $ignore;
 		}
-		$needs_mention = $addressed ? ! $follow_up : ( 'mention' === $policy['respond'] && ! $command );
+		$needs_mention = ! $command && ( $addressed ? ! $follow_up : 'mention' === $policy['respond'] );
 		if ( $bounced || ( ! $mentioned && ( ( $is_agent && 'message' !== $policy['agents'] ) || $directed || $needs_mention ) ) ) {
 			return $otherwise;
 		}
