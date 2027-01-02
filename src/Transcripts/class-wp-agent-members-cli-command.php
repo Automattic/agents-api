@@ -27,7 +27,7 @@ final class WP_Agent_Members_CLI_Command {
 	}
 
 	/**
-	 * Set or remove local membership. Select the caller with --user.
+	 * Set or remove local membership or an agent's site default. Select the caller with --user.
 	 *
 	 * Setting a policy replaces the member's local overrides, rather than merging them.
 	 *
@@ -37,7 +37,10 @@ final class WP_Agent_Members_CLI_Command {
 	 * : Session ID. Specify exactly one of --session and --channel.
 	 *
 	 * [--channel=<id>]
-	 * : Channel ID. Specify exactly one of --session and --channel.
+	 * : Channel ID.
+	 *
+	 * [--site]
+	 * : Set or clear an agent's site default. Specify exactly one of --session, --channel and --site.
 	 *
 	 * --member=<member>
 	 * : Member key: agent:slug or user:id.
@@ -46,7 +49,7 @@ final class WP_Agent_Members_CLI_Command {
 	 * : JSON object replacing the local overrides. Specify either --policy or --remove.
 	 *
 	 * [--remove]
-	 * : Remove the explicit membership at this scope; inherited membership may remain.
+	 * : Remove the explicit membership or clear the agent's site default.
 	 *
 	 * @param list<string>              $args       Positional arguments.
 	 * @param array<string,string|bool> $assoc_args Options.
@@ -61,7 +64,7 @@ final class WP_Agent_Members_CLI_Command {
 			\WP_CLI::error( '--member must be agent:slug or user:id.' );
 		}
 		$input = array(
-			'scope'     => $this->scope( $assoc_args ),
+			'scope'     => $this->scope( $assoc_args, true ),
 			'member'    => $member,
 			'operation' => $remove ? 'remove' : 'set',
 		);
@@ -78,9 +81,16 @@ final class WP_Agent_Members_CLI_Command {
 
 	/**
 	 * @param array<string,string|bool> $options Command options.
-	 * @return array{type:string,id:string}
+	 * @param bool                      $allow_site Allow updates to site defaults.
+	 * @return array{type:string,id?:string}
 	 */
-	private function scope( array $options ): array {
+	private function scope( array $options, bool $allow_site = false ): array {
+		if ( $allow_site && isset( $options['site'] ) ) {
+			if ( isset( $options['session'] ) || isset( $options['channel'] ) ) {
+				\WP_CLI::error( 'Specify exactly one of --session, --channel and --site.' );
+			}
+			return array( 'type' => 'site' );
+		}
 		if ( isset( $options['session'] ) === isset( $options['channel'] ) ) {
 			\WP_CLI::error( 'Specify exactly one of --session and --channel.' );
 		}

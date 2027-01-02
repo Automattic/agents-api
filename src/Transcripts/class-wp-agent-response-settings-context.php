@@ -73,8 +73,13 @@ final class WP_Agent_Response_Settings_Context {
 		if ( '' === ( $channel['connector'] ?? null ) && WP_Agent_Conversation_Member_Store::valid_scope( 'channel', $owner['key'] ) && agents_member_write_permission( array( 'scope' => $channel_scope ) ) ) {
 			$lines[] = "For the whole channel: $prefix update --channel={$owner['key']}$example";
 		}
-		$lines[] = 'A channel setting covers all its threads; a thread’s own setting takes precedence.';
-		$lines[] = 'Setting replaces local overrides: first use the same command with `list` instead of `update` and only the scope option. Keep any local `overrides` for who, join, other, and agents in the new JSON.';
+		if ( agents_member_write_permission( array( 'scope' => array( 'type' => 'site' ) ) ) ) {
+			$lines[] = "Only when the person asks for a site default wherever this agent is already a member: $prefix update --site$example";
+			$lines[] = "To clear that default: $prefix update --site --member=$member --remove";
+		}
+		$lines[] = 'Conversation, thread, and channel overrides win field by field over the site default. Site defaults never add members or change how the starter or a direct chat answers.';
+		$lines[] = 'For a conversation or channel, first use `list` with only the scope option. `policy_source` shows where each field comes from. Setting replaces overrides: keep any local `overrides` for who, join, other, and agents in the new JSON. To clear channel overrides without removing the member, set `--policy=\'{}\'`.';
+		$lines[] = 'A site update replaces the agent’s entire site default. The site roster does not show defaults.';
 		$lines[] = 'Answer everything: {"respond":"always","start":"message","continue":"eligible","criteria":""}';
 		$lines[] = 'Only when mentioned: {"respond":"mention","start":"mention","continue":"eligible","criteria":""}';
 		$lines[] = 'Answer mentions and follow-ups: {"respond":"mention","start":"mention","continue":"addressed","criteria":""}. Each person can keep talking to the agents they last mentioned in this conversation without naming them again. Mentioning only a person ends that; a new conversation or thread needs a mention.';

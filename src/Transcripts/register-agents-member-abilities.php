@@ -35,7 +35,17 @@ add_action(
 add_action(
 	'wp_abilities_api_init',
 	static function (): void {
-		$scope     = agents_member_scope_schema();
+		$scope     = array(
+			'oneOf' => array(
+				agents_member_scope_schema(),
+				agents_channel_object_schema( array(
+					'type' => array(
+						'type' => 'string',
+						'enum' => array( 'site' ),
+					),
+				), array( 'type' ) ),
+			),
+		);
 		$member    = array(
 			'type'    => 'string',
 			'pattern' => WP_Agent_Response_Policy::MEMBER_PATTERN,
@@ -48,16 +58,24 @@ add_action(
 		$list      = array(
 			'type'  => 'array',
 			'items' => agents_channel_object_schema( array(
-				'member'     => $member,
-				'name'       => array( 'type' => 'string' ),
-				'avatar_url' => array( 'type' => 'string' ),
-				'can_chat'   => array(
+				'member'        => $member,
+				'name'          => array( 'type' => 'string' ),
+				'avatar_url'    => array( 'type' => 'string' ),
+				'can_chat'      => array(
 					'type'        => 'boolean',
 					'description' => 'Whether the caller can chat with this agent. Only present for agents in channel and session rosters.',
 				),
-				'policy'     => $policy,
-				'overrides'  => $policy,
-				'inherited'  => array( 'type' => 'boolean' ),
+				'policy'        => $policy,
+				'policy_source' => array(
+					'type'                 => 'object',
+					'description'          => 'Source of each effective policy field for agents in conversation rosters.',
+					'additionalProperties' => array(
+						'type' => 'string',
+						'enum' => array( 'session', 'thread', 'channel', 'site', 'site_policy', 'starter', 'builtin' ),
+					),
+				),
+				'overrides'     => $policy,
+				'inherited'     => array( 'type' => 'boolean' ),
 			), array( 'member' ) ),
 		);
 		$abilities = array(
@@ -66,20 +84,6 @@ add_action(
 				'description'      => 'List conversation members and their response policies, or page through the site team and agents the caller can chat with.',
 				'input_schema'     => agents_channel_object_schema(
 					array(
-						'scope'  => array(
-							'oneOf' => array(
-								$scope,
-								agents_channel_object_schema(
-									array(
-										'type' => array(
-											'type' => 'string',
-											'enum' => array( 'site' ),
-										),
-									),
-									array( 'type' )
-								),
-							),
-						),
 						'limit'  => array(
 							'type'        => 'integer',
 							'description' => 'Site roster page size, from 1 to 100 (default 50).',
@@ -107,7 +111,7 @@ add_action(
 			),
 			'agents/update-member' => array(
 				'label'            => 'Update Conversation Member',
-				'description'      => 'Add a member, replace its local policy overrides, or remove its explicit membership at this scope.',
+				'description'      => 'Add a member, replace its local policy overrides, or remove explicit membership. Site scope sets or clears an agent response default without changing membership.',
 				'input_schema'     => agents_channel_object_schema(
 					$base + array(
 						'member'    => $member,
@@ -173,7 +177,7 @@ function agents_member_read_permission( array $input ): bool {
 
 /** @param array<string,mixed> $input Ability input. */
 function agents_member_write_permission( array $input ): bool {
-	return ! is_wp_error( agents_member_scope( $input, true, allow_leave: true ) );
+	return ! is_wp_error( agents_member_scope( $input, true, allow_site: true, allow_leave: true ) );
 }
 
 /**
@@ -181,7 +185,7 @@ function agents_member_write_permission( array $input ): bool {
  *
  * @param array<string,mixed> $input Ability input.
  * @param bool                $write Require ownership or site management capability.
- * @param bool                $allow_site Allow the read-only site roster.
+ * @param bool                $allow_site Allow site roster reads or agent default writes.
  * @param bool                $allow_leave Allow update-member to remove the caller's own row.
  * @return array{scope:array{type:string,id:string},session:?array<string,mixed>,owner:array{type:string,key:string},direct?:list<string>,leaving?:bool}|\WP_Error
  */
@@ -189,10 +193,15 @@ function agents_member_scope( array $input, bool $write, bool $allow_site = fals
 	$scope_input = agents_conversation_sessions_array_value( $input['scope'] ?? null );
 	$type        = agents_conversation_sessions_string_value( $scope_input['type'] ?? '' );
 	$id          = agents_conversation_sessions_string_value( $scope_input['id'] ?? '' );
-	if ( 'site' === $type && $allow_site && ! $write ) {
+	if ( 'site' === $type && $allow_site && ! array_key_exists( 'id', $scope_input ) ) {
 		$principal = agents_conversation_sessions_principal( $input );
-		// The chat permission check uses the current WordPress user.
-		if ( null === $principal || get_current_user_id() !== $principal->acting_user_id || ! WP_Agent_Channel_Owner_Access::is_team_member( $principal ) ) {
+		// Capability and chat permission checks use the current WordPress user.
+		$current = null !== $principal && get_current_user_id() === $principal->acting_user_id;
+		if ( $write ) {
+			if ( ! $current || ! WP_Agent_Channel_Owner_Access::is_site_user( $principal ) || ! \WP_Agent_Capability_Scope::run( $principal->capability_ceiling, __NAMESPACE__ . '\\agents_conversation_sessions_can_manage_any' ) ) {
+				return new \WP_Error( 'agents_site_policy_forbidden', 'Only site managers can change agent response defaults.', array( 'status' => 403 ) );
+			}
+		} elseif ( ! $current || ! WP_Agent_Channel_Owner_Access::is_team_member( $principal ) ) {
 			return new \WP_Error( 'agents_site_roster_forbidden', 'Only site team members can read the site roster.', array( 'status' => 403 ) );
 		}
 		return array(
@@ -313,7 +322,7 @@ function agents_list_members( array $input ): array|\WP_Error {
 	}
 
 	$scopes  = agents_member_context_scopes( $context );
-	$members = $store->resolve( $scopes, agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' ) );
+	$members = $store->resolve( $scopes, agents_conversation_sessions_string_value( $context['session']['agent_slug'] ?? '' ), direct: ! empty( $context['direct'] ) );
 	if ( null === $members ) {
 		return agents_member_store_unavailable();
 	}
@@ -445,7 +454,7 @@ function agents_update_member( array $input ): array|\WP_Error {
 	if ( ! WP_Agent_Conversation_Member_Store::enabled() ) {
 		return new \WP_Error( 'agents_member_store_disabled', 'Conversation members need the table conversation store (agents_api_enable_default_conversation_store).', array( 'status' => 501 ) );
 	}
-	$context = agents_member_scope( $input, true, allow_leave: true );
+	$context = agents_member_scope( $input, true, allow_site: true, allow_leave: true );
 	if ( is_wp_error( $context ) ) {
 		return $context;
 	}
@@ -455,7 +464,7 @@ function agents_update_member( array $input ): array|\WP_Error {
 	$member    = agents_conversation_sessions_string_value( $input['member'] ?? '' );
 	$operation = $input['operation'] ?? null;
 	$policy    = array_key_exists( 'policy', $input ) ? $input['policy'] : array();
-	if ( ! WP_Agent_Response_Policy::is_member( $member ) || ! in_array( $operation, array( 'set', 'remove' ), true ) ) {
+	if ( ! WP_Agent_Response_Policy::is_member( $member ) || ! in_array( $operation, array( 'set', 'remove' ), true ) || ( 'site' === $context['scope']['type'] && ! str_starts_with( $member, 'agent:' ) ) ) {
 		return new \WP_Error( 'agents_member_invalid_update', 'A valid member and operation are required.', array( 'status' => 400 ) );
 	}
 	if ( ! is_array( $policy ) || ! WP_Agent_Response_Policy::is_valid( $policy ) || ( array() !== $policy && ( 'remove' === $operation || str_starts_with( $member, 'user:' ) ) ) ) {

@@ -346,17 +346,41 @@ $thread_scope = $member_scope( 'channel', $channel['id'] );
 $session_scope = $member_scope( 'session', $session['session_id'] );
 $assert( array(), $run( 'list-members', $thread_scope + $bot_a )['members'], 'observed participants do not become members' );
 $GLOBALS['channel_smoke_user'] = 1;
-update_option( 'agents_api_default_response_policy', array( 'other' => 'context' ) );
+update_option( 'agents_api_default_response_policy', array( 'other' => 'context', 'agents' => 'never' ) );
+$site_scope = array( 'scope' => array( 'type' => 'site' ) );
+$remove_site_a = $site_scope + array( 'operation' => 'remove', 'member' => 'agent:bot-a' );
+$run( 'update-member', $site_scope + $set_a + array( 'policy' => array( 'respond' => 'never', 'agents' => 'message' ) ) );
+$precedence_session = $transcripts->create_session_for_owner( AgentsAPI\AI\Connectors\agents_a2a_site_workspace(), $owner['session_owner'] );
+$precedence_scope = $member_scope( 'session', $precedence_session );
 $assert( array( 'success' => true ), $run( 'update-member', $parent_scope + $set_a + array( 'policy' => array( 'respond' => 'always', 'who' => array( 'owner', 'user:2' ) ) ) ), 'administrator sets channel member' );
 $assert( array( 'agent:bot-a' => true ), array_column( $run( 'list-members', $thread_scope + $bot_a )['members'], 'inherited', 'member' ), 'a channel reports its parent roster as inherited' );
 $run( 'update-member', $thread_scope + $set_a + array( 'policy' => array( 'continue' => 'participants' ) ) );
 $run( 'update-member', $session_scope + $set_a + array( 'policy' => array( 'respond' => 'mention' ) ) );
+$run( 'update-member', $precedence_scope + $set_a + array( 'policy' => array( 'respond' => 'mention' ) ) );
 $assert( 'agents_member_invalid_policy', $run( 'update-member', $session_scope + $set_a + array( 'policy' => array( 'unexpected' => true ) ) ), 'unknown policy field is rejected' );
 $GLOBALS['channel_smoke_user'] = 2;
 $GLOBALS['channel_smoke_links'][2][] = array( 'connector' => 'discord', 'external_user_id' => $author );
 $assert( 'permission_denied', $run( 'update-member', $session_scope + $set_a ), 'linked reader cannot change membership' );
-$listed = $run( 'list-members', $session_scope );
-$assert( array( array( 'member' => 'agent:bot-a', 'policy' => array( 'respond' => 'mention', 'continue' => 'participants', 'who' => array( 'owner', 'user:2' ), 'other' => 'context', 'start' => 'mention', 'join' => 'mention', 'agents' => 'mention' ), 'can_chat' => false, 'name' => 'Bot A', 'avatar_url' => 'https://avatars.test/bot-a', 'inherited' => false, 'overrides' => array( 'respond' => 'mention' ) ) ), $listed['members'], 'linked reader sees the policy merged across all four levels, and what this session sets' );
+$listed = $run( 'list-members', $precedence_scope );
+$expected_policy = array(
+	'respond'  => array( 'mention', 'session' ),
+	'continue' => array( 'participants', 'thread' ),
+	'who'      => array( array( 'owner', 'user:2' ), 'channel' ),
+	'agents'   => array( 'message', 'site' ),
+	'other'    => array( 'context', 'site_policy' ),
+	'start'    => array( 'mention', 'builtin' ),
+	'join'     => array( 'mention', 'builtin' ),
+);
+$assert( array( 'agent:bot-a' ), array_column( $listed['members'], 'member' ), 'linked reader sees only members of this conversation' );
+foreach ( $expected_policy as $field => $expected ) {
+	$assert( $expected, array( $listed['members'][0]['policy'][ $field ], $listed['members'][0]['policy_source'][ $field ] ), "effective $field respects precedence and gives its source" );
+}
+$assert( array( 'respond' => 'mention' ), $listed['members'][0]['overrides'], 'linked reader sees only the overrides set at this session' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $remove_site_a );
+update_option( 'agents_api_default_response_policy', array( 'other' => 'context' ) );
+$transcripts->delete_session( $precedence_session );
+$GLOBALS['channel_smoke_user'] = 2;
 $assert( false, $listed['can_update'], 'linked reader is told they cannot change members' );
 $GLOBALS['channel_smoke_user'] = 0;
 $assert( false, $run( 'list-members', $session_scope + $bot_a )['members'][0]['can_chat'] ?? null, 'an agent token can read the roster without having chat access' );
@@ -374,7 +398,7 @@ $assert( 'client-chat-1', $run( 'get-conversation-session', array( 'session_id' 
 $solo = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session'];
 $solo_scope = $member_scope( 'session', $solo['session_id'] );
 $solo_agent = $run( 'list-members', $solo_scope )['members'][0];
-$assert( array( 'always', true ), array( $solo_agent['policy']['respond'], $solo_agent['inherited'] ), 'the default 1:1 agent always responds and has no local membership' );
+$assert( array( 'always', 'starter', true ), array( $solo_agent['policy']['respond'], $solo_agent['policy_source']['respond'], $solo_agent['inherited'] ), 'the default 1:1 agent always responds and has no local membership' );
 $assert( array( 'success' => true ), $run( 'update-member', $solo_scope + $set_a + array( 'policy' => array( 'respond' => 'never' ) ) ), 'non-admin session owner can set policy' );
 $solo_id = array( 'session_id' => $solo['session_id'] );
 $post = $solo_id + array( 'messages' => array( array( 'role' => 'user', 'content' => 'Hello from user 3' ) ) );
@@ -1267,8 +1291,13 @@ foreach ( array( 'agent:bot-a', 'agent:bot-b' ) as $member ) {
 }
 $agents_in  = static fn (): array => array_values( array_filter( array_column( $run( 'list-members', $left_scope )['members'], 'member' ), static fn ( string $member ): bool => str_starts_with( $member, 'agent:' ) ) );
 $assert( array( 'agent:bot-a', 'agent:bot-b' ), $agents_in(), 'both agents are in the channel' );
+$set_b = array( 'operation' => 'set', 'member' => 'agent:bot-b' );
+$run( 'update-member', $site_scope + $set_b + array( 'policy' => array( 'respond' => 'always' ) ) );
 do_action( 'wp_agent_deleted', 'bot-b' );
 $assert( array( 'agent:bot-a' ), $agents_in(), 'a deleted agent is no longer a member' );
+$run( 'update-member', $left_scope + $set_b );
+$assert( 'builtin', array_column( $run( 'list-members', $left_scope )['members'], 'policy_source', 'member' )['agent:bot-b']['respond'], 'adding the same slug after deletion does not restore the site default' );
+$run( 'update-member', $left_scope + array( 'operation' => 'remove', 'member' => 'agent:bot-b' ) );
 
 // Mentions are private, survive replays, and never grant read access.
 $GLOBALS['channel_smoke_user'] = 1;
@@ -1699,7 +1728,7 @@ add_filter( 'agents_chat_tools', $limit_bot_a, 10, 2 );
 $context_cli( array(), $cli_context + array( 'agent' => 'bot-a' ) );
 $assert( array( 'read' ), json_decode( WP_CLI::$output, true )['tools'], 'the site can keep an agent to its own tools, whoever asks' );
 remove_filter( 'agents_chat_tools', $limit_bot_a );
-$assert( true, str_contains( $cli_text, 'Response settings for agent:bot-a here: ' . $cli_update['policy'] ) && str_contains( $cli_text, "wp --user=1 agents members update --session=$native_session --member=agent:bot-a" ) && str_contains( $cli_text, "--channel={$native['id']} --member=agent:bot-a" ), 'CLI context shows the resolved policy and both update scopes to the admin' );
+$assert( true, str_contains( $cli_text, 'Response settings for agent:bot-a here: ' . $cli_update['policy'] ) && str_contains( $cli_text, "wp --user=1 agents members update --session=$native_session --member=agent:bot-a" ) && str_contains( $cli_text, "--channel={$native['id']} --member=agent:bot-a" ) && str_contains( $cli_text, '--site --member=agent:bot-a' ), 'CLI context shows the resolved policy and all update scopes to the admin' );
 $assert( false, str_contains( $run( 'compose-chat-context', array( 'session_id' => $native_session ) )['text'], 'Response settings for' ), 'calling the ability outside the command does not advertise CLI settings' );
 $GLOBALS['channel_smoke_user'] = 2;
 $cli_error = '';
@@ -1754,8 +1783,7 @@ $GLOBALS['channel_smoke_team'] = array( 3, 4 );
 $assert( $all, $native_access( 3 ), 'someone on the team finds, reads and searches a site channel' );
 $assert( $none, $native_access( 4 ), 'a user without read on this site cannot see a site channel' );
 
-// A site roster is read-only and independent of conversation membership.
-$site_scope = array( 'scope' => array( 'type' => 'site' ) );
+// A site roster is read-only and independent of conversation membership and defaults.
 $GLOBALS['channel_smoke_user'] = 1;
 $run( 'update-member', $team_scope + array( 'operation' => 'set', 'member' => 'user:6' ) );
 $GLOBALS['channel_smoke_user'] = 6;
@@ -1771,9 +1799,51 @@ $assert( array( array( 'user:3', 'agent:bot-a' ), true ), array( array_column( $
 $page = $run( 'list-members', $site_scope + array( 'limit' => 2, 'offset' => 4 ) );
 $assert( array( array( 'agent:bot-b' ), false ), array( array_column( $page['members'], 'member' ), $page['has_more'] ), 'last site roster page has no more entries' );
 $assert( 'permission_denied', $run( 'list-members', $site_scope + array( 'principal' => WP_Agent_Execution_Principal::agent_token( 2, 'bot-a', 11 ) ) ), 'agent tokens cannot read the site roster' );
-foreach ( array( 'update-member', 'pause-conversation', 'resume-conversation' ) as $write_ability ) {
+foreach ( array( 'pause-conversation', 'resume-conversation' ) as $write_ability ) {
 	$assert( 'permission_denied', $run( $write_ability, $site_scope + $set_a ), "$write_ability does not accept the site scope" );
 }
+
+// Site defaults affect chat only where the agent already belongs.
+$always = array( 'policy' => array( 'respond' => 'always' ) );
+$never  = array( 'policy' => array( 'respond' => 'never' ) );
+$assert( 'permission_denied', $run( 'update-member', $site_scope + $set_a + $always ), 'a team member cannot set a site default' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( 'permission_denied', $run( 'update-member', $site_scope + $set_a + $always + array( 'principal' => WP_Agent_Execution_Principal::agent_token( 1, 'bot-a', 11 ) ) ), 'an agent token cannot change even its own default under an admin account' );
+$assert( 'agents_member_invalid_update', $run( 'update-member', $site_scope + array( 'member' => 'user:1', 'operation' => 'set' ) ), 'site policy is only for agents' );
+foreach ( array( 'follows', 'overrides' ) as $mode ) {
+	$policy_channel = $run( 'create-channel', array( 'name' => "Policy: $mode", 'members' => array( 'user:2' ) ) )['channel']['id'];
+	$policy_scopes[ $mode ] = $member_scope( 'channel', $policy_channel );
+	$policy_sessions[ $mode ] = $run( 'create-conversation-session', array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $policy_channel ), 'main' => true ) )['session']['session_id'];
+}
+$run( 'update-member', $policy_scopes['follows'] + $set_a );
+$run( 'update-member', $policy_scopes['overrides'] + $set_a + $never );
+$run( 'update-member', $policy_scopes['overrides'] + $set_b );
+$assert( array( 'success' => true ), $run( 'update-member', $site_scope + $set_a + $always ), 'a manager sets an agent site default' );
+$run( 'update-member', $site_scope + $set_b + $always );
+$run( 'update-member', $site_scope + $set_a + $never );
+$personal_session = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
+$personal_reply = $run( 'chat', array( 'session_id' => $personal_session, 'agent' => 'bot-a', 'message' => 'Still a solo chat' ) );
+$assert( array( 'Reply from bot-a', false ), array( $personal_reply['reply'] ?? null, isset( $personal_reply['responders'] ) ), 'a site default neither silences the starter nor makes the session look explicitly rostered' );
+$run( 'update-member', $site_scope + $set_a + $always );
+$policy_members = static fn ( string $mode ): array => array_column( $run( 'list-members', $policy_scopes[ $mode ] )['members'], null, 'member' );
+$responders = static fn ( string $mode ): array => array_column( $run( 'chat', array( 'session_id' => $policy_sessions[ $mode ], 'message' => 'An unmentioned message' ) )['responders'], 'agent_slug' );
+$assert( array( 'bot-a' ), $responders( 'follows' ), 'only the member following its site default answers' );
+$assert( array( 'bot-b' ), $responders( 'overrides' ), 'the channel override silences A without changing B' );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( array( 'user:1', 'user:2', 'agent:bot-a' ), array_keys( $policy_members( 'follows' ) ), 'a default does not add Bot B to the channel roster' );
+$assert( array( 'site', 'channel' ), array( $policy_members( 'follows' )['agent:bot-a']['policy_source']['respond'], $policy_members( 'overrides' )['agent:bot-a']['policy_source']['respond'] ), 'a reader sees inherited and overridden policy sources' );
+$assert( $site_roster, $run( 'list-members', $site_scope ), 'site roster does not expose defaults' );
+$assert( 'permission_denied', $run( 'update-member', $remove_site_a ), 'a team member cannot clear the default' );
+$assert( 'agents_site_policy_forbidden', $member_execute( $remove_site_a ), 'the execute callback also refuses to clear a default without site management' );
+$assert( false, in_array( $policy_scopes['follows']['scope']['id'], array_column( $run( 'list-channels', $bot_b )['channels'], 'id' ), true ), 'a default does not put the channel on Bot B’s list' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $policy_scopes['overrides'] + $set_a );
+$assert( 'site', $policy_members( 'overrides' )['agent:bot-a']['policy_source']['respond'], 'clearing the local override returns to the site default' );
+$assert( array( 'bot-a', 'bot-b' ), $responders( 'overrides' ), 'both members answer once the channel follows their defaults' );
+$assert( array( 'success' => true ), $run( 'update-member', $remove_site_a ), 'the manager can clear the default' );
+$assert( array( 'builtin', array(), array( 'bot-b' ) ), array( $policy_members( 'follows' )['agent:bot-a']['policy_source']['respond'], $responders( 'follows' ), $responders( 'overrides' ) ), 'clearing A restores its old behavior without changing B' );
+$members_cli->update( array(), array( 'site' => true, 'member' => 'agent:bot-b', 'policy' => '{}' ) );
+$assert( array( 'builtin', array() ), array( $policy_members( 'overrides' )['agent:bot-b']['policy_source']['respond'], $responders( 'overrides' ) ), 'an empty site policy also clears the default through WP-CLI' );
 
 // Deletion uses the update authority and stops a queued responder chain.
 $GLOBALS['channel_smoke_user'] = 2;
@@ -1862,10 +1932,16 @@ $assert( array( 'member' => 'agent:bot-a', 'name' => 'Bot A', 'avatar_url' => 'h
 $assert( $access_of( 2, false, true, false ), $with_agent['viewer_access'], 'a direct channel with an agent can be deleted' );
 $agent_owner = array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $with_agent['id'] ) );
 $agent_main  = $run( 'create-conversation-session', $agent_owner + array( 'main' => true ) )['session']['session_id'];
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $site_scope + $set_a + $never );
+$GLOBALS['channel_smoke_user'] = 2;
 $called      = array();
 $reply       = $run( 'chat', array( 'session_id' => $agent_main, 'message' => 'Hello @bot-b', 'mentions' => array( $mention( 'bot-b' ) ) ) );
 $members     = $run( 'list-members', $member_scope( 'session', $agent_main ) )['members'];
-$assert( array( $agent_main, array( 'bot-a' ), array( 'agent:bot-a', 'user:2' ), 'always' ), array( $reply['session_id'], $called, array_column( $members, 'member' ), $members[0]['policy']['respond'] ), 'only the paired agent answers in place, without adding the mentioned agent' );
+$assert( array( $agent_main, array( 'bot-a' ), array( 'agent:bot-a', 'user:2' ), 'always' ), array( $reply['session_id'], $called, array_column( $members, 'member' ), $members[0]['policy']['respond'] ), 'the site default does not silence the paired agent or add the mentioned agent' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-member', $remove_site_a );
+$GLOBALS['channel_smoke_user'] = 2;
 $agent_channels = array_column( $run( 'list-channels', $bot_a )['channels'], null, 'id' );
 $assert( $bob_display, $agent_channels[ $with_agent['id'] ]['direct_member'], 'the paired agent sees the person' );
 wp_unregister_agent( 'bot-a' );
