@@ -489,7 +489,7 @@ function agents_message_thread_schema(): array {
 		'title'            => array( 'type' => 'string' ),
 		'message_count'    => array( 'type' => 'integer' ),
 		'last_activity_at' => array( 'type' => array( 'string', 'null' ) ),
-	) + agents_thread_detail_properties(), array( 'session_id', 'title', 'message_count', 'last_activity_at' ) );
+	) + agents_thread_detail_properties() + agents_conversation_working_agents_properties(), array( 'session_id', 'title', 'message_count', 'last_activity_at' ) );
 }
 
 /** @param array<mixed> $metadata Stored message metadata. */

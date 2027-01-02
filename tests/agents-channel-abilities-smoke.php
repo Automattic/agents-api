@@ -1133,8 +1133,9 @@ foreach ( $page_threads as $summary ) {
 	$assert( wp_json_encode( array_intersect_key( $summary, $details ) ), wp_json_encode( array_intersect_key( $list[ $summary['session_id'] ], $details ) ), 'the channel list returns the same thread details' );
 }
 $agent_page = $run( 'get-conversation-session', $main_input + $bot_a )['session']['messages'];
-$previewed = array_filter( array_column( $agent_page, 'thread' ), static fn ( array $thread ): bool => isset( $thread['participants'] ) );
-$assert( array(), $previewed, 'an agent does not see replies from threads other people started' );
+$agent_threads = array_column( $agent_page, 'thread' );
+$basic_fields = array( 'session_id', 'title', 'message_count', 'last_activity_at' );
+$assert( array( $basic_fields, $basic_fields ), array_map( 'array_keys', $agent_threads ), 'an agent sees only basic summaries of threads it cannot open' );
 $transcripts->delete_session( $answered );
 $transcripts->delete_session( $notes_thread['session_id'] );
 foreach ( array(
@@ -1271,10 +1272,27 @@ $queue = true;
 $background = $run( 'chat', array( 'run_id' => 'main-background' ) + $ask );
 $background_thread = array( 'session_id' => $background['session_id'] );
 $assert( array( $background['session_id'], $replacement ), array( $claim['session_id'], $background['message_session_id'] ), 'a background run holds the thread, not the main conversation' );
+// Give the session nonempty metadata so it serializes as an object for schema validation.
+$transcripts->update_session_summary( $replacement, array( 'fixture' => true ), '', '' );
+$working_fields = array_fill_keys( array( 'active_agents', 'next_agents', 'activity', 'waiting_agents' ), true );
+$read_background = static function () use ( $run, $main_chat, $background, $people_owner, $working_fields, $assert ): array {
+	$output = $run( 'get-conversation-session', $main_chat );
+	$threads = array_column( array_column( $output['session']['messages'], 'thread' ), null, 'session_id' );
+	$listed = array_column( $run( 'list-conversation-sessions', $people_owner )['sessions'], null, 'session_id' );
+	$thread = array_intersect_key( $threads[ $background['session_id'] ], $working_fields );
+	$assert( array_intersect_key( $listed[ $background['session_id'] ], $working_fields ), $thread, 'the message thread and the list report the same working fields' );
+	return array( $output, $thread['active_agents'] ?? null );
+};
+list( $background_page, $active ) = $read_background();
+$assert( array( array(), array( 'bot-a' ) ), array( $background_page['session']['active_agents'], $active ), 'only the message thread reports the working agent' );
+$schema = $GLOBALS['channel_smoke_abilities']['agents/get-conversation-session']['output_schema'];
+$validator = new AgentsAPI\AI\WP_Agent_Structured_Output_Request( $schema );
+$assert( null, $validator->validate( json_decode( wp_json_encode( $background_page ) ) ), 'the working thread fits the get-conversation-session output schema' );
 $waiting = $run( 'chat', $background_thread + array( 'message' => 'A queued follow-up', 'mentions' => array( $mention( 'bot-a' ) ) ) );
 $assert( true, $waiting['queued'] ?? false, 'a follow-up queues on the active thread' );
 $queue = false;
 $status( $claim, 'completed' );
+$assert( array(), $read_background()[1], 'the message thread reports no working agent once the run finishes' );
 $assert( array( $ask['message'], 'A queued follow-up', 'Reply from bot-a' ), array_column( $run( 'get-conversation-session', $background_thread )['session']['messages'], 'content' ), 'the queued follow-up runs in the thread without duplicating either message' );
 
 // Following is personal, persists across replays, and never grants access.
