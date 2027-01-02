@@ -1036,12 +1036,15 @@ KEY user_id (user_id,following)
 	/**
 	 * Attach thread summaries to a page from a main conversation without changing its stored messages.
 	 *
-	 * @param list<mixed>                       $messages  Page of messages.
-	 * @param WP_Agent_Execution_Principal|null $principal Reader, or null for trusted store callers.
+	 * @param list<mixed>                       $messages     Page of messages.
+	 * @param WP_Agent_Execution_Principal|null $principal    Reader, or null for trusted store callers.
+	 * @param list<string>|null                 $readable_ids Output parameter for readable thread IDs.
+	 * @param-out list<string>                  $readable_ids IDs of threads the reader can open.
 	 * @return list<mixed>
 	 */
-	public function with_message_threads( string $parent_id, array $messages, ?WP_Agent_Execution_Principal $principal = null ): array {
-		$keys = array();
+	public function with_message_threads( string $parent_id, array $messages, ?WP_Agent_Execution_Principal $principal = null, ?array &$readable_ids = null ): array {
+		$readable_ids = array();
+		$keys         = array();
 		foreach ( $messages as $message ) {
 			if ( is_array( $message ) && is_string( $message['id'] ?? null ) ) {
 				$keys[] = hash( 'sha256', $message['id'] );
@@ -1053,9 +1056,10 @@ KEY user_id (user_id,following)
 
 		$placeholders = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only the columns and placeholders are generated.
-		$rows    = $this->fetch_rows( $this->db()->prepare( 'SELECT ' . self::SESSION_COLUMNS . " FROM %i WHERE parent_session_id = %s AND origin_item_key IN ({$placeholders})", $this->table_name(), $parent_id, ...$keys ) );
-		$details = $this->thread_details( null === $principal ? $rows : $this->readable_threads( $rows, $principal ) );
-		$threads = array();
+		$rows         = $this->fetch_rows( $this->db()->prepare( 'SELECT ' . self::SESSION_COLUMNS . " FROM %i WHERE parent_session_id = %s AND origin_item_key IN ({$placeholders})", $this->table_name(), $parent_id, ...$keys ) );
+		$details      = $this->thread_details( null === $principal ? $rows : $this->readable_threads( $rows, $principal ) );
+		$readable_ids = array_map( 'strval', array_keys( $details ) );
+		$threads      = array();
 		foreach ( $rows as $row ) {
 			$session_id = self::string_value( $row['session_id'] );
 			$threads[ self::string_value( $row['origin_item_id'] ) ] = array(

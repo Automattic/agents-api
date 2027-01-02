@@ -809,15 +809,29 @@ function agents_get_conversation_session( array $input ) {
 		}
 	}
 	unset( $message );
-	$owner = agents_conversation_sessions_row_owner( $session );
+	$thread_ids = array();
+	$owner      = agents_conversation_sessions_row_owner( $session );
 	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === ( $owner['type'] ?? null ) ) {
 		$main_id = WP_Agent_Channel_Owner_Access::store()?->main_session_id( (int) $owner['key'] );
 		if ( null !== $main_id && ( $session['session_id'] ?? null ) === $main_id ) {
 			$session['is_main'] = true;
 			if ( $context['store'] instanceof WP_Agent_Table_Conversation_Store ) {
-				$page['messages'] = $context['store']->with_message_threads( $main_id, $page['messages'], $context['principal'] );
+				$page['messages'] = $context['store']->with_message_threads( $main_id, $page['messages'], $context['principal'], $thread_ids );
 			}
 		}
+	}
+	$agents = agents_conversation_sessions_working_agents( array( $session_id, ...$thread_ids ), $input );
+	if ( array() !== $thread_ids ) {
+		foreach ( $page['messages'] as &$message ) {
+			if ( ! is_array( $message ) || ! is_array( $message['thread'] ?? null ) ) {
+				continue;
+			}
+			$thread_id = $message['thread']['session_id'] ?? null;
+			if ( is_string( $thread_id ) && in_array( $thread_id, $thread_ids, true ) ) {
+				$message['thread'] += $agents[ $thread_id ];
+			}
+		}
+		unset( $message );
 	}
 	$principal = $context['principal'];
 	$workspace = agents_conversation_sessions_workspace( $context['input'] );
@@ -833,8 +847,7 @@ function agents_get_conversation_session( array $input ) {
 	} else {
 		$session['viewer'] = $principal->acting_user_id > 0 ? 'user:' . $principal->acting_user_id : null;
 	}
-	$agents = agents_conversation_session_working_agents( agents_conversation_sessions_string_value( $session['session_id'] ), $input );
-	return array( 'session' => $agents + $session );
+	return array( 'session' => $agents[ $session_id ] + $session );
 }
 
 /**
@@ -1803,40 +1816,7 @@ function agents_conversation_session_row_schema( bool $include_viewer = false ):
 			'updated_at'           => array( 'type' => array( 'string', 'null' ) ),
 			'last_read_at'         => array( 'type' => array( 'string', 'null' ) ),
 			'expires_at'           => array( 'type' => array( 'string', 'null' ) ),
-			'waiting_agents'        => array(
-				'type'  => 'array',
-				'items' => array(
-					'type'       => 'object',
-					'properties' => array(
-						'agent'  => array( 'type' => 'string' ),
-						'wait_id' => array( 'type' => 'string' ),
-						'wake_at' => array( 'type' => 'string' ),
-						'reason' => array( 'type' => array( 'string', 'null' ) ),
-					),
-				),
-			),
-			'activity'             => array(
-				'type'  => 'array',
-				'items' => array(
-					'type'       => 'object',
-					'properties' => array(
-						'agent'  => array( 'type' => 'string' ),
-						'run_id' => array( 'type' => 'string' ),
-						'label'  => array( 'type' => 'string' ),
-					),
-				),
-			),
-			'active_agents'        => array(
-				'type'        => 'array',
-				'items'       => array( 'type' => 'string' ),
-				'description' => 'Slugs of the agents working on a turn in this conversation now.',
-			),
-			'next_agents'          => array(
-				'type'        => 'array',
-				'items'       => array( 'type' => 'string' ),
-				'description' => 'Slugs of the agents whose turn comes after the active ones, in order.',
-			),
-		),
+		) + agents_conversation_working_agents_properties(),
 	);
 	if ( $include_viewer ) {
 		$schema['required']             = array( 'viewer' );
@@ -1846,6 +1826,45 @@ function agents_conversation_session_row_schema( bool $include_viewer = false ):
 		);
 	}
 	return $schema;
+}
+
+/** @return array<string,mixed> */
+function agents_conversation_working_agents_properties(): array {
+	return array(
+		'waiting_agents' => array(
+			'type'  => 'array',
+			'items' => array(
+				'type'       => 'object',
+				'properties' => array(
+					'agent'   => array( 'type' => 'string' ),
+					'wait_id' => array( 'type' => 'string' ),
+					'wake_at' => array( 'type' => 'string' ),
+					'reason'  => array( 'type' => array( 'string', 'null' ) ),
+				),
+			),
+		),
+		'activity'       => array(
+			'type'  => 'array',
+			'items' => array(
+				'type'       => 'object',
+				'properties' => array(
+					'agent'  => array( 'type' => 'string' ),
+					'run_id' => array( 'type' => 'string' ),
+					'label'  => array( 'type' => 'string' ),
+				),
+			),
+		),
+		'active_agents'  => array(
+			'type'        => 'array',
+			'items'       => array( 'type' => 'string' ),
+			'description' => 'Slugs of the agents working on a turn in this conversation now.',
+		),
+		'next_agents'    => array(
+			'type'        => 'array',
+			'items'       => array( 'type' => 'string' ),
+			'description' => 'Slugs of the agents whose turn comes after the active ones, in order.',
+		),
+	);
 }
 
 function agents_conversation_sessions_int_value( mixed $value ): int {

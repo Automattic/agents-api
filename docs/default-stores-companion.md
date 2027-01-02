@@ -206,7 +206,12 @@ more than a short one.
 Authors use the same fields as mention results (`author_id`,
 `author_display_name`, `author_is_bot`, and `agent_slug`, when present). Both
 fields are left out for threads the reader can’t open. On the main conversation,
-an agent gets them only for threads it started. Stores without message threads may omit the new fields. Reading or listing a
+an agent gets them only for threads it started. For threads the reader can open,
+the summary also includes `active_agents`, `next_agents`, `activity`, and
+`waiting_agents`, with the same meaning as in `agents/list-conversation-sessions`.
+These fields describe work in the thread, not in the main conversation.
+
+Stores without message threads may omit the thread fields. Reading or listing a
 message thread returns `parent_session_id` and `origin_item_id` so the original
 message can be found again.
 
