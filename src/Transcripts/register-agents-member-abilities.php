@@ -385,8 +385,7 @@ function agents_list_site_members( array $input ): array|\WP_Error {
 			$has_more = true;
 			break;
 		}
-		$entry     = array_filter( array(
-			'member'     => $member,
+		$entry     = array( 'member' => $member ) + array_filter( array(
 			'name'       => agents_member_name( $member ),
 			'avatar_url' => agents_member_avatar_url( $member ),
 		), static fn( string $value ): bool => '' !== $value );
