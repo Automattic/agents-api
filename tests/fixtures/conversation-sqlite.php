@@ -28,6 +28,10 @@ class WP_Error {
 	public function get_error_code(): string {
 		return $this->code;
 	}
+
+	public function get_error_data(): mixed {
+		return $this->data;
+	}
 }
 
 if ( ! function_exists( 'is_multisite' ) ) {
@@ -160,6 +164,13 @@ function dbDelta( string $sql ): void {
 		}
 	}
 	$db->pdo->exec( "CREATE TABLE IF NOT EXISTS $table (" . implode( ', ', $columns ) . ')' );
+	$existing = $db->pdo->query( "SELECT name FROM pragma_table_info('$table')" )->fetchAll( PDO::FETCH_COLUMN );
+	foreach ( $columns as $definition ) {
+		$name = explode( ' ', $definition, 2 )[0];
+		if ( ! in_array( $name, $existing, true ) ) {
+			$db->pdo->exec( "ALTER TABLE $table ADD COLUMN $definition" );
+		}
+	}
 	foreach ( $indexes ?? array() as $index ) {
 		$db->pdo->exec( $index );
 	}

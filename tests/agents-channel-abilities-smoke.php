@@ -838,6 +838,37 @@ $assert( 'https://elsewhere.example/blog', $run( 'update-channel', array( 'id' =
 $assert( array( 'https://elsewhere.example/blog' ), array_column( array_filter( $run( 'list-channels' )['channels'], static fn ( array $row ): bool => $row['id'] === $shop['id'] ), 'site_url' ), 'channel lists return the site' );
 $assert( null, $run( 'update-channel', array( 'id' => $shop['id'], 'site_url' => null ) )['channel']['site_url'], 'the site can be cleared' );
 $assert( 'agents_channel_bridged', $run( 'update-channel', array( 'id' => $channel['id'], 'name' => 'mine now' ) ), 'a bridged channel keeps its platform name' );
+
+// Exercise the schema upgrade from version 6 with existing channels and metadata.
+$GLOBALS['wpdb']->pdo->exec( 'ALTER TABLE ' . $store->table_name() . ' DROP COLUMN instructions' );
+update_option( WP_Agent_Channel_Store::SCHEMA_VERSION_OPTION, '6' );
+do_action( 'init' );
+$GLOBALS['channel_smoke_user'] = 0;
+$legacy = $run( 'get-channel', array( 'id' => $channel['id'] ) + $bot_a )['channel'];
+$assert( WP_Agent_Channel_Store::SCHEMA_VERSION, get_option( WP_Agent_Channel_Store::SCHEMA_VERSION_OPTION ), 'initialization upgrades a legacy channel table' );
+$assert( array( $channel['id'], $metadata, null ), array( $legacy['id'], $legacy['metadata'], $legacy['instructions'] ), 'the upgrade preserves channel data and leaves instructions unset' );
+$GLOBALS['channel_smoke_user'] = 1;
+$assert( 'Bridge guidance', $run( 'update-channel', array( 'id' => $channel['id'], 'instructions' => 'Bridge guidance' ) )['channel']['instructions'], 'a bridged channel can set local instructions' );
+$GLOBALS['channel_smoke_user'] = 0;
+$assert( 'Bridge guidance', $run( 'record-channel', $channel_identity + $bot_a )['channel']['instructions'], 'bridge re-records keep local instructions' );
+$GLOBALS['channel_smoke_user'] = 1;
+
+$instructions = "  Triage releases.\n\nKeep replies brief. \n";
+$note = $run( 'create-channel', array( 'name' => 'Notes', 'instructions' => $instructions ) )['channel'];
+$note_id = array( 'id' => $note['id'] );
+$assert( $instructions, $note['instructions'], 'create returns instructions with whitespace intact' );
+$assert( $instructions, $run( 'update-channel', $note_id + array( 'name' => 'Release notes' ) )['channel']['instructions'], 'an omitted instructions field keeps the text' );
+$assert( $instructions, array_column( $run( 'list-channels' )['channels'], 'instructions', 'id' )[ $note['id'] ], 'the channel list includes instructions' );
+$max_text = str_repeat( 'é', WP_Agent_Channel_Store::INSTRUCTIONS_MAX_LENGTH );
+$assert( $max_text, $run( 'update-channel', $note_id + array( 'instructions' => $max_text ) )['channel']['instructions'], 'the limit counts characters rather than bytes' );
+foreach ( array( 'create-channel' => array( 'name' => 'Too long' ), 'update-channel' => $note_id ) as $ability => $target ) {
+	$error = $run( $ability, $target + array( 'instructions' => $max_text . 'a' ) );
+	$assert( 'agents_channel_invalid_instructions', $error, "$ability rejects over-limit instructions" );
+	$assert( 400, is_wp_error( $error ) ? $error->get_error_data()['status'] : null, "$ability rejects over-limit instructions with HTTP 400" );
+}
+$assert( $max_text, $run( 'get-channel', $note_id )['channel']['instructions'], 'an invalid update keeps the stored instructions' );
+$assert( null, $run( 'update-channel', $note_id + array( 'instructions' => '' ) )['channel']['instructions'], 'an empty string clears instructions' );
+$assert( 'permission_denied', $run( 'update-channel', $note_id + array( 'instructions' => 'nope' ) + $bot_a ), 'agent tokens cannot change instructions' );
 $GLOBALS['channel_smoke_user'] = 2;
 $assert( 'permission_denied', $run( 'update-channel', array( 'id' => $shop['id'], 'name' => 'nope' ) ), 'only people who manage a channel can update it' );
 $assert( 'permission_denied', $run( 'update-channel', array( 'id' => $shop['id'], 'name' => 'nope' ) + $bot_a ), 'agents cannot update channels' );
@@ -853,6 +884,27 @@ $transcripts->update_title( (string) $thread, 'Launch plan' );
 $assert( 'Reply from bot-a', $run( 'chat', array( 'session_id' => $thread, 'agent' => 'bot-a', 'message' => 'Draft the launch plan' ) )['reply'] ?? null, 'bot-a answers Bob in the thread' );
 $GLOBALS['channel_smoke_user'] = 1;
 $assert( array( $thread ), array_column( $run( 'list-conversation-sessions', $team_owner )['sessions'], 'session_id' ), 'Alice sees Bob’s thread' );
+
+$team_main = $run( 'create-conversation-session', $team_owner + array( 'main' => true ) )['session']['session_id'];
+$shop_main = $run( 'create-conversation-session', array( 'session_owner' => array( 'type' => 'channel', 'key' => (string) $shop['id'] ), 'main' => true ) )['session']['session_id'];
+$team_id = array( 'id' => $team['id'] );
+$compose = static fn( string $session_id ): string => $run( 'compose-chat-context', array( 'session_id' => $session_id, 'client_context' => array( 'instructions' => 'Caller guidance' ) ) )['text'];
+$before = array_map( $compose, array( $team_main, $thread, $shop_main ) );
+$run( 'update-channel', array( 'id' => $space['id'], 'instructions' => 'Parent guidance' ) );
+$run( 'update-channel', $team_id + array( 'instructions' => $instructions ) );
+$parent_context = "\n\nChannel instructions:\nParent guidance\nEnd channel instructions.";
+$expected = $parent_context . "\n\nChannel instructions:\n" . $instructions . "\nEnd channel instructions.";
+$assert( array( $before[0] . $expected, $before[1] . $expected, $before[2] ), array_map( $compose, array( $team_main, $thread, $shop_main ) ), 'stored instructions apply parent-first to the main and thread, not other channels or caller hints' );
+$GLOBALS['channel_smoke_user'] = 2;
+$assert( $instructions, $run( 'get-channel', $team_id )['channel']['instructions'], 'a reader who cannot manage the channel can read instructions' );
+$assert( 'permission_denied', $run( 'update-channel', $team_id + array( 'instructions' => 'nope' ) ), 'a non-manager cannot change instructions' );
+$GLOBALS['channel_smoke_user'] = 1;
+$run( 'update-channel', $team_id + array( 'instructions' => 'New guidance' ) );
+$assert( $before[1] . $parent_context . "\n\nChannel instructions:\nNew guidance\nEnd channel instructions.", $compose( $thread ), 'the existing thread sees an edit on its next turn' );
+$assert( null, $run( 'update-channel', $team_id + array( 'instructions' => null ) )['channel']['instructions'], 'null clears instructions' );
+$assert( $before[1] . $parent_context, $compose( $thread ), 'clearing the child removes only its own instructions' );
+$run( 'update-channel', array( 'id' => $space['id'], 'instructions' => null ) );
+$assert( $before[1], $compose( $thread ), 'clearing all instructions restores the original context' );
 
 // Alice and Bob share a channel with Bot C, but only Alice can chat with it.
 $chat_access_channel = $run( 'create-channel', array( 'name' => 'Bot access', 'agent' => 'bot-c', 'members' => array( 'user:2' ) ) )['channel'];
@@ -1750,6 +1802,7 @@ foreach ( array( $member_scope( 'channel', $between_people['id'] ), $member_scop
 foreach ( array( 'name' => 'New name', 'visibility' => 'site' ) as $field => $value ) {
 	$assert( 'agents_direct_channel_fixed_settings', $run( 'update-channel', $direct_input + array( $field => $value ) ), 'direct channel cannot change ' . $field );
 }
+$assert( 'Direct guidance', $run( 'update-channel', $direct_input + array( 'instructions' => 'Direct guidance' ) )['channel']['instructions'], 'a direct channel can set local instructions' );
 foreach ( array( 6 => 'third person', 3 => 'administrator' ) as $user => $label ) {
 	$GLOBALS['channel_smoke_user'] = $user;
 	$assert( 'agents_conversation_session_owner_forbidden', $run( 'get-channel', $direct_input ), "$label cannot read the direct channel" );

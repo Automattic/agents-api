@@ -12,13 +12,16 @@ namespace AgentsAPI\Core\Database\Chat;
 final class WP_Agent_Channel_Store {
 	public const TABLE_SUFFIX              = 'agents_api_channels';
 	public const PARTICIPANTS_TABLE_SUFFIX = 'agents_api_channel_participants';
-	public const SCHEMA_VERSION            = '6';
+	public const SCHEMA_VERSION            = '7';
 	public const THREAD_MODES              = array( 'per-message', 'none', 'existing-only' );
 	public const VISIBILITY_MEMBERS        = 'members';
 	public const VISIBILITY_SITE           = 'site';
 	public const SCHEMA_VERSION_OPTION     = 'agents_api_channels_schema_version';
 
 	public const DIRECT_PREFIX = 'native-direct:';
+
+	/** Allow room in a 64 KB event for both the parent and channel text after JSON escaping. */
+	public const INSTRUCTIONS_MAX_LENGTH = 2048;
 
 	private \wpdb $db;
 
@@ -155,6 +158,13 @@ final class WP_Agent_Channel_Store {
 	 */
 	public function set_site_url( int $id, string $site_url ): bool {
 		$prepared = $this->db->prepare( 'UPDATE %i SET site_url = %s, updated_gmt = %s WHERE id = %d', $this->table_name(), $site_url, gmdate( 'Y-m-d H:i:s' ), $id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $prepared && false !== $this->db->query( $prepared );
+	}
+
+	/** Set this site's instructions for a channel, or clear them with an empty string. */
+	public function set_instructions( int $id, string $instructions ): bool {
+		$prepared = $this->db->prepare( 'UPDATE %i SET instructions = %s, updated_gmt = %s WHERE id = %d', $this->table_name(), $instructions, gmdate( 'Y-m-d H:i:s' ), $id );
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
 		return null !== $prepared && false !== $this->db->query( $prepared );
 	}
@@ -313,6 +323,7 @@ final class WP_Agent_Channel_Store {
  created_by bigint(20) unsigned NOT NULL DEFAULT 0,
  name varchar(255) NOT NULL DEFAULT '',
  site_url varchar(255) NOT NULL DEFAULT '',
+ instructions text NULL,
  metadata longtext NOT NULL,
  created_gmt datetime NOT NULL,
  updated_gmt datetime NOT NULL,
@@ -337,7 +348,7 @@ final class WP_Agent_Channel_Store {
 				return false;
 			}
 		}
-		foreach ( array( 'main_session_id', 'threads' ) as $column ) {
+		foreach ( array( 'main_session_id', 'threads', 'instructions' ) as $column ) {
 			if ( ! $this->db->get_results( $this->db->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $table, $column ), ARRAY_A ) ) {
 				return false;
 			}
@@ -473,6 +484,8 @@ final class WP_Agent_Channel_Store {
 		$row['created_by']      = agents_conversation_sessions_int_value( $row['created_by'] ?? 0 );
 		$site_url               = agents_conversation_sessions_string_value( $row['site_url'] ?? '' );
 		$row['site_url']        = '' === $site_url ? null : $site_url;
+		$instructions           = agents_conversation_sessions_string_value( $row['instructions'] ?? '' );
+		$row['instructions']    = '' === $instructions ? null : $instructions;
 		$row['main_session_id'] = $row['live_main_session_id'];
 		$row['direct_member']   = null;
 		$row['threads']         = '' !== $row['connector'] || ! in_array( $row['threads'] ?? null, self::THREAD_MODES, true ) ? null : $row['threads'];

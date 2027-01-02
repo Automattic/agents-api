@@ -185,9 +185,26 @@ channel's members with `agents/update-member`. By default people with
 change that. Set `site_url` when the channel is about one
 site, on this WordPress or elsewhere: agents answering there are told which site
 is meant, and nobody gains access to it. `agents/update-channel` changes the
-`name`, `visibility` or `site_url` later (`null` clears the site), for people who
-can manage the channel. To permanently delete a native channel and its conversations,
-call `agents/delete-channel` with its local `id`; success returns `{ "deleted": true }`.
+`name`, `visibility`, `site_url` or `instructions` later, for people who can
+manage the channel (`null` clears the site). Agent tokens cannot update channels.
+
+Set `instructions` when creating or updating a channel to guide every agent on
+every turn in its main conversation and threads. The field accepts up to 2,048
+characters, preserves line breaks, and rejects longer text with HTTP 400. Omit
+it on update to keep the current text; send `null` or `""` to clear it. Channel
+objects return the stored text or `null`, and anyone who can read the channel
+can read its instructions. Instructions are local to this WordPress site, so
+managers can also set them on direct and bridged channels without changing those
+channels' other restrictions. A child channel's prompt includes its immediate
+parent's instructions first, then its own. Edits apply on the next turn, even
+in existing threads.
+
+Don't put secrets in instructions. People in a child channel can see its parent's
+instructions through the composed chat context or an agent's replies, even if
+they can't read the parent channel.
+
+To permanently delete a native channel and its conversations, call
+`agents/delete-channel` with its local `id`; success returns `{ "deleted": true }`.
 For ordinary native channels, only the creator or a site manager can delete it,
 and sub-channels must be deleted first. Agent tokens cannot delete channels,
 and bridged channels must be managed on their platform.

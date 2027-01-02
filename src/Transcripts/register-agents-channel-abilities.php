@@ -28,6 +28,12 @@ add_filter( 'user_has_cap', array( WP_Agent_Channel_Owner_Access::class, 'grant_
 add_action(
 	'wp_abilities_api_init',
 	static function (): void {
+		$instructions = array(
+			'type'        => array( 'string', 'null' ),
+			'maxLength'   => WP_Agent_Channel_Store::INSTRUCTIONS_MAX_LENGTH,
+			'description' => 'Local instructions for agents in this channel and its threads. Null or an empty string clears them.',
+		);
+
 		$string   = array( 'type' => 'string' );
 		$metadata = array(
 			'type'                 => 'object',
@@ -68,6 +74,7 @@ add_action(
 				),
 				'name'              => $string,
 				'site_url'          => $site_url,
+				'instructions'      => $instructions,
 				'threads'           => $threads,
 				'effective_threads' => array_replace( $threads, array( 'description' => 'Effective bot reply setting after inheritance, or null for connector channels.' ) ),
 				'direct_member'     => array_replace(
@@ -191,24 +198,25 @@ add_action(
 				'description'   => 'Create a native channel as the current user. The creator becomes a member who can manage it. Accepts an optional default agent and bot reply setting; returns the channel.',
 				'input_schema'  => agents_channel_object_schema(
 					array(
-						'name'       => $string + array(
+						'name'         => $string + array(
 							'minLength' => 1,
 							'maxLength' => 255,
 						),
-						'agent'      => $string + array( 'description' => 'Registered agent with an always-respond policy.' ),
-						'parent_id'  => $id + array( 'description' => 'Native parent channel the caller can read.' ),
-						'kind'       => $string + array(
+						'agent'        => $string + array( 'description' => 'Registered agent with an always-respond policy.' ),
+						'parent_id'    => $id + array( 'description' => 'Native parent channel the caller can read.' ),
+						'kind'         => $string + array(
 							'enum'    => array( 'channel', 'direct' ),
 							'default' => 'channel',
 						),
-						'visibility' => $string + array(
+						'visibility'   => $string + array(
 							'enum'        => array( 'members', 'site' ),
 							'default'     => 'members',
 							'description' => 'members: only members can read and post. site: anyone who can read the site.',
 						),
-						'site_url'   => $site_url,
-						'threads'    => $threads,
-						'members'    => array(
+						'site_url'     => $site_url,
+						'instructions' => $instructions,
+						'threads'      => $threads,
+						'members'      => array(
 							'type'        => 'array',
 							'items'       => $string + array( 'pattern' => '^user:[1-9][0-9]*$' ),
 							'maxItems'    => 100,
@@ -237,14 +245,15 @@ add_action(
 				'description'   => 'Change the fields given and keep the rest. Returns the updated channel. Only native channels can change name, visibility and the bot reply setting.',
 				'input_schema'  => agents_channel_object_schema(
 					array(
-						'id'         => $id,
-						'name'       => $string + array(
+						'id'           => $id,
+						'name'         => $string + array(
 							'minLength' => 1,
 							'maxLength' => 255,
 						),
-						'visibility' => $string + array( 'enum' => array( 'members', 'site' ) ),
-						'site_url'   => $site_url,
-						'threads'    => $threads,
+						'visibility'   => $string + array( 'enum' => array( 'members', 'site' ) ),
+						'site_url'     => $site_url,
+						'instructions' => $instructions,
+						'threads'      => $threads,
 					),
 					array( 'id' )
 				),
@@ -677,6 +686,10 @@ function agents_create_channel( array $input ) {
 	if ( is_wp_error( $threads ) ) {
 		return $threads;
 	}
+	$instructions = agents_channel_instructions( $input['instructions'] ?? null );
+	if ( is_wp_error( $instructions ) ) {
+		return $instructions;
+	}
 	$visibility = agents_conversation_sessions_string_value( $input['visibility'] ?? WP_Agent_Channel_Store::VISIBILITY_MEMBERS );
 	$kind       = agents_conversation_sessions_string_value( $input['kind'] ?? 'channel' );
 	$channel    = $store->create_native_channel( agents_conversation_sessions_string_value( $input['name'] ?? '' ), $kind, $parent_id, $visibility, $principal->acting_user_id, $threads );
@@ -690,6 +703,12 @@ function agents_create_channel( array $input ) {
 			return new \WP_Error( 'agents_channel_record_failed', 'The channel was created without its site.' );
 		}
 		$channel['site_url'] = $site_url;
+	}
+	if ( '' !== $instructions ) {
+		if ( ! $store->set_instructions( (int) $id, $instructions ) ) {
+			return new \WP_Error( 'agents_channel_record_failed', 'The channel was created without its instructions.' );
+		}
+		$channel['instructions'] = $instructions;
 	}
 	foreach ( array_unique( $members ) as $member ) {
 		$roster->update( 'channel', $id, $member, array() );
@@ -762,7 +781,7 @@ function agents_update_channel_permission( array $input ): bool {
 }
 
 /**
- * Change a channel's name, visibility, site or bot reply setting.
+ * Change a channel's name, visibility, site, instructions or bot reply setting.
  *
  * @param array<string,mixed> $input Ability input.
  * @return array<string,mixed>|\WP_Error
@@ -795,10 +814,15 @@ function agents_update_channel( array $input ): array|\WP_Error {
 	if ( is_wp_error( $threads ) ) {
 		return $threads;
 	}
+	$instructions = agents_channel_instructions( $input['instructions'] ?? null );
+	if ( is_wp_error( $instructions ) ) {
+		return $instructions;
+	}
 	$saved   = ( null === $name || $store->set_name( $id, $name ) )
 		&& ( ! array_key_exists( 'threads', $input ) || $store->set_threads( $id, $threads ) )
 		&& ( ! isset( $input['visibility'] ) || $store->set_visibility( $id, agents_conversation_sessions_string_value( $input['visibility'] ) ) )
-		&& ( ! array_key_exists( 'site_url', $input ) || $store->set_site_url( $id, $site_url ) );
+		&& ( ! array_key_exists( 'site_url', $input ) || $store->set_site_url( $id, $site_url ) )
+		&& ( ! array_key_exists( 'instructions', $input ) || $store->set_instructions( $id, $instructions ) );
 	$channel = $saved ? $store->get_channel( $id ) : null;
 	return null === $channel ? new \WP_Error( 'agents_channel_record_failed', 'The channel could not be updated.' ) : array( 'channel' => $channel );
 }
@@ -839,6 +863,14 @@ function agents_channel_site_url( mixed $value ): string|\WP_Error {
 	return '' === $url || ( strlen( $url ) <= 255 && 1 === preg_match( '~^https?://[^\s/?#@"<>]+(/[^\s?#"<>]*)?$~iu', $url ) )
 		? $url
 		: new \WP_Error( 'agents_channel_invalid_site', 'The site must be an http or https URL without a login, query or fragment.', array( 'status' => 400 ) );
+}
+
+/** Validate local channel instructions without changing their whitespace. */
+function agents_channel_instructions( mixed $value ): string|\WP_Error {
+	$value ??= '';
+	return is_string( $value ) && mb_strlen( $value, 'UTF-8' ) <= WP_Agent_Channel_Store::INSTRUCTIONS_MAX_LENGTH
+		? $value
+		: new \WP_Error( 'agents_channel_invalid_instructions', 'Channel instructions must be text of at most ' . WP_Agent_Channel_Store::INSTRUCTIONS_MAX_LENGTH . ' characters.', array( 'status' => 400 ) );
 }
 
 /**

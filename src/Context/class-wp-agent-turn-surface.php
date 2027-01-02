@@ -15,7 +15,7 @@ final class WP_Agent_Turn_Surface {
 	 *
 	 * @param array<mixed>             $client_context Caller-provided client hints.
 	 * @param array<string,mixed>|null $session        Already-authorized session row from the store.
-	 * @return array{client:string,channel?:array<string,mixed>,thread_title?:string,label?:string}
+	 * @return array{client:string,channel?:array<string,mixed>,thread_title?:string,label?:string,instructions?:list<string>}
 	 */
 	public static function resolve( array $client_context, ?array $session ): array {
 		$channels = array();
@@ -58,6 +58,15 @@ final class WP_Agent_Turn_Surface {
 				$surface[ $field ] = $value;
 			}
 		}
+		// Instructions are prompt text, not display hints. Only use the stored rows.
+		$parent_id  = is_array( $channel['parent'] ?? null ) ? ( $channel['parent']['id'] ?? null ) : null;
+		$channel_id = $channel['id'] ?? null;
+		foreach ( array( $parent_id, $channel_id ) as $id ) {
+			$text = $channels[ \AgentsAPI\AI\agents_api_numeric_to_int( $id ) ]['instructions'] ?? null;
+			if ( is_string( $text ) && '' !== $text ) {
+				$surface['instructions'][] = $text;
+			}
+		}
 		return $surface;
 	}
 
@@ -95,13 +104,14 @@ final class WP_Agent_Turn_Surface {
 		if ( '' !== $label ) {
 			$where = $label . ( '' === $where ? '' : ': ' . $where );
 		}
-		if ( '' === $where ) {
-			return '';
-		}
-
 		$site_url = self::one_line( $channel['site_url'] ?? null );
-		return 'You are replying in ' . $where . '.'
+		$text     = '' === $where ? '' : 'You are replying in ' . $where . '.'
 			. ( '' === $site_url ? '' : ' This channel is about ' . $site_url );
+		// Close each block so the registry's section trim preserves trailing line breaks.
+		foreach ( $surface['instructions'] ?? array() as $instructions ) {
+			$text .= ( '' === $text ? '' : "\n\n" ) . "Channel instructions:\n" . $instructions . "\nEnd channel instructions.";
+		}
+		return $text;
 	}
 
 	/** @param mixed $value Raw client identifier. */
