@@ -1130,6 +1130,51 @@ $in_thread = $run( 'chat', $answer_thread + array( 'message' => 'Still here @bot
 $assert( array( $replacement, array(), 'Reply from bot-a' ), array( $silent['session_id'], $silent['responders'], $in_thread['reply'] ), 'existing-only answers in an existing thread but not in main' );
 update_option( 'agents_api_default_threads', 'per-message' );
 
+// An addressed follow-up uses only the author's latest mention in this thread.
+$addressed_channel = $run( 'create-channel', array( 'name' => 'Addressed replies', 'members' => array( 'user:2' ), 'threads' => 'per-message' ) )['channel'];
+$addressed_scope = $member_scope( 'channel', $addressed_channel['id'] );
+foreach ( array( 'bot-a', 'bot-b' ) as $slug ) {
+	$updated = $run( 'update-member', $addressed_scope + array( 'member' => 'agent:' . $slug, 'operation' => 'set', 'policy' => array( 'respond' => 'mention', 'continue' => 'addressed' ) ) );
+	$assert( true, $updated['success'] ?? false, "$slug accepts the addressed policy" );
+}
+$addressed_main = $run( 'create-conversation-session', array( 'main' => true, 'session_owner' => array( 'type' => 'channel', 'key' => (string) $addressed_channel['id'] ) ) )['session']['session_id'];
+$origin = $run( 'chat', array( 'session_id' => $addressed_main, 'message' => 'Check this', 'mentions' => array( $mention( 'bot-a' ) ) ) );
+$addressed_thread = $origin['session_id'];
+$assert( array( 'bot-a' ), array_column( $origin['responders'], 'agent_slug' ), 'a mention opens the addressed thread' );
+$assert( true, $addressed_main !== $addressed_thread, 'the mention was answered in a thread' );
+
+// Put the origin outside the latest transcript page, behind mentions not written by Alice.
+$unattributed = array( 'role' => 'assistant', 'content' => 'Imported note', 'metadata' => array( 'mentions' => array( $mention( 'bot-b' ) ) ) );
+$agent_note = array( 'metadata' => array( 'agent_slug' => 'bot-a', 'author_id' => '1' ) + $unattributed['metadata'] ) + $unattributed;
+$assert( true, $transcripts->append_messages( $addressed_thread, array_fill( 0, 100, $unattributed ) ), 'the thread spans more than one transcript page' );
+$assert( true, $transcripts->append_messages( $addressed_thread, array( $agent_note ) ), 'an agent wrote a mention while acting for Alice' );
+foreach ( array(
+	array( 1, $addressed_main, 'A separate post', array(), array() ),
+	array( 2, $addressed_thread, 'What happened?', array(), array() ),
+	array( 1, $addressed_thread, 'Yes please', array(), array( 'bot-a' ) ),
+	array( 2, $addressed_thread, 'Your turn', array( $mention( 'bot-b' ) ), array( 'bot-b' ) ),
+	array( 1, $addressed_thread, 'Keep going', array(), array( 'bot-a' ) ),
+	array( 2, $addressed_thread, 'Go on', array(), array( 'bot-b' ) ),
+	array( 1, $addressed_thread, 'Compare notes', array( $mention( 'bot-b' ), $mention( 'bot-a' ) ), array( 'bot-a', 'bot-b' ) ),
+	array( 1, $addressed_thread, 'Thanks, continue', array(), array( 'bot-a', 'bot-b' ) ),
+) as list( $user_id, $session_id, $message, $mentions, $expected ) ) {
+	$GLOBALS['channel_smoke_user'] = $user_id;
+	$result = $run( 'chat', compact( 'session_id', 'message', 'mentions' ) );
+	$assert( $expected, array_column( $result['responders'], 'agent_slug' ), "addressed routing: $message" );
+}
+// Mentions written via the transcript ability also count, including a person-only reset.
+foreach ( array(
+	array( $mention( 'bot-b' ), array( 'bot-b' ) ),
+	array( array( 'type' => 'user', 'id' => 2 ), array() ),
+) as list( $addressee, $expected ) ) {
+	$run( 'append-conversation-session', array( 'session_id' => $addressed_thread, 'messages' => array( array(
+		'role' => 'user', 'content' => 'Over to you', 'metadata' => array( 'mentions' => array( $addressee ) ),
+	) ) ) );
+	$result = $run( 'chat', array( 'session_id' => $addressed_thread, 'message' => 'Are you there?' ) );
+	$assert( $expected, array_column( $result['responders'], 'agent_slug' ), "the stored {$addressee['type']} mention replaces the previous addressees" );
+}
+$run( 'delete-channel', array( 'id' => $addressed_channel['id'] ) );
+
 $judge_channel = $run( 'create-channel', array( 'name' => 'Judged replies' ) )['channel'];
 $judge_main = $run( 'create-conversation-session', array( 'main' => true, 'session_owner' => array( 'type' => 'channel', 'key' => (string) $judge_channel['id'] ) ) )['session']['session_id'];
 foreach ( array( 'bot-a', 'bot-b' ) as $slug ) {

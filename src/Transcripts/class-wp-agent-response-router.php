@@ -16,7 +16,7 @@ final class WP_Agent_Response_Router {
 	 * conversation, and resolved mention targets. This decision grants no access.
 	 *
 	 * @param list<array{member:string,policy?:array<string,mixed>}> $members Ordered conversation members and their effective policies.
-	 * @param array{author:string,roles?:list<string>,is_owner?:bool,mentions?:list<array{type:string,id:string|int}>,is_command?:bool,is_new_conversation?:bool,hops?:int,hop_limit?:int,allow_self_mention?:bool} $message Trusted author principal (user:<id> or agent:<slug>) and message facts. For an agent author, hops counts the agent-triggered hops already taken since the user message.
+	 * @param array{author:string,roles?:list<string>,is_owner?:bool,mentions?:list<array{type:string,id:string|int}>,last_addressed?:list<string>,is_command?:bool,is_new_conversation?:bool,hops?:int,hop_limit?:int,allow_self_mention?:bool} $message Trusted author principal (user:<id> or agent:<slug>) and message facts. last_addressed lists agent slugs from the author's last mention. For an agent author, hops counts the agent-triggered hops already taken since the user message.
 	 * @param list<string> $authors Attributed principals in transcript order, before the incoming message. The first is the starter.
 	 * @param array<string,mixed> $nonmember_policy Resolved defaults for mentioned agents outside the roster, if configured.
 	 * @return array{decisions:array<string,array{outcome:string,judge?:true,criteria?:string}>,responders:list<string>,to_add:list<array{member:string,policy:array{respond:string}}>}
@@ -78,7 +78,7 @@ final class WP_Agent_Response_Router {
 	/**
 	 * @param string              $key     Candidate agent principal.
 	 * @param array<string,mixed> $policy  Effective policy.
-	 * @param array{author:string,roles?:list<string>,is_owner?:bool,is_command?:bool,is_new_conversation?:bool,hops?:int,hop_limit?:int,allow_self_mention?:bool} $message Message facts.
+	 * @param array{author:string,roles?:list<string>,is_owner?:bool,last_addressed?:list<string>,is_command?:bool,is_new_conversation?:bool,hops?:int,hop_limit?:int,allow_self_mention?:bool} $message Message facts.
 	 * @param list<string>        $authors Prior transcript authors.
 	 * @param array<string,true>  $targets Mentioned agent principals.
 	 * @param bool                $is_member Whether the agent is already in the roster.
@@ -93,6 +93,12 @@ final class WP_Agent_Response_Router {
 		$is_new    = $message['is_new_conversation'] ?? false;
 		$command   = $message['is_command'] ?? false;
 		$explicit  = $mentioned || $command;
+
+		$addressed = 'addressed' === $policy['continue'];
+		$follow_up = $addressed && ! $directed && ! $is_new && $is_member
+			&& str_starts_with( $author, 'user:' ) && WP_Agent_Response_Policy::is_member( $author )
+			&& in_array( substr( $key, 6 ), $message['last_addressed'] ?? array(), true );
+
 		$ignore    = array( 'outcome' => 'ignore' );
 		$respond   = array( 'outcome' => 'respond' );
 		$otherwise = ! $is_new && $is_member && 'context' === $policy['other'] ? array( 'outcome' => 'context' ) : $ignore;
@@ -100,7 +106,8 @@ final class WP_Agent_Response_Router {
 		if ( ( $key === $author && ( empty( $message['allow_self_mention'] ) || ! $mentioned ) ) || 'never' === $policy['respond'] || ( $is_agent && 'never' === $policy['agents'] ) || ! self::matches_who( $policy['who'], $message ) ) {
 			return $ignore;
 		}
-		if ( $bounced || ( ! $mentioned && ( ( $is_agent && 'message' !== $policy['agents'] ) || $directed || ( 'mention' === $policy['respond'] && ! $command ) ) ) ) {
+		$needs_mention = ! $command && ( $addressed ? ! $follow_up : 'mention' === $policy['respond'] );
+		if ( $bounced || ( ! $mentioned && ( ( $is_agent && 'message' !== $policy['agents'] ) || $directed || $needs_mention ) ) ) {
 			return $otherwise;
 		}
 		if ( ! $is_member ) {
@@ -118,7 +125,7 @@ final class WP_Agent_Response_Router {
 			'eligible', 'judge' => true,
 			'starter'           => ( $authors[0] ?? null ) === $author,
 			'participants'      => in_array( $author, $authors, true ),
-			'mention'          => $explicit,
+			'mention', 'addressed' => $explicit || $follow_up,
 			default            => false,
 		};
 		return $continues || 'message' === $policy['join'] || ( 'mention' === $policy['join'] && $explicit ) ? $respond : $otherwise;

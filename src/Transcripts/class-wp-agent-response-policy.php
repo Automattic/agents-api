@@ -13,7 +13,7 @@ final class WP_Agent_Response_Policy {
 	private const VALUES        = array(
 		'respond'  => array( 'always', 'mention', 'never' ),
 		'start'    => array( 'message', 'mention', 'command' ),
-		'continue' => array( 'eligible', 'starter', 'participants', 'mention', 'judge' ),
+		'continue' => array( 'eligible', 'starter', 'participants', 'mention', 'addressed', 'judge' ),
 		'join'     => array( 'mention', 'message', 'never' ),
 		'other'    => array( 'context', 'ignore' ),
 		'agents'   => array( 'mention', 'message', 'never' ),
