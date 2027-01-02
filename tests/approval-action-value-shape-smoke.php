@@ -38,6 +38,7 @@ $raw = array(
 	),
 	'agent'               => 'agent-reviewer',
 	'creator'             => 'user-7',
+	'session_id'          => null,
 	'status'              => AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Status::PENDING,
 	'created_at'          => '2026-05-03T15:00:00Z',
 	'expires_at'          => '2026-05-04T15:00:00Z',

@@ -91,9 +91,14 @@ if ( ! function_exists( 'as_schedule_recurring_action' ) ) {
 		return count( $GLOBALS['routine_as_calls'] );
 	}
 }
-if ( ! function_exists( 'as_schedule_cron_action' ) ) {
-	function as_schedule_cron_action( int $start, string $schedule, string $hook, array $args = array(), string $group = '' ): int {
-		$GLOBALS['routine_as_calls'][] = array( 'fn' => 'cron', 'hook' => $hook, 'args' => $args, 'group' => $group, 'schedule' => $schedule );
+if ( ! function_exists( 'wp_timezone_string' ) ) {
+	function wp_timezone_string(): string {
+		return 'America/New_York';
+	}
+}
+if ( ! function_exists( 'as_schedule_single_action' ) ) {
+	function as_schedule_single_action( int $start, string $hook, array $args = array(), string $group = '' ): int {
+		$GLOBALS['routine_as_calls'][] = array( 'fn' => 'single', 'hook' => $hook, 'args' => $args, 'group' => $group, 'start' => $start );
 		return count( $GLOBALS['routine_as_calls'] );
 	}
 }
@@ -110,7 +115,9 @@ if ( ! function_exists( 'as_enqueue_async_action' ) ) {
 	}
 }
 
+require_once __DIR__ . '/fixtures/load-cron-expression.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine.php';
+require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-cron.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-option-lock.php';
 require_once __DIR__ . '/../src/Routines/interface-wp-agent-routine-backend.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-registry.php';
@@ -153,7 +160,19 @@ smoke_assert( '0 9 * * *', $cron_routine->get_expression(), 'cron routine: expre
 smoke_assert( 0, $cron_routine->get_interval_seconds(), 'cron routine: interval zero', $failures, $passes );
 smoke_assert( 'custom-session', $cron_routine->get_session_id(), 'cron routine: explicit session_id honoured', $failures, $passes );
 
+smoke_assert( 'America/New_York', $cron_routine->get_timezone(), "cron routine: the site's timezone is the default", $failures, $passes );
+smoke_assert( '', $routine->get_timezone(), 'interval routine: no timezone', $failures, $passes );
+
 // 3. Validation failures.
+foreach (
+	array(
+		'applies to `expression` routines' => array( 'interval' => 60, 'timezone' => 'UTC' ),
+		'is not a known timezone'          => array( 'expression' => '0 9 * * *', 'timezone' => 'Mars/Olympus' ),
+		'is not a cron expression'         => array( 'expression' => 'every monday' ),
+	) as $message => $args
+) {
+	smoke_assert_throws( static fn() => new WP_Agent_Routine( 'r', $args + array( 'agent' => 'a' ) ), $message, "rejects: {$message}", $failures, $passes );
+}
 smoke_assert_throws(
 	static fn() => new WP_Agent_Routine( '', array( 'agent' => 'a', 'interval' => 60 ) ),
 	'id cannot be empty',

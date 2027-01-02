@@ -16,9 +16,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 $failures = array();
 $passes   = 0;
 
-echo "agents-chat-jsonrpc-route-smoke\n";
-
 require_once __DIR__ . '/agents-api-smoke-helpers.php';
+
+$waiting_temp = $argv[1] ?? sys_get_temp_dir() . '/agents-a2a-smoke-' . bin2hex( random_bytes( 8 ) );
+if ( ! function_exists( 'get_temp_dir' ) ) {
+	function get_temp_dir(): string {
+		return $GLOBALS['waiting_temp'] . '/';
+	}
+}
 
 if ( extension_loaded( 'pdo_sqlite' ) ) {
 	require_once __DIR__ . '/fixtures/conversation-sqlite.php';
@@ -167,9 +172,33 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Named_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Table_Conversation_Store;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_prepare_turn;
+use function AgentsAPI\AI\Connectors\agents_a2a_try_waiting_stream_slot;
 use function AgentsAPI\AI\Connectors\agents_chat_jsonrpc_stream_turn;
 use function AgentsAPI\AI\Connectors\register_chat_handler;
 use function AgentsAPI\AI\Connectors\register_chat_stream_handler;
+
+if ( isset( $argv[1] ) ) {
+	$slots = array( agents_a2a_try_waiting_stream_slot( 2 ), agents_a2a_try_waiting_stream_slot( 2 ) );
+	if ( in_array( null, $slots, true ) ) {
+		exit( 1 );
+	}
+	echo "slots held\n";
+	sleep( 15 ); // Bounded even if the parent exits before killing us.
+	exit;
+}
+
+echo "agents-chat-jsonrpc-route-smoke\n";
+
+mkdir( $waiting_temp, 0700 );
+register_shutdown_function( static function () use ( $waiting_temp ): void {
+	foreach ( glob( $waiting_temp . '/agents-a2a-wait-*', GLOB_ONLYDIR ) as $dir ) {
+		foreach ( glob( $dir . '/*.lock' ) as $file ) {
+			unlink( $file );
+		}
+		rmdir( $dir );
+	}
+	rmdir( $waiting_temp );
+} );
 
 do_action( 'rest_api_init' );
 
@@ -211,7 +240,7 @@ $params = array(
 			array( 'kind' => 'text', 'text' => 'Hello ' ),
 			array( 'type' => 'text', 'text' => 'world' ),
 			array( 'type' => 'text', 'text' => 'SECRET', 'contentType' => 'context' ),
-			array( 'type' => 'file', 'file' => array( 'name' => 'a.png', 'mimeType' => 'image/png' ) ),
+			array( 'type' => 'file', 'file' => array( 'uri' => 'https://example.com/a.png', 'name' => 'a.png', 'mimeType' => 'image/png' ) ),
 		),
 	),
 	'metadata'       => array( 'locale' => 'es' ),
@@ -476,7 +505,7 @@ $claim = '';
 register_chat_handler(
 	static function ( array $input ) use ( &$claim ): array {
 		$claim = $input['_agents_run_claim_token'];
-		return 'queued-run' === $input['run_id']
+		return 'Wait for a remote reply' === $input['message']
 			? array( 'reply' => '', 'completed' => false, 'status' => 'pending' )
 			: array( 'reply' => 'sync reply' );
 	}
@@ -512,9 +541,9 @@ foreach ( array( '2026-01-02T12:00:00Z' => array( 'latest' ), '2026-01-02T13:00:
 }
 $filtered = $list( array( 'contextId' => 'latest', 'historyLength' => 3 ) )['result'];
 $task     = $filtered['tasks'][0];
-agents_api_smoke_assert_equals( array( 1, 'latest', 'completed', '2026-01-02T12:00:00+00:00', array( 'title' => null, 'source' => 'studio', 'messageCount' => 4 ) ), array( $filtered['totalSize'], $task['contextId'], $task['status']['state'], $task['status']['timestamp'], $task['metadata'] ), 'ListTasks filters and projects the session summary', $failures, $passes );
-agents_api_smoke_assert_equals( array( array( 'user', 'agent' ), array( '2', 'm-4' ), 'Latest question', array( 'author' => 'Reader', 'createdAt' => '2026-01-02T12:00:00+00:00' ) ), array( array_column( $task['history'], 'role' ), array_column( $task['history'], 'messageId' ), $task['history'][0]['parts'][0]['text'], (array) $task['history'][0]['metadata'] ), 'ListTasks returns the transcript tail with A2A roles and message metadata', $failures, $passes );
-agents_api_smoke_assert_equals( array( 'agent' => 'support-agent' ), (array) $task['history'][1]['metadata'], 'ListTasks names the agent that wrote each agent message', $failures, $passes );
+agents_api_smoke_assert_equals( array( 1, 'latest', 'completed', '2026-01-02T12:00:00+00:00', array( 'title' => null, 'source' => 'studio', 'messageCount' => 4, 'activeAgents' => array(), 'nextAgents' => array(), 'waitingAgents' => array(), 'activity' => array() ) ), array( $filtered['totalSize'], $task['contextId'], $task['status']['state'], $task['status']['timestamp'], $task['metadata'] ), 'ListTasks filters and projects the session summary', $failures, $passes );
+agents_api_smoke_assert_equals( array( array( 'agent', 'user', 'agent' ), array( '1', '2', 'm-4' ), 'Latest question', array( 'author' => 'Reader', 'createdAt' => '2026-01-02T12:00:00+00:00' ) ), array( array_column( $task['history'], 'role' ), array_column( $task['history'], 'messageId' ), $task['history'][1]['parts'][0]['text'], (array) $task['history'][1]['metadata'] ), 'ListTasks returns the transcript tail with A2A roles and message metadata', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'agent' => 'support-agent' ), (array) $task['history'][2]['metadata'], 'ListTasks names the agent that wrote each agent message', $failures, $passes );
 $joined = $list( array( 'contextId' => 'wrong-agent', 'historyLength' => 1 ) )['result'];
 $turn   = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'join-run', 'message' => array_replace( $params['message'], array( 'contextId' => 'wrong-agent' ) ) ) ), 'support-agent' ) );
 agents_api_smoke_assert_equals( array( 1, 'wrong-agent' ), array( $joined['totalSize'], is_array( $turn ) ? $turn['session_id'] : null ), 'another agent can read and continue a context its owner started with a different agent', $failures, $passes );
@@ -569,7 +598,7 @@ if ( extension_loaded( 'pdo_sqlite' ) ) {
 	agents_api_smoke_assert_equals( $expected_channel, $tasks['another-discord-thread']['metadata']['channel'] ?? null, 'ListTasks projects the same channel for another thread', $failures, $passes );
 	$parent_reads = array_filter( $GLOBALS['wpdb']->reads, static fn( string $sql ): bool => str_contains( $sql, 'WHERE c.id IN (' . $server['id'] . ')' ) );
 	agents_api_smoke_assert_equals( 1, count( $parent_reads ), 'ListTasks resolves a shared parent only once per request', $failures, $passes );
-	agents_api_smoke_assert_equals( array( 'title' => null, 'source' => 'studio', 'messageCount' => 4 ), $tasks['latest']['metadata'] ?? null, 'ListTasks leaves user-owned task metadata unchanged', $failures, $passes );
+	agents_api_smoke_assert_equals( array( 'title' => null, 'source' => 'studio', 'messageCount' => 4, 'activeAgents' => array(), 'nextAgents' => array(), 'waitingAgents' => array(), 'activity' => array() ), $tasks['latest']['metadata'] ?? null, 'ListTasks projects working state for user-owned tasks', $failures, $passes );
 	$thread = $list( array( 'contextId' => 'discord-thread' ) )['result']['tasks'][0] ?? null;
 	agents_api_smoke_assert_equals( $expected_channel, $thread['metadata']['channel'] ?? null, 'ListTasks projects channel metadata when filtering by context ID', $failures, $passes );
 
@@ -593,31 +622,59 @@ if ( extension_loaded( 'pdo_sqlite' ) ) {
 	echo "  SKIP ListTasks channel metadata and ability parity: pdo_sqlite is not available.\n";
 }
 
-$queued = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'queued-run' ) ), 'support-agent' ) );
+$send_queued = $request( 'SendStreamingMessage', array( 'message' => array( 'role' => 'ROLE_USER', 'messageId' => 'queued-message', 'contextId' => 'sess-9', 'parts' => array( array( 'text' => 'Wait for a remote reply' ) ) ) ) );
+$send_queued->set_header( 'A2A-Version', '1.0' );
+$holder = proc_open( array( PHP_BINARY, __FILE__, $waiting_temp ), array( 1 => array( 'pipe', 'w' ) ), $pipes );
+if ( ! is_resource( $holder ) ) {
+	throw new RuntimeException( 'Could not start waiting-slot holder.' );
+}
+add_filter( 'agents_a2a_stream_timeout_seconds', static fn() => 3 );
+try {
+	stream_set_timeout( $pipes[1], 5 );
+	if ( "slots held\n" !== fgets( $pipes[1] ) ) {
+		throw new RuntimeException( 'Waiting-slot holder did not acquire both slots.' );
+	}
+	$frames = array();
+	$write  = static function ( array $frame ) use ( &$frames ): void {
+		$frames[] = $frame['result']['task'] ?? $frame['result'] ?? $frame;
+	};
+	$start = microtime( true );
+	agents_chat_jsonrpc_handle( $send_queued, $write );
+	$queued_id   = $frames[0]['id'] ?? '';
+	$queued_task = static fn(): array => agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => $queued_id ) ) )->data['result'] ?? array();
+	$before      = $queued_task();
+	$subscribe   = $request( 'SubscribeToTask', array( 'id' => $queued_id ) );
+	$subscribe->set_header( 'A2A-Version', '1.0' );
+	agents_chat_jsonrpc_handle( $subscribe, $write );
+	agents_api_smoke_assert_equals( array( array( $queued_id, $queued_id ), 'working', true, $before ), array( array_map( static fn( array $frame ) => $frame['id'] ?? null, $frames ), $before['status']['state'] ?? null, microtime( true ) - $start < 1.5, $queued_task() ), 'at capacity send and subscribe return promptly with just the task and do not change its state', $failures, $passes );
+} finally {
+	proc_terminate( $holder, 9 );
+	fclose( $pipes[1] );
+	proc_close( $holder );
+}
+
 $frames = array();
-add_filter( 'agents_a2a_stream_timeout_seconds', static fn() => 2 );
-agents_chat_jsonrpc_stream_turn(
-	'queued-request',
-	$queued,
-	static function ( array $frame ) use ( &$frames, &$claim ): void {
+agents_chat_jsonrpc_handle(
+	$subscribe,
+	static function ( array $frame ) use ( &$frames, $queued_id, $claim ): void {
 		$frames[] = $frame['result'] ?? $frame;
 		// Simulate the off-request runtime appending after the first poll.
 		if ( 2 === count( $frames ) ) {
-			WP_Agent_Chat_Run_Control::append_run_messages( 'queued-run', $claim, array( array( 'role' => 'user', 'content' => 'Hello world' ), array( 'role' => 'assistant', 'content' => 'later reply' ) ) );
+			WP_Agent_Chat_Run_Control::append_run_messages( $queued_id, $claim, array( array( 'role' => 'user', 'content' => 'Wait for a remote reply' ), array( 'role' => 'assistant', 'content' => 'later reply' ) ) );
 		}
-		if ( 3 === count( $frames ) && 'later reply' === ( $frame['result']['status']['message']['parts'][0]['text'] ?? null ) ) {
-			WP_Agent_Chat_Run_Control::set_run_status( 'queued-run', $claim, 'completed' );
+		if ( 'later reply' === ( $frame['result']['statusUpdate']['status']['message']['parts'][0]['text'] ?? null ) ) {
+			WP_Agent_Chat_Run_Control::set_run_status( $queued_id, $claim, 'completed' );
 		}
 	}
 );
 $last = end( $frames );
-agents_api_smoke_assert_equals( array( 'working', 'later reply', 'completed', true ), array( $frames[2]['status']['state'] ?? null, $frames[2]['status']['message']['parts'][0]['text'] ?? null, $last['status']['state'] ?? null, $last['final'] ?? null ), 'queued run emits the later reply while working and completes the stream', $failures, $passes );
-$get = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'queued-run' ) ) )->data;
-agents_api_smoke_assert_equals( array( 'completed', array( 'later reply' ) ), array( $get['result']['status']['state'] ?? null, array_map( static fn( array $message ): string => $message['parts'][0]['text'], $get['result']['history'] ?? array() ) ), 'tasks/get recovers only this run’s reply', $failures, $passes );
-$wrong_agent = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'queued-run' ), 'other-agent' ) )->data;
+agents_api_smoke_assert_equals( array( 'TASK_STATE_WORKING', 'later reply', 'later reply', 'TASK_STATE_COMPLETED' ), array( $frames[1]['statusUpdate']['status']['state'] ?? null, $frames[2]['statusUpdate']['status']['message']['parts'][0]['text'] ?? null, $frames[3]['artifactUpdate']['artifact']['parts'][0]['text'] ?? null, $last['statusUpdate']['status']['state'] ?? null ), 'after the slot holder is killed, the stream follows the queued run to completion', $failures, $passes );
+$get = $queued_task();
+agents_api_smoke_assert_equals( array( 'completed', array( 'later reply' ) ), array( $get['status']['state'] ?? null, array_map( static fn( array $message ): string => $message['parts'][0]['text'], $get['history'] ?? array() ) ), 'tasks/get recovers only this run’s reply', $failures, $passes );
+$wrong_agent = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => $queued_id ), 'other-agent' ) )->data;
 agents_api_smoke_assert_equals( -32001, $wrong_agent['error']['code'] ?? null, 'tasks/get is bound to the agent endpoint', $failures, $passes );
 $GLOBALS['__agents_api_smoke_current_user_id'] = 8;
-$foreign_task = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'queued-run' ) ) )->data;
+$foreign_task = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => $queued_id ) ) )->data;
 agents_api_smoke_assert_equals( -32001, $foreign_task['error']['code'] ?? null, 'tasks/get does not expose another principal’s run', $failures, $passes );
 $GLOBALS['__agents_api_smoke_current_user_id'] = 7;
 
@@ -645,6 +702,22 @@ agents_api_smoke_assert_equals(
 	$passes
 );
 
+$no_provider  = static fn() => static fn() => new WP_Error( 'no_provider', 'No AI provider is set up.' );
+$failed_input = agents_a2a_prepare_turn( agents_chat_jsonrpc_input_from_params( array_replace( $params, array( 'id' => 'failed-run' ) ), 'support-agent' ) );
+$frames       = array();
+add_filter( 'wp_agent_chat_stream_handler', $no_provider, 99 );
+agents_chat_jsonrpc_stream_turn(
+	'failed-request',
+	$failed_input,
+	static function ( array $frame ) use ( &$frames ): void {
+		$frames[] = $frame['result'] ?? $frame;
+	}
+);
+remove_filter( 'wp_agent_chat_stream_handler', $no_provider, 99 );
+$reason = static fn( array $task ): array => array( $task['status']['state'] ?? null, $task['status']['message']['parts'][0]['text'] ?? null );
+$get    = agents_chat_jsonrpc_dispatch( $request( 'tasks/get', array( 'id' => 'failed-run' ) ) )->data['result'] ?? array();
+agents_api_smoke_assert_equals( array_fill( 0, 2, array( 'failed', 'No AI provider is set up.' ) ), array( $reason( end( $frames ) ), $reason( $get ) ), 'a failed run says why, in the stream and when read later', $failures, $passes );
+
 // --- A2A 1.0 binding (A2A-Version: 1.0) ---------------------------------------
 // One table of client calls; later rows read ids produced by earlier rows.
 $a2a = new ArrayObject( array( 'task' => '', 'ctx' => '' ) );
@@ -669,6 +742,99 @@ $v1_message = static fn( string $text, array $extra = array() ): array => array(
 		'parts'     => array( array( 'text' => $text ) ),
 	) + $extra,
 );
+// The producer uses the same claim-bound abilities as an external runtime.
+$run_ability = static function ( string $name, array $input ) {
+	$ability = wp_get_ability( 'agents/' . $name );
+	return $ability['permission_callback']( $input ) ? $ability['execute_callback']( $input ) : new WP_Error( 'forbidden', 'Ability permission denied.' );
+};
+$question_cases = array(
+	'question' => array( $owner, array( 'choices' => array( array( 'label' => 'Yes', 'description' => 'Go ahead' ) ), 'multiple' => true, 'allow_text' => true ), 'answered', true,
+		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes', 'description' => 'Go ahead' ) ), 'multiple' => true, 'allow_text' => true, 'max_files' => 0 ) ),
+	'actions' => array( $channel_owner ?? $owner, array( 'choices' => array( array( 'label' => 'Yes' ) ) ), 'answered', false,
+		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes' ) ), 'multiple' => false, 'allow_text' => false, 'max_files' => 0 ) ),
+	'files' => array( $channel_owner ?? $owner, array( 'max_files' => 2 ), 'cancelled', false,
+		array( 'text' => 'Choose', 'choices' => array(), 'multiple' => false, 'allow_text' => false, 'max_files' => 2 ) ),
+	'ended' => array( $owner, array( 'choices' => array( array( 'label' => 'Yes' ) ) ), 'cancelled', false,
+		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes' ) ), 'multiple' => false, 'allow_text' => false, 'max_files' => 0 ) ),
+	'expired' => array( $owner, array( 'choices' => array( array( 'label' => 'Yes' ) ) ), 'cancelled', false,
+		array( 'text' => 'Choose', 'choices' => array( array( 'label' => 'Yes' ) ), 'multiple' => false, 'allow_text' => false, 'max_files' => 0 ) ),
+	'invalid' => array( $owner, array( 'choices' => array( array( 'label' => false ) ) ), null, false, null ),
+);
+foreach ( $question_cases as $case => [ $question_owner, $request, $closed, $via_ability, $expected ] ) {
+	$session_id = 'interactive-' . $case;
+	$run_id     = 'question-' . $case;
+	$parent = 'channel' === $question_owner['type'] ? 'discord-thread' : null;
+	$store->create_named_session( $session_id, $workspace, $question_owner, 'support-agent', parent_session_id: $parent );
+	$run = $run_ability( 'start-chat-run', array( 'agent' => 'support-agent', 'session_id' => $session_id, 'run_id' => $run_id ) );
+	$claim = array( 'run_id' => $run_id, 'claim_token' => $run['claim_token'] );
+	$append = $run_ability( 'append-chat-run-messages', $claim + array( 'messages' => array( array(
+		'role' => 'assistant', 'type' => 'input_required', 'version' => 1, 'payload' => array( 'input_required' => $request ), 'content' => 'Choose',
+	) ) ) );
+	$id = $append['messages'][0]['id'];
+	$get = static fn(): array => $v1_call( 'GetTask', array( 'id' => $run_id ), '1.0' )['result'] ?? array();
+	$read = static fn(): array => $run_ability( 'get-conversation-session', array( 'session_id' => $session_id, 'limit' => 1 ) )['session']['messages'][0] ?? array();
+	$question_of = static fn( array $message ): ?array => ( (array) ( $message['metadata'] ?? array() ) )['input_required'] ?? null;
+	$open = null === $expected ? null : $expected + array( 'state' => 'open' );
+	$task = $get();
+	if ( 'channel' === $question_owner['type'] ) {
+		$GLOBALS['__agents_api_smoke_current_user_id'] = 8;
+		$unreadable = $v1_call( 'SendMessage', $v1_message( 'No access', array( 'taskId' => $run_id ) ), '1.0' );
+		$GLOBALS['__agents_api_smoke_current_user_id'] = 7;
+		agents_api_smoke_assert_equals( -32001, $unreadable['error']['code'] ?? null, $case . ': a nonmember cannot answer', $failures, $passes );
+	}
+	agents_api_smoke_assert_equals( array( null === $open ? 'TASK_STATE_WORKING' : 'TASK_STATE_INPUT_REQUIRED', $open, $open ), array( $task['status']['state'] ?? null, $question_of( $task['history'][0] ?? array() ), $question_of( $read() ) ), $case . ': task and session share the normalized question', $failures, $passes );
+	if ( null === $open ) {
+		agents_api_smoke_assert_equals( 'text', $read()['type'], 'invalid input_required falls back to plain text', $failures, $passes );
+		continue;
+	}
+	$list_question = $v1_call( 'ListTasks', array( 'contextId' => $session_id, 'status' => 'TASK_STATE_INPUT_REQUIRED' ), '1.0' );
+	$stream = $v1_call( 'SubscribeToTask', array( 'id' => $run_id ), '1.0' );
+	agents_api_smoke_assert_equals( array( $run_id, 'TASK_STATE_INPUT_REQUIRED', $open ), array( $list_question['result']['tasks'][0]['id'] ?? null, $stream['frames'][1]['result']['statusUpdate']['status']['state'] ?? null, $question_of( $stream['frames'][1]['result']['statusUpdate']['status']['message'] ?? array() ) ), $case . ': status filter and stream see input-required', $failures, $passes );
+	$send_answer = static fn( string $text ): array => $v1_call( 'SendMessage', $v1_message( $text, array( 'taskId' => $run_id ) ), '1.0' );
+	if ( 'answered' === $closed ) {
+		$denied_answer = static fn(): bool => false;
+		add_filter( 'agents_chat_run_enqueue_permission', $denied_answer );
+		agents_api_smoke_assert_equals( true, isset( $send_answer( 'Denied' )['error'] ), $case . ': A2A honors queue permission', $failures, $passes );
+		remove_filter( 'agents_chat_run_enqueue_permission', $denied_answer );
+		agents_api_smoke_assert_equals( true, isset( $send_answer( str_repeat( 'x', WP_Agent_Chat_Run_Control::MAX_QUEUED_ITEM_BYTES ) )['error'] ), $case . ': A2A honors queue size limits', $failures, $passes );
+		// Let a second submission win after the first already read the open question.
+		$queued = null;
+		$race = static function ( bool $allowed ) use ( &$race, &$queued, $via_ability, $run_ability, $session_id, $run_id, $send_answer, $question_owner ): bool {
+			remove_filter( 'agents_chat_run_enqueue_permission', $race );
+			$queued = $via_ability
+				? $run_ability( 'queue-chat-message', array( 'agent' => 'support-agent', 'session_id' => $session_id, 'run_id' => $run_id, 'message' => 'Yes', 'session_owner' => $question_owner ) )
+				: $send_answer( 'Yes' )['result']['task'] ?? array();
+			return $allowed;
+		};
+		add_filter( 'agents_chat_run_enqueue_permission', $race );
+		$woken = array();
+		$wake  = static function ( array $event ) use ( &$woken ): void {
+			$woken[] = array( $event['run_id'], $event['session_id'], $event['agent_slug'], '' !== $event['queued_message_id'] );
+		};
+		add_action( 'agents_chat_run_input_queued', $wake );
+		$loser = $send_answer( 'Lost the race' );
+		remove_filter( 'agents_chat_run_enqueue_permission', $race );
+		agents_api_smoke_assert_equals( array( $run_id, -32004 ), array( $queued['id'] ?? $queued['run_id'] ?? null, $loser['error']['code'] ?? null ), $case . ': overlapping submissions queue only one answer on the original task', $failures, $passes );
+		agents_api_smoke_assert_equals( -32004, $send_answer( 'Duplicate before claim' )['error']['code'] ?? null, $case . ': second answer before claim is refused', $failures, $passes );
+		remove_filter( 'agents_chat_run_input_queued', $wake );
+		agents_api_smoke_assert_equals( array( array( $run_id, $session_id, 'support-agent', true ) ), $woken, $case . ': only the queued answer announces input for the run', $failures, $passes );
+		$claimed = $run_ability( 'claim-chat-run-input', $claim );
+		$answer = $get()['history'][1] ?? array();
+		agents_api_smoke_assert_equals( array( array( 'Yes' ), 0, 'Yes', '7', $id ), array( array_column( $claimed['messages'], 'message' ), $run_ability( 'claim-chat-run-input', $claim )['count'] ?? null, $answer['parts'][0]['text'] ?? null, $answer['metadata']->author_id ?? null, $answer['metadata']->answer_to ?? null ), $case . ': exactly one answer is claimed and saved with its author', $failures, $passes );
+	} elseif ( 'ended' === $case ) {
+		$run_ability( 'set-chat-run-status', $claim + array( 'status' => 'completed' ) );
+	} elseif ( 'expired' === $case ) {
+		$state = WP_Agent_Run_Control::state( 'agents_api_chat_run_control' );
+		$state['runs'][ $run_id ]['_lease_until'] = time() - 1;
+		WP_Agent_Run_Control::save_state( 'agents_api_chat_run_control', $state );
+	} else {
+		$run_ability( 'append-chat-run-events', $claim + array( 'events' => array( array( 'type' => 'question_cancelled', 'metadata' => array( 'message_id' => $id ) ) ) ) );
+	}
+	$rejected = $send_answer( 'Too late' );
+	$closed_question = $expected + array( 'state' => $closed );
+	agents_api_smoke_assert_equals( array( -32004, $closed_question, $closed_question ), array( $rejected['error']['code'] ?? null, $question_of( $get()['history'][0] ?? array() ), $question_of( $read() ) ), $case . ': a closed question cannot reopen or start a new turn', $failures, $passes );
+}
+
 $v1_has_kind = static function ( mixed $value ) use ( &$v1_has_kind ): bool {
 	if ( ! is_array( $value ) ) {
 		return false;
@@ -831,6 +997,60 @@ foreach ( $v1_cases as $v1_case ) {
 	$v1_actual   = $v1_case['check']( $v1_response );
 	$v1_expected = is_callable( $v1_case['expect'] ) ? $v1_case['expect']() : $v1_case['expect'];
 	agents_api_smoke_assert_equals( $v1_expected, $v1_actual, 'A2A 1.0: ' . $v1_case['label'], $failures, $passes );
+}
+
+$url_file     = array( 'uri' => 'https://example.com/écran.png', 'name' => 'écran.png', 'mimeType' => 'image/png' );
+$inline_file  = array( 'bytes' => 'aW1hZ2U=', 'name' => 'inline.png', 'mimeType' => 'image/png' );
+$legacy_part  = static fn( array $file ): array => array( 'kind' => 'file', 'file' => $file );
+$v1_file      = array( 'url' => $url_file['uri'], 'filename' => $url_file['name'], 'mediaType' => $url_file['mimeType'] );
+$file_turn    = array();
+do_action( 'init' );
+WP_Agents_Registry::get_instance()->register( 'support-agent', array( 'label' => 'Support agent' ) );
+$file_handler = static function ( array $input ) use ( $store, &$file_turn ): array {
+	$file_turn = $input;
+	if ( empty( $input['_agents_routed_turn'] ) ) {
+		// An external handler owns non-routed transcript writes.
+		\AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Events::append( $store, $input['session_id'], array(
+			array( 'role' => 'user', 'content' => $input['message'], 'attachments' => $input['attachments'] ),
+		), array( 'run_id' => $input['run_id'] ) );
+	}
+	return array( 'reply' => 'File received', 'completed' => true );
+};
+register_chat_handler( $file_handler, 1 );
+register_chat_stream_handler( $file_handler, 1 );
+
+foreach ( array(
+	'0.3' => array( 'message/send', 'message/stream', 'tasks/get', $legacy_part( $url_file ), $legacy_part( $inline_file ) ),
+	'1.0' => array( 'SendMessage', 'SendStreamingMessage', 'GetTask', $v1_file, array( 'raw' => $inline_file['bytes'], 'filename' => $inline_file['name'], 'mediaType' => $inline_file['mimeType'] ) ),
+) as $version => list( $send_method, $stream_method, $get_method, $url_part, $inline_part ) ) {
+	foreach ( array( $send_method, $stream_method ) as $method ) {
+		// Use a configured roster on one context to exercise actual routed ingress.
+		$routed     = 'SendStreamingMessage' === $method && extension_loaded( 'pdo_sqlite' );
+		$context_id = 'files-' . str_replace( '/', '-', $method );
+		if ( $routed ) {
+			$store->create_named_session( $context_id, $workspace, array( 'type' => 'user', 'key' => '7' ), 'support-agent' );
+			$members = new \AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store();
+			$members->maybe_install_schema();
+			$members->update( 'session', $context_id, 'agent:support-agent', array( 'respond' => 'always' ) );
+		}
+		$file_turn = array();
+		$v1_call( $method, array( 'message' => array( 'contextId' => $context_id, 'parts' => array( $url_part, $inline_part ) ) ), $version );
+		agents_api_smoke_assert_equals( array( '', array( $url_file, $inline_file ), $routed ), array( $file_turn['message'] ?? null, $file_turn['attachments'] ?? null, ! empty( $file_turn['_agents_routed_turn'] ) ), "$method delivers files without text", $failures, $passes );
+		$messages = $store->get_session( $context_id )['messages'] ?? array();
+		agents_api_smoke_assert_equals( array( array( $url_file ) ), array_column( $messages, 'attachments' ), "$method saves only the URL attachment on the message", $failures, $passes );
+		$get        = $v1_call( $get_method, array( 'id' => $file_turn['run_id'] ?? '' ), $version );
+		$list_files = $v1_call( 'ListTasks', array( 'contextId' => $context_id, 'historyLength' => 10 ), $version );
+		agents_api_smoke_assert_equals( array( array( $url_part ), array( $url_part ) ), array( $get['result']['history'][0]['parts'] ?? null, $list_files['result']['tasks'][0]['history'][0]['parts'] ?? null ), "$method round-trips only the URL file in both history reads", $failures, $passes );
+	}
+}
+
+$inline_only = $v1_call( 'SendMessage', array( 'message' => array( 'contextId' => 'inline-only', 'parts' => array( array( 'raw' => $inline_file['bytes'] ) ) ) ), '1.0' );
+$inline_task = $v1_call( 'GetTask', array( 'id' => $inline_only['result']['task']['id'] ?? '' ), '1.0' );
+agents_api_smoke_assert_equals( array( array( array( 'bytes' => $inline_file['bytes'] ) ), array(), array( 'ROLE_AGENT' ) ), array( $file_turn['attachments'], array_column( $store->get_session( 'inline-only' )['messages'] ?? array(), 'attachments' ), array_column( $inline_task['result']['history'] ?? array(), 'role' ) ), 'an inline-only send reaches the handler but does not contribute a file to storage or history', $failures, $passes );
+
+foreach ( array( array(), array( array( 'url' => 'data:text/plain;base64,aW1hZ2U=' ) ), array( array( 'raw' => '!!!' ) ) ) as $parts ) {
+	$invalid = $v1_call( 'SendMessage', array( 'message' => array( 'parts' => $parts ) ), '1.0' );
+	agents_api_smoke_assert_equals( -32602, $invalid['error']['code'] ?? null, 'empty turns and invalid file-only turns are rejected', $failures, $passes );
 }
 
 agents_api_smoke_finish( 'JSON-RPC chat adapter', $failures, $passes );

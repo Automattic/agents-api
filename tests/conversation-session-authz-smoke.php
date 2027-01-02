@@ -166,8 +166,8 @@ $store = new class() implements WP_Agent_Principal_Searchable_Conversation_Store
 		$hits = array();
 		foreach ( $this->list_sessions_for_owner( $workspace, $owner ) as $session ) {
 			foreach ( $session['messages'] as $message ) {
-				if ( str_contains( $message, $query ) ) {
-					$hits[] = array( 'session_id' => $session['session_id'], 'snippet' => $message );
+				if ( str_contains( $message['content'], $query ) ) {
+					$hits[] = array( 'session_id' => $session['session_id'], 'item_id' => $message['id'], 'snippet' => $message['content'] );
 				}
 			}
 		}
@@ -264,7 +264,7 @@ smoke_assert( true, isset( $store->sessions['user7-wsB'] ), 'delete: cross-works
 $own_get = agents_get_conversation_session( array( 'principal' => $attacker, 'workspace' => $ws42, 'session_id' => 'user7-wsA' ) );
 smoke_assert( 'user7-wsA', is_array( $own_get ) ? ( $own_get['session']['session_id'] ?? null ) : null, 'get: legitimate same-workspace owner still resolves', $failures, $passes );
 
-$store->sessions['user7-wsA']['messages'] = array( 'private search fixture' );
+$store->sessions['user7-wsA']['messages'] = array( array( 'id' => 'search-fixture', 'role' => 'user', 'content' => 'private search fixture' ) );
 $search = array( 'workspace' => $ws42, 'query' => 'private' );
 $own_search = agents_search_conversation_sessions( array( 'principal' => $attacker ) + $search );
 smoke_assert( array( 'user7-wsA' ), array_column( $own_search['hits'] ?? array(), 'session_id' ), 'search: user A can find their own message', $failures, $passes );
@@ -272,7 +272,7 @@ $user_b = WP_Agent_Execution_Principal::user_session( 8, 'demo-agent', WP_Agent_
 smoke_assert( array( 'hits' => array() ), agents_search_conversation_sessions( array( 'principal' => $user_b ) + $search ), 'search: user B cannot find user A’s message', $failures, $passes );
 $spoofed_search = agents_search_conversation_sessions( array( 'principal' => $user_b, 'session_owner' => array( 'type' => 'user', 'key' => '7' ) ) + $search );
 smoke_assert( 'agents_conversation_session_user_owner_forbidden', smoke_error_code( $spoofed_search ), 'search: user B cannot assert user A’s owner key', $failures, $passes );
-$store->sessions['victim-token']['messages'] = array( 'private token fixture' );
+$store->sessions['victim-token']['messages'] = array( array( 'id' => 'token-fixture', 'role' => 'user', 'content' => 'private token fixture' ) );
 $token_search = agents_search_conversation_sessions( array( 'principal' => $attacker, 'session_owner' => $forged_owner ) + $search );
 smoke_assert( 'agents_conversation_session_owner_forbidden', smoke_error_code( $token_search ), 'search: forged token owner is rejected', $failures, $passes );
 

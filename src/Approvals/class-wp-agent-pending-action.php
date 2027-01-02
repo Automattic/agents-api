@@ -19,12 +19,12 @@ defined( 'ABSPATH' ) || exit;
 class WP_Agent_Pending_Action {
 
 	/**
-	 * @var array{action_id: string, kind: string, summary: string, preview: mixed, apply_input: mixed, workspace: array<string, mixed>|null, agent: string|null, creator: string|null, status: string, created_at: string, expires_at: string|null, resolved_at: string|null, resolver: string|null, resolution_result: mixed, resolution_error: string|null, resolution_metadata: array<string, mixed>, metadata: array<string, mixed>}
+	 * @var array{action_id: string, kind: string, summary: string, preview: mixed, apply_input: mixed, workspace: array<string, mixed>|null, agent: string|null, creator: string|null, session_id: string|null, status: string, created_at: string, expires_at: string|null, resolved_at: string|null, resolver: string|null, resolution_result: mixed, resolution_error: string|null, resolution_metadata: array<string, mixed>, metadata: array<string, mixed>}
 	 */
 	private array $data;
 
 	/**
-	 * @param array{action_id: string, kind: string, summary: string, preview: mixed, apply_input: mixed, workspace: array<string, mixed>|null, agent: string|null, creator: string|null, status: string, created_at: string, expires_at: string|null, resolved_at: string|null, resolver: string|null, resolution_result: mixed, resolution_error: string|null, resolution_metadata: array<string, mixed>, metadata: array<string, mixed>} $data Canonical pending action data.
+	 * @param array{action_id: string, kind: string, summary: string, preview: mixed, apply_input: mixed, workspace: array<string, mixed>|null, agent: string|null, creator: string|null, session_id: string|null, status: string, created_at: string, expires_at: string|null, resolved_at: string|null, resolver: string|null, resolution_result: mixed, resolution_error: string|null, resolution_metadata: array<string, mixed>, metadata: array<string, mixed>} $data Canonical pending action data.
 	 */
 	private function __construct( array $data ) {
 		$this->data = $data;
@@ -46,6 +46,7 @@ class WP_Agent_Pending_Action {
 			'workspace'           => self::normalize_optional_workspace( $action['workspace'] ?? null ),
 			'agent'               => self::normalize_optional_string( $action['agent'] ?? null, 'agent' ),
 			'creator'             => self::normalize_optional_string( $action['creator'] ?? null, 'creator' ),
+			'session_id'          => self::normalize_optional_string( $action['session_id'] ?? null, 'session_id' ),
 			'status'              => self::normalize_status( $action['status'] ?? WP_Agent_Pending_Action_Status::PENDING ),
 			'created_at'          => self::normalize_string( self::required_value( $action, 'created_at' ), 'created_at' ),
 			'expires_at'          => self::normalize_optional_string( $action['expires_at'] ?? null, 'expires_at' ),
@@ -141,6 +142,11 @@ class WP_Agent_Pending_Action {
 
 	public function get_creator(): ?string {
 		return $this->data['creator'];
+	}
+
+	/** Conversation session the action was raised in, if any. */
+	public function get_session_id(): ?string {
+		return $this->data['session_id'];
 	}
 
 	public function get_status(): string {

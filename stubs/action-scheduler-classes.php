@@ -16,6 +16,14 @@
  * A staked claim over a set of Action Scheduler actions.
  */
 class ActionScheduler_ActionClaim {
+	/**
+	 * @param string         $id         Claim id.
+	 * @param array<int,int> $action_ids Claimed action ids.
+	 */
+	public function __construct( $id, array $action_ids ) {
+		unset( $id, $action_ids );
+	}
+
 	public function get_id(): string {
 		return '';
 	}
@@ -53,7 +61,7 @@ abstract class ActionScheduler_Store {
 	 * @param string              $group       Group scope.
 	 */
 	public function stake_claim( int $max_actions = 10, ?\DateTime $before_date = null, array $hooks = array(), string $group = '' ): ActionScheduler_ActionClaim {
-		return new ActionScheduler_ActionClaim();
+		return new ActionScheduler_ActionClaim( '', array() );
 	}
 
 	public function release_claim( ActionScheduler_ActionClaim $claim ): void {}
@@ -61,8 +69,33 @@ abstract class ActionScheduler_Store {
 	/** @param int|string $action_id Action id. */
 	public function cancel_action( $action_id ): void {}
 
+	/** @param int|string $action_id Action id. */
+	public function mark_failure( $action_id ): void {}
+
+	/**
+	 * @param int|string $action_id Action id.
+	 * @return int|string
+	 */
+	public function get_claim_id( $action_id ) {
+		return 0;
+	}
+
+	/** @param int|string $action_id Action id. */
+	public function get_date( $action_id ): ?\DateTime {
+		return null;
+	}
+
 	public function has_pending_actions_due(): bool {
 		return false;
+	}
+
+	/**
+	 * @param array<string,mixed> $query      Query arguments.
+	 * @param string              $query_type `select` or `count`.
+	 * @return array<int,int|string>|int|string|null
+	 */
+	public function query_actions( $query = array(), $query_type = 'select' ) {
+		return array();
 	}
 }
 
@@ -82,6 +115,39 @@ abstract class ActionScheduler_Schedule {
 	/** @return int|string|null */
 	public function get_recurrence() {
 		return null;
+	}
+
+	/** Null for an async action, which has no date. */
+	public function get_date(): ?DateTime {
+		return null;
+	}
+}
+
+/**
+ * The cron parser Action Scheduler bundles.
+ */
+class CronExpression {
+	/**
+	 * @param string $expression Cron expression.
+	 * @throws InvalidArgumentException When a field can't be read.
+	 */
+	public static function factory( $expression ): CronExpression {
+		throw new \InvalidArgumentException( $expression );
+	}
+
+	/** @param int|null $part Field position. */
+	public function getExpression( $part = null ): ?string {
+		return null;
+	}
+
+	/**
+	 * @param string|DateTime $current_time       Relative calculation date.
+	 * @param int             $nth                Matches to skip.
+	 * @param bool            $allow_current_date Whether the date itself may match.
+	 * @throws RuntimeException When nothing matches.
+	 */
+	public function getNextRunDate( $current_time = 'now', $nth = 0, $allow_current_date = false ): DateTime {
+		throw new \RuntimeException( 'stub' );
 	}
 }
 
@@ -161,9 +227,27 @@ class ActionScheduler_AsyncRequest_QueueRunner {
 }
 
 /**
+ * Action Scheduler's per-action log.
+ */
+abstract class ActionScheduler_Logger {
+	/**
+	 * @param string $action_id Action id.
+	 * @param string $message   Log message.
+	 * @return string
+	 */
+	public function log( $action_id, $message ) {
+		return '';
+	}
+}
+
+/**
  * Action Scheduler facade.
  */
 class ActionScheduler {
+	public static function logger(): ActionScheduler_Logger {
+		throw new \RuntimeException( 'stub' );
+	}
+
 	public static function runner(): ActionScheduler_Abstract_QueueRunner {
 		return new ActionScheduler_Abstract_QueueRunner();
 	}

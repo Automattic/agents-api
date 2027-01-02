@@ -88,6 +88,26 @@ external daemon / mobile client / message relay
 Agents API owns the generic bridge registration, queue-first delivery, pending
 polling, and ack logic so runtimes do not copy product-specific bridge code.
 
+### Upload a conversation file
+
+Call `agents/upload-file` with `POST /wp-abilities/v1/abilities/agents/upload-file/run`
+using the standard Abilities API body:
+
+```json
+{"input":{"filename":"notes.txt","data":"SGVsbG8="}}
+```
+
+The ability saves to the WordPress Media Library as the signed-in user, who must
+have `upload_files`. It accepts agent-scoped application passwords without
+opening `/wp/v2/media`. WordPress enforces the site's allowed file types and
+upload size limit, and determines the media type. Markdown is accepted here even
+though WordPress doesn't list it. Permission, file type, size, and invalid base64
+errors are reported separately.
+
+The response contains `attachment_id`, `url`, `filename`, `media_type`, and `size`
+(in bytes) of the file WordPress serves; large images can be scaled down. Clients can send the returned URL as a conversation file part.
+**Anyone with the URL can access the file**, even if the conversation is private.
+
 ### A2A JSON-RPC endpoint
 
 Agents API implements the [A2A 1.0](https://github.com/a2aproject/A2A/blob/v1.0.1/docs/specification.md)
@@ -129,6 +149,16 @@ subscriber with only an account doesn't have it. Check it with
 `current_user_can( 'agents_team_member' )`, and use `add_cap()` or `remove_cap()`
 to change it for a person or role. Native channels default to `members`. Bridged channels keep their platform's access and can't be
 opened to the site. Each ability's permission callback still decides access.
+`agents/list-channels` and `agents/get-channel` return `main_activity_gmt`, the
+GMT time of the last message in the main conversation, or `null` if it has none.
+Thread replies and channel renames don't change it.
+
+They also return `viewer_access`, what the signed-in person can do with the
+channel: `can_update` (members and settings), `can_delete` and `can_leave`, with
+their own `member` identity. It is `null` for agent tokens. Use it to decide which
+actions to show without another request; each ability still checks access.
+`agents/list-conversation-sessions` returns `viewer_access` with `member` and
+`can_leave` for each conversation in a channel.
 
 Channel membership and agent access are separate. Membership decides who can
 read a channel; WordPress decides who can chat with each agent (an access grant,
@@ -136,8 +166,11 @@ read a channel; WordPress decides who can chat with each agent (an access grant,
 channel doesn't give them access to its agent. The check runs for every agent
 that would answer a message, including mentioned ones, against the person who
 sent it. When `agents/create-channel` names an agent, it also requires chat access to it.
-To find out whether the current user can chat with an agent before offering a
-composer, read `can_chat` from `agents/can-access-agent`.
+In a channel or session, `agents/list-members` includes `can_chat` on each agent
+row, using the same access check as message routing. Use it to show which agents
+the caller can address, not to predict whether a response policy will make them
+answer. Unregistered agents show `false`; people and the site roster have no such
+field. For an individual agent outside a roster, use `agents/can-access-agent`.
 
 A host that runs an agent's tools with its own access to the site, not the user's, must
 also apply `chat_tools` from the same answer.
@@ -152,13 +185,162 @@ channel's members with `agents/update-member`. By default people with
 change that. Set `site_url` when the channel is about one
 site, on this WordPress or elsewhere: agents answering there are told which site
 is meant, and nobody gains access to it. `agents/update-channel` changes the
-`name`, `visibility` or `site_url` later (`null` clears the site), for people who
-can manage the channel. Start a thread in a channel with `agents/create-conversation-session`
+`name`, `visibility`, `site_url` or `instructions` later, for people who can
+manage the channel (`null` clears the site). Agent tokens cannot update channels.
+
+Set `instructions` when creating or updating a channel to guide every agent on
+every turn in its main conversation and threads. The field accepts up to 2,048
+characters, preserves line breaks, and rejects longer text with HTTP 400. Omit
+it on update to keep the current text; send `null` or `""` to clear it. Channel
+objects return the stored text or `null`, and anyone who can read the channel
+can read its instructions. Instructions are local to this WordPress site, so
+managers can also set them on direct and bridged channels without changing those
+channels' other restrictions. A child channel's prompt includes its immediate
+parent's instructions first, then its own. Edits apply on the next turn, even
+in existing threads.
+
+Don't put secrets in instructions. People in a child channel can see its parent's
+instructions through the composed chat context or an agent's replies, even if
+they can't read the parent channel.
+
+To permanently delete a native channel and its conversations, call
+`agents/delete-channel` with its local `id`; success returns `{ "deleted": true }`.
+For ordinary native channels, only the creator or a site manager can delete it,
+and sub-channels must be deleted first. Agent tokens cannot delete channels,
+and bridged channels must be managed on their platform.
+
+To start a private conversation, call `agents/open-direct-channel` with
+`member: "user:<id>"` for another person on the site team or
+`member: "agent:<slug>"` for an agent you can chat with. Only signed-in team
+members can open one. Both people get the same channel regardless of who opens
+it first. The channel is private to the pair, even from site administrators.
+Neither person can delete a people-only direct channel; a person can delete
+one they share with an agent. The name, visibility, and members are fixed.
+
+Open its main conversation with `agents/create-conversation-session` and
+`main: true`. The paired agent answers there, not in a new thread, and mentions
+cannot bring in other agents. `agents/open-direct-channel`, `agents/get-channel`,
+and `agents/list-channels` return `direct_member` as `{ member, name, avatar_url }`
+for the other member. A deleted person or unregistered agent still has a member
+key but no name. For other channels, including channels created with
+`kind: "direct"` in another way, `direct_member` is `null`.
+
+Start a thread in a channel with `agents/create-conversation-session`
 and `session_owner` `{ "type": "channel", "key": "<channel id>" }`, then chat in
 it with its `session_id`. In a channel thread, `agents/chat` doesn't need an
 `agent`: the message is saved, and the members and `mentions` decide who answers.
 With nobody to answer, `responders` is empty. List a channel's
-threads with `agents/list-conversation-sessions` and the same `session_owner`;
+threads with `agents/list-conversation-sessions` and the same `session_owner`.
+When a thread starts from a message and no title is supplied, its title is a
+one-line prefix of the message text. Longer titles are shortened at a word
+boundary where possible and end in `…`, fitting within 80 characters. A message
+without text leaves the title empty.
+
+Read messages with `agents/get-conversation-session`. In native channels,
+including the main conversation, messages people post have their WordPress user
+ID as a string in `metadata.author_id`, whether or not they are the reader.
+`session.viewer` identifies the authenticated caller: `agent:<slug>` for an agent
+token, `user:<id>` for a caller acting as a WordPress user, or `null` when neither
+identity is available. An app can compare `session.viewer` with `user:` followed
+by a native message's `metadata.author_id` to mark the reader's own messages.
+
+### Tool steps in transcripts
+
+Everyone with conversation read access sees the same ordered `tool_call` and
+`tool_result` steps. Only the WordPress user who started that turn and readers
+with `manage_options` can see its tool input and output, including error text.
+For an owner-backed automation, the owner counts as the requester. When Agents
+API cannot establish the requester from server records, ordinary readers do not
+receive the details. Client-supplied authors, principals and display settings do
+not grant this access.
+
+A withheld step keeps its ID, type, and public tool fields such as
+`payload.tool_name`, `payload.tool_call_id`, `payload.label`, `payload.turn`, and
+`payload.success`, where available. It omits `content` and private payload and
+metadata fields, and sets `metadata.details_withheld: true`. Runtimes can set
+`payload.label` to a short display label. **Labels are public to everyone who can
+read the conversation; never put private data, arguments, results or error text
+in them.** A2A history uses a data part for each projected tool step.
+
+Channel and thread reads use the same policy. Search only matches tool output
+visible to the reader. To export a conversation for a reader, page through
+`agents/get-conversation-session`; do not export directly from the persistence
+store. WordPress content exports do not include the conversation post type, and
+backend migrations are trusted storage operations, not reader-facing exports.
+
+Agents receive at most the tool details available to the requester of their
+turn, not the privileges of their host. A runtime with conversation read access
+can pass its `run_id` and `claim_token` when reading the conversation or composing
+chat context to keep the details of its own run for continuation. A claim does
+not grant conversation access or expose other requesters' tool details.
+Bridged author IDs belong to the external platform, not necessarily WordPress.
+
+`session.active_agents` lists the slugs of the agents working on a turn in the
+conversation now, and `session.next_agents` those whose turn comes after, in
+order. Everyone who can read the conversation gets both, so an app can show who
+is working whoever asked. An agent that waits for an approval, a tool result or
+its own computer isn't active.
+
+#### Waits and activity
+
+Conversation reads return `session.waiting_agents` and `session.activity`.
+A2A `GetTask` and `ListTasks` put the same arrays in `metadata.waitingAgents`
+and `metadata.activity`. A wait is `{ agent, wait_id, wake_at, reason }`; an
+activity line is `{ agent, run_id, label }`. Only people and agents with read
+access to the conversation can see them. Render `reason` and `label` as plain
+text: Agents API strips tags, collapses line breaks and whitespace, and keeps
+at most 160 characters. Neither field is a transcript message.
+
+- **Set a wait:** Call `agents/set-chat-wait` with `run_id`, `claim_token`,
+  `wake_at` (an ISO 8601 UTC timestamp, such as `Date.toISOString()`), and an
+  optional `reason`. Save the returned `wait_token` privately. There is one
+  wait per agent in a conversation; a later running turn of the same
+  agent replaces or clears it with its own claim, which also ends the old token.
+  Change it with `session_id`, `agent`, `wait_token`, and the new `wake_at` and
+  `reason` (omitting `reason` clears it). Pass `wake_at: null` to clear the wait.
+  This credential cannot write the run or transcript. Use the same `workspace`
+  on all calls if the run used an explicit one.
+- **Check now and Cancel:** The client calls `agents/request-chat-wait` with
+  `session_id`, `agent`, `wait_id`, `action` (`wake_now` or `cancel`), and a
+  unique `request_id` (for example, a UUID). Reuse the ID on retry: the same
+  request queues one event and emits one `agents_chat_run_input_queued`
+  notification after commit. The caller must be able to read and send to the
+  agent in the conversation. The notification carries the original `run_id`,
+  `session_id`, `agent_slug`, `queued_message_id`, `wait_id`, `request_id` and
+  `action`; it carries no credential. The original runtime uses `session_id`,
+  `agent`, and `wait_token` with `agents/claim-chat-run-input` to atomically
+  drain `{ events, count }`, even after that run is gone. The notification is
+  a wake-up hint; runtimes can also poll the queue. There is no automatic
+  redelivery of a claimed event.
+- **Wait lifetime:** Setting a wait does not suspend a run or block the next
+  turn. New messages and wait controls do not clear it; the runtime decides
+  when to clear it. Agents API does not schedule the wake. A wait and its
+  controls expire five minutes after `wake_at` if the runtime hasn't cleared
+  or rescheduled it. A wait accepts up to 100 distinct control requests.
+- **Activity:** Send a short public label to
+  `agents/set-chat-run-activity` with `run_id` and `claim_token`. Pass `null`
+  to clear it. Each update replaces the previous line; unchanged labels do
+  not write state. The line disappears when the run stops running.
+
+Poll `agents/list-mentions` as a signed-in WordPress user to get mentions of
+that user, newest first. Pass `limit` (default 20, maximum 100) and optionally
+`after_gmt` (`Y-m-d H:i:s`, UTC) to return only mentions strictly newer than that
+second. The ability returns `mentions` with `session_id`, `session_title`,
+`channel` (the same as ListTasks' `metadata.channel`, or `null`), `message_id`,
+`author` (the message's author metadata), `preview` (up to 140 plain-text
+characters), and `created_gmt`. Each result requires current read access to its
+conversation. The built-in table store records new mentions only, without
+backfilling older messages or tracking whether a mention has been seen. Other
+conversation stores return an empty list.
+
+For a signed-in person, use `added_only: true` without an owner to find threads
+shared directly with them outside channels they can already read. To leave a
+readable native channel or conversation where you are a direct member, call
+`agents/update-member` with the channel or session scope, `operation: "remove"`,
+and `member: "user:<your ID>"`. This doesn't work for agent tokens or fixed direct
+channels. Leaving a members-only channel also removes your direct memberships
+in its conversations and any participant access from past posts. Leaving a
+thread removes it from your added-thread list.
 `agents/list-tasks` lists one agent's conversations, so it leaves these out. A2A addresses one agent per URL, so
 send these messages with `agents/chat`. The
 credential cannot authenticate other REST routes (including the abilities listing
@@ -243,6 +425,23 @@ If a runtime supports image attachments, advertise its MIME types with
 image MIME types, `WP_Agent`). Input file parts are forwarded as canonical
 attachments. Text is always advertised.
 
+Both send methods accept file-only turns. In A2A 1.0, use a part with `url`
+(or base64 `raw`) and optional `filename` and `mediaType`. In A2A 0.3, use
+`kind: "file"` with a `file` object containing `uri` (or base64 `bytes`) and
+optional `name` and `mimeType`. Use absolute HTTP(S) URLs. URL files are saved
+on the sender's message and returned as file parts in task and conversation
+history. Inline data is available to the receiving runtime for the live turn
+only; it is not saved or returned in history.
+
+The default chat handler sends images and PDFs as file parts when the selected
+model supports the inputs. It includes UTF-8 plain text, Markdown, CSV, and JSON
+as named text parts. It reads URL attachments only from the local Media Library,
+using the acting person's read permissions on each turn; it never fetches URLs
+over HTTP. Each model turn considers the four newest files across the prompt
+and history, with a 5 MiB limit per image or PDF and a 32 KiB
+limit per text file. When a file cannot be included, the model sees a notice with
+its name, media type, and URL when available.
+
 #### A2A agent directory
 
 The well-known card defaults to the first human-facing agent in registration
@@ -280,12 +479,15 @@ URI in `message.metadata`:
   `turn-surface` context section renders it, for example `You are replying in Acme Desk.` for `acme-desk`
 - `client.label`: optional display name, for example `Acme Desk`. When present
   it replaces the slug in the `turn-surface` line (`You are replying in Acme Desk.`).
-  Channel-owned sessions keep their stored connector instead.
+  In a channel with a stored connector, the connector always wins over these
+  hints. In a native channel (no connector), the app label is used first, then
+  the app name. If neither is supplied, the line shows only the channel and
+  thread details; `source` is not used as an app name.
 - `client.version`: optional app version.
 - Other keys are app-owned and reach the turn's `client_context` unchanged.
 
-The server sets `source` to `jsonrpc`. Channel and thread details come from the
-stored session, never from this object.
+The server sets `source` to `jsonrpc`. Channel, parent and thread details come
+from the stored session and channel, never from this object.
 
 #### Composing chat context for another runtime
 
@@ -295,17 +497,43 @@ the same context text with the read-only `agents/compose-chat-context` ability
 WP-CLI:
 
 ```sh
-wp agents chat-context --user=alice --session-id=<id> \
+wp agents chat-context --user=alice --agent=support --session-id=<id> \
   --client-context='{"client_name":"acme-desk","client_label":"Acme Desk"}'
-# {"text":"You are replying in Acme Desk."}
+# {"text":"You are replying in Acme Desk.","tools":null}
 ```
 
 Input: optional `agent`, `session_id`, and `client_context` (the turn's
 `client_context` keys, such as `client_name`, `client_label`, `source`). The
-session must be readable by the caller; for a channel-owned session the stored
-connector, channel and thread title win over the hints. Output: `{ "text" }`,
-exactly what `agents/chat` passes to its runtime as `context_sections`, and an
-empty string when nothing is known.
+session must be readable by the caller. The same turn-surface rules above apply
+here and in `agents/chat`. When a channel message is routed to multiple agents,
+each turn uses the same client hints. Output:
+
+- `text`: exactly what `agents/chat` passes to its runtime as
+  `context_sections`, and an empty string when nothing is known.
+- `tools`: the only tools `agent` may run in the turn when it answers the
+  caller, the same list as `chat_tools` from `agents/can-access-agent`. The
+  runtime enforces it. When it runs the turn for someone other than the caller,
+  it also applies that person's `chat_tools`.
+
+`wp agents chat-context` also shows the turn agent's resolved response settings
+and how to change them when the selected `--user` can manage membership for the
+session. It includes a channel-wide command when the caller can manage the native
+channel. This guidance is CLI-only and is omitted where local settings do not
+apply (for example, in direct channels).
+
+To list or set members at a session or channel scope:
+
+```sh
+wp agents members list --user=alice --session='<id>'
+wp agents members update --user=alice --session='<id>' --member=agent:bot-a \
+  --policy='{"respond":"never"}'
+```
+
+Use exactly one of `--session=<id>` and `--channel=<id>`, and use `--remove`
+instead of `--policy` to remove an explicit membership. Member keys are
+`agent:<slug>` or `user:<id>`. Setting a policy replaces local overrides, so
+include any you want to keep. Both commands return JSON and use the registered
+abilities' permissions for the selected user.
 
 #### Sending a message and recovering a task
 
@@ -324,7 +552,8 @@ Parts use the 1.0 shape without a `kind` discriminator: `{"text": …}`,
 (`TASK_STATE_COMPLETED`, `TASK_STATE_WORKING` while a queued run is pending,
 `TASK_STATE_SUBMITTED` while its agent is offline, which `status.message` says,
 `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, …), and `status.message` can contain
-an agent reply with both `taskId` and `contextId`. Every turn is a new task.
+an agent reply with both `taskId` and `contextId`. A new turn gets a new task;
+an answer to an interactive question stays on the task that asked it.
 Use `message.contextId` to continue a conversation or to create a new one with
 that id. Omit it to start a new conversation: the server generates a `contextId`
 and returns it in the Task. A `message.taskId` must name a readable task in the
@@ -337,7 +566,8 @@ unless it supplies its own or turns that off. The bundled table and posts stores
 custom stores implement that interface to support client-chosen ids.
 
 Call `GetTask` with `params: {"id":"<task-id>"}` on the same endpoint to
-recover current state and this run's agent replies in `history`. An unknown or
+recover current state, the sender's messages with URL files, and this run's
+agent replies in `history`. An unknown or
 unreadable task returns `TaskNotFoundError` (`-32001`). A queued runtime should
 return a canonical pending outcome, then append or update reply messages and
 set run status using the claim-bound chat-run write abilities. Task recovery is
@@ -349,10 +579,57 @@ discovery and selection are not part of this A2A contract yet.
 running task through the canonical `agents/cancel-chat-run` path and returns the
 Task. A task in a terminal state returns `TaskNotCancelableError` (`-32002`).
 
+#### Showing and answering interactive questions
+
+An open question appears as `TASK_STATE_INPUT_REQUIRED` in `GetTask`,
+`ListTasks`, and stream status updates. Its message carries the same canonical
+`metadata.input_required` object in A2A history and in the message returned by
+`agents/get-conversation-session`:
+
+```json
+{
+  "text": "Which site should I use?",
+  "choices": [{ "label": "Staging", "description": "Test changes here" }],
+  "multiple": false,
+  "allow_text": true,
+  "max_files": 0,
+  "state": "open"
+}
+```
+
+`description` is optional; `max_files: 0` means no files. `allow_text` means
+clients may offer a custom answer in addition to the choices. `state` is
+`open`, `answered`, or `cancelled` (including expired or ended runs). Only the
+latest question on a run can be open.
+
+A runtime asks by appending a message of type `input_required` to its run, with
+the question as `content` and what it accepts in `payload.input_required`:
+`choices`, `multiple`, `allow_text` and `max_files`, all optional, but at least
+one way to answer. Ask several questions one after another. Without a valid
+`payload.input_required` the message is shown as plain text. Approval requests are separate.
+
+Send the chosen labels or custom answer in the usual text parts, or files in
+file parts, using `SendMessage` with `message.taskId` set to the asking task.
+Clients can send `message.metadata.answer_to` with the question's `messageId`
+to guard against answering a newer question on the same task. An accepted
+answer returns HTTP 202 and the same task. It is queued once for the waiting
+runtime and saved once as a user message with `metadata.answer_to` and the
+answering user's attribution. Closed questions return `UnsupportedOperationError`
+(`-32004`) without starting another turn. To send a regular message instead,
+use `contextId` without `taskId`.
+
+Ability clients can use `agents/queue-chat-message` with `session_id`,
+`run_id`, and optionally `question_id` (the transcript message ID). The same
+queue permissions and size limits apply, including in channels and their
+threads. Runtimes receive accepted answers with `agents/claim-chat-run-input`,
+including `question_id` for matched answers. They do not need to append another
+transcript message for the answer. File URLs are saved to history; inline file
+data is only delivered to the runtime.
+
 #### Listing tasks with `ListTasks`
 
-`ListTasks` lists the caller's own tasks on this agent, most recently updated
-first. Every `id` can be read with `GetTask`. Filter with `contextId`, `status`
+`ListTasks` lists readable tasks on this agent, including shared conversations,
+most recently updated first. Every `id` can be read with `GetTask`. Filter with `contextId`, `status`
 and `statusTimestampAfter`; paginate with `pageSize` (1–100, default 50) and
 `pageToken`. `historyLength` (default 0, capped at 100) and `includeArtifacts`
 (default `false`) add messages and replies. Finished tasks are kept for one day,
@@ -422,8 +699,8 @@ data: {"jsonrpc":"2.0","id":1,"result":{"statusUpdate":{"taskId":"run-1","contex
 ```
 
 `SubscribeToTask` with `params: {"id":"<task-id>"}` reconnects to a running
-task: it streams the current `task`, then `statusUpdate` events until the task
-ends or the bounded wait expires. A task already in a terminal state returns
+task: it streams the current `task`, then follows status updates if a waiting
+slot is available. A task already in a terminal state returns
 `UnsupportedOperationError` (`-32004`); call `GetTask` instead.
 
 Legacy 0.3 requests (`A2A-Version: 0.3` or none) keep `message/stream` with
@@ -435,8 +712,17 @@ canonical `array( 'type' => 'content', 'text' => $chunk )` deltas and returns th
 same canonical result as its synchronous handler. Without a stream handler,
 the synchronous runtime is used. Queued runs stream newly persisted replies
 until completion, disconnect, or the bounded wait (600 seconds by default;
-`agents_a2a_stream_timeout_seconds` can lower it). A timeout closes the connection
-without changing the task state; use `SubscribeToTask` or `GetTask` to continue.
+`agents_a2a_stream_timeout_seconds` can lower it). The
+`agents_a2a_max_waiting_streams` filter receives the limit (default `2`) and the
+canonical input. It limits waiting streams per site on each machine; set it
+below the site's PHP worker count, or use `0` to disable waiting. Streams
+generating a reply in the request do not need a waiting slot.
+
+If all slots are busy or the server cannot use its local lock files,
+`SendStreamingMessage` and `SubscribeToTask` close after sending the task
+snapshot, without another event. Neither this early close nor a wait timeout
+changes the task state. Poll `GetTask` with the returned task ID if the stream
+closes before the task finishes.
 
 ## Connectors API Boundary
 

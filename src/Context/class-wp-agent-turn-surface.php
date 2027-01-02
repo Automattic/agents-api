@@ -15,14 +15,14 @@ final class WP_Agent_Turn_Surface {
 	 *
 	 * @param array<mixed>             $client_context Caller-provided client hints.
 	 * @param array<string,mixed>|null $session        Already-authorized session row from the store.
-	 * @return array{client:string,channel?:array<string,mixed>,thread_title?:string,label?:string}
+	 * @return array{client:string,channel?:array<string,mixed>,thread_title?:string,label?:string,instructions?:list<string>}
 	 */
 	public static function resolve( array $client_context, ?array $session ): array {
-		$client  = self::slug( $client_context['client_name'] ?? null );
-		$surface = array( 'client' => '' !== $client ? $client : self::slug( $client_context['source'] ?? null ) );
-
 		$channels = array();
 		$channel  = null === $session ? null : \AgentsAPI\AI\Connectors\agents_a2a_task_channel( $session, $channels );
+		$native   = null !== $channel && '' === $channel['connector'];
+		$client   = self::slug( $client_context['client_name'] ?? null );
+		$surface  = array( 'client' => '' !== $client || $native ? $client : self::slug( $client_context['source'] ?? null ) );
 		if ( null !== $channel ) {
 			$surface['channel'] = $channel;
 			$site_url           = self::one_line( $channels[ \AgentsAPI\AI\agents_api_numeric_to_int( $channel['id'] ) ]['site_url'] ?? null );
@@ -33,8 +33,8 @@ final class WP_Agent_Turn_Surface {
 			if ( '' !== $title ) {
 				$surface['thread_title'] = $title;
 			}
-		} else {
-			// The client's own display name; channel sessions keep their server-side connector.
+		}
+		if ( null === $channel || $native ) {
 			$label = self::one_line( $client_context['client_label'] ?? null );
 			if ( '' !== $label ) {
 				$surface['label'] = $label;
@@ -58,6 +58,15 @@ final class WP_Agent_Turn_Surface {
 				$surface[ $field ] = $value;
 			}
 		}
+		// Instructions are prompt text, not display hints. Only use the stored rows.
+		$parent_id  = is_array( $channel['parent'] ?? null ) ? ( $channel['parent']['id'] ?? null ) : null;
+		$channel_id = $channel['id'] ?? null;
+		foreach ( array( $parent_id, $channel_id ) as $id ) {
+			$text = $channels[ \AgentsAPI\AI\agents_api_numeric_to_int( $id ) ]['instructions'] ?? null;
+			if ( is_string( $text ) && '' !== $text ) {
+				$surface['instructions'][] = $text;
+			}
+		}
 		return $surface;
 	}
 
@@ -73,9 +82,8 @@ final class WP_Agent_Turn_Surface {
 		);
 		$channel = $surface['channel'] ?? null;
 		$client  = $surface['client'];
-		if ( null !== $channel ) {
-			$connector = self::slug( $channel['connector'] ?? null );
-			$client    = '' === $connector ? 'native-channel' : $connector;
+		if ( '' !== ( $channel['connector'] ?? '' ) ) {
+			$client = self::slug( $channel['connector'] );
 		}
 
 		$label = $surface['label'] ?? match ( $client ) {
@@ -85,10 +93,6 @@ final class WP_Agent_Turn_Surface {
 			'jsonrpc'  => 'JSON-RPC',
 			default    => ucwords( str_replace( array( '-', '_' ), ' ', $client ) ),
 		};
-		if ( '' === $label ) {
-			return '';
-		}
-
 		$parent = is_array( $channel['parent'] ?? null ) ? $channel['parent'] : array();
 		$title  = self::one_line( $surface['thread_title'] ?? null );
 		$parts  = array_filter(
@@ -96,9 +100,18 @@ final class WP_Agent_Turn_Surface {
 			static fn( string $part ): bool => '' !== $part
 		);
 
+		$where = implode( ' > ', $parts );
+		if ( '' !== $label ) {
+			$where = $label . ( '' === $where ? '' : ': ' . $where );
+		}
 		$site_url = self::one_line( $channel['site_url'] ?? null );
-		return 'You are replying in ' . $label . ( array() === $parts ? '' : ': ' . implode( ' > ', $parts ) ) . '.'
+		$text     = '' === $where ? '' : 'You are replying in ' . $where . '.'
 			. ( '' === $site_url ? '' : ' This channel is about ' . $site_url );
+		// Close each block so the registry's section trim preserves trailing line breaks.
+		foreach ( $surface['instructions'] ?? array() as $instructions ) {
+			$text .= ( '' === $text ? '' : "\n\n" ) . "Channel instructions:\n" . $instructions . "\nEnd channel instructions.";
+		}
+		return $text;
 	}
 
 	/** @param mixed $value Raw client identifier. */

@@ -59,6 +59,12 @@ if ( ! function_exists( 'sanitize_key' ) ) {
 	}
 }
 
+if ( ! function_exists( 'user_can' ) ) {
+	function user_can( int $id, string $cap ): bool {
+		return $id === get_current_user_id() && current_user_can( $cap );
+	}
+}
+
 $GLOBALS['__smoke_filters']    = array();
 $GLOBALS['__smoke_abilities']  = array();
 $GLOBALS['__smoke_categories'] = array();
@@ -474,6 +480,19 @@ $GLOBALS['__smoke_current_user_id'] = 0;
 do_action( 'wp_abilities_api_categories_init' );
 do_action( 'wp_abilities_api_init' );
 
+$mentions_schema = smoke_ability_input_schema( 'agents/list-mentions' );
+smoke_assert( array( 'after_gmt', 'limit' ), array_keys( $mentions_schema['properties'] ?? array() ), 'list-mentions exposes no person selector', $failures, $passes );
+smoke_assert( true, $GLOBALS['__smoke_abilities']['agents/list-mentions']['meta']['annotations']['readonly'] ?? null, 'list-mentions is read-only', $failures, $passes );
+$mentions_permission = $GLOBALS['__smoke_abilities']['agents/list-mentions']['permission_callback'];
+$mentions_execute    = $GLOBALS['__smoke_abilities']['agents/list-mentions']['execute_callback'];
+smoke_assert( false, $mentions_permission(), 'list-mentions denies a signed-out caller', $failures, $passes );
+$GLOBALS['__smoke_caps']            = array( 'read' );
+$GLOBALS['__smoke_current_user_id'] = 99;
+smoke_assert( true, $mentions_permission(), 'list-mentions allows a signed-in person', $failures, $passes );
+smoke_assert( array( 'mentions' => array() ), $mentions_execute( array() ), 'list-mentions returns an empty page on a host store', $failures, $passes );
+$GLOBALS['__smoke_caps']            = array();
+$GLOBALS['__smoke_current_user_id'] = 0;
+
 $search_schema = smoke_ability_input_schema( AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY );
 smoke_assert( 'string', $search_schema['properties']['query']['type'] ?? null, 'search is discoverable by its query input', $failures, $passes );
 smoke_assert( array( 'query' ), $search_schema['required'] ?? null, 'search requires a query', $failures, $passes );
@@ -487,7 +506,9 @@ smoke_assert( true, wp_has_ability( AGENTS_CREATE_CONVERSATION_SESSION_ABILITY )
 smoke_assert( true, wp_has_ability( AGENTS_UPDATE_CONVERSATION_SESSION_TITLE_ABILITY ), 'update-title ability registers', $failures, $passes );
 smoke_assert( true, wp_has_ability( AGENTS_DELETE_CONVERSATION_SESSION_ABILITY ), 'delete ability registers', $failures, $passes );
 smoke_assert( true, isset( smoke_ability_input_schema( AGENTS_CREATE_CONVERSATION_SESSION_ABILITY )['properties']['session_owner'] ), 'create schema exposes session_owner', $failures, $passes );
-smoke_assert( true, isset( smoke_ability_input_schema( AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY )['properties']['session_owner'] ), 'list schema exposes session_owner', $failures, $passes );
+$list_schema = smoke_ability_input_schema( AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY );
+smoke_assert( true, isset( $list_schema['properties']['session_owner'] ), 'list schema exposes session_owner', $failures, $passes );
+smoke_assert( 'boolean', $list_schema['properties']['added_only']['type'] ?? null, 'list schema exposes the added-only filter', $failures, $passes );
 foreach ( array( AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY, AGENTS_GET_CONVERSATION_SESSION_ABILITY, AGENTS_CREATE_CONVERSATION_SESSION_ABILITY, AGENTS_UPDATE_CONVERSATION_SESSION_TITLE_ABILITY, AGENTS_DELETE_CONVERSATION_SESSION_ABILITY ) as $schema_ability ) {
 	$schema = smoke_ability_input_schema( $schema_ability );
 	smoke_assert( false, isset( $schema['properties']['principal'] ), "{$schema_ability} does not accept a principal input", $failures, $passes );

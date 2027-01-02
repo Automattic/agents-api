@@ -70,9 +70,37 @@ Agents API registers a default `agents/chat` runtime as a fallback at `wp_agent_
 
 ## Chat run control
 
-If a session has an explicit member roster and a responder chain is active, `agents/chat` appends the attributed message and its structured mentions immediately. It returns `session_id`, `queued: true`, `message_appended: true`, and an empty `responders` list, with no `reply` or new `run_id`. Synchronous REST and JSON-RPC return HTTP 202; JSON-RPC puts the receipt flags in the submitted Task's metadata.
+Each agent has at most one active run in a session. Different agents can work in the same session at the same time. A run started without an agent has the session to itself.
 
-After the chain ends, including after cancellation, the router evaluates the pending messages in arrival order. Agents selected more than once run once, in the order of their last selection, with the queued messages already in the transcript. The pending queue is separate from `agents/queue-chat-message`, which sends input to the active runtime. Use `agents_chat_pending_message_limit` to change the per-session cap (default 20); a full queue and concurrent sends to sessions without a roster still return `409 agents_chat_run_session_busy`.
+Agents mentioned in a message start together. A runtime that accepts a turn and answers later (`status: queued`) works alongside the others; a runtime that answers within the request is called in order. Agents that answer because of their response policy, without a mention, take turns so that each can see the replies before its own.
+
+An agent can call on several others in its reply. When one of them calls it back, it waits until all of them are done, and then answers once. A message from a person does not wait for that.
+
+For `agents/send-message`, run control waits for the sending run and all target
+runs and waiting turns, including hand-offs. It admits one callback per sending
+run in the origin conversation. The callback waits for a busy agent and uses
+its sending turn's depth, asking principal, and tool limits. The
+`agents_chat_send_callback_limit` filter defaults to 10 callbacks per person
+message across the chain. The origin shows a notice when this limit or the
+mention depth limit stops work.
+
+The callback reads bounded replies and run outcomes as prompt context, not as
+transcript messages. It omits targets that are deleted or that the asking person
+can no longer read. It does not start if every target is unreadable, deleted or
+paused, if the person cannot post in the origin, or if the origin is paused or
+deleted. External runtimes receive the
+section in `context_sections`. They can also compose it with
+`wp agents chat-context --agent=<slug> --session-id=<id> --run-id=<id> --claim-token=<token>`.
+A host that knows which claimed turn its runtime is working on can return it from
+the `agents_api_current_chat_claim` filter instead: `run_id`, `token` and an optional
+`workspace`, for the given agent slug and session ID. Chat context then includes the
+section without the options, and `WP_Agent_Ability_Dispatcher::dispatch_for_model()`
+binds the abilities the agent calls to that turn. Return only a claim the host was
+handed, never one from ability input. Agents API checks it against the run.
+
+In a routed conversation, a message for a busy agent is appended at once and its turn starts when that agent's run ends or starts waiting for its agent, including after cancellation. Ordinary messages waiting for the same agent are answered in one turn. Send work and callbacks keep their own routing context. If every selected agent is busy, `agents/chat` returns `session_id`, `queued: true`, `message_appended: true`, and an empty `responders` list, with no `reply` or new `run_id`. Synchronous REST and JSON-RPC return HTTP 202; JSON-RPC puts the receipt flags in the submitted Task's metadata. If some of them could start, `responders` lists those.
+
+Waiting turns are separate from `agents/queue-chat-message`, which sends input to one active run. Use `agents_chat_pending_message_limit` to change how many turns can wait for one run (default 20). A full queue, and a second message to a busy agent in a session that isn't routed, return `409 agents_chat_run_session_busy`.
 
 Agents API owns the generic run-control ability contracts and default run-control storage. Every `agents/chat` run receives a `run_id`, stores status when a session is known, accepts best-effort cancellation, and accepts queued follow-up messages. Runtimes may override the hooks below only when they can provide stronger behavior such as immediate provider aborts or a custom queue worker.
 
@@ -85,7 +113,7 @@ Agents API owns the generic run-control ability contracts and default run-contro
 
 Clients can expose status, Stop, and Queue controls whenever these canonical abilities are available and the caller has permission for the selected agent. The default handlers preserve safe behavior for synchronous runtimes; runtime-specific handlers are enhancements, not prerequisites.
 
-The default run-control state is bounded. Client-supplied run ids (`run_id`, or the legacy A2A 0.3 JSON-RPC `params.id`; A2A 1.0 task ids are always server-generated) must be 1-128 characters of `[A-Za-z0-9_.:-]` and are rejected before any state is written. Terminal runs and their events are evicted after one day and beyond the 100 most recent. The default queue only accepts messages for a non-terminal run, caps each item (message, attachments and client context) at 64 KB, a session at 20 queued items and the whole queue at 1 MB, and drops queued items once their run reaches a terminal status. Reserved pseudo-agent ids such as `__wordpress_user__` are never valid `agents/chat` targets.
+The default run-control state is bounded. Client-supplied run ids (`run_id`, or the legacy A2A 0.3 JSON-RPC `params.id`; A2A 1.0 task ids are always server-generated) must be 1-128 characters of `[A-Za-z0-9_.:-]` and are rejected before any state is written. Terminal runs and their events are evicted after one day and beyond the 100 most recent. Send runs stay findable while their work is open. Temporary routing holds expire if a process stops before releasing them. The default queue only accepts messages for a non-terminal run, caps each item (message, attachments and client context) at 64 KB, a session at 20 queued items and the whole queue at 1 MB, and drops queued items once their run reaches a terminal status. Reserved pseudo-agent ids such as `__wordpress_user__` are never valid `agents/chat` targets.
 
 Run status vocabulary is bounded to `queued`, `running`, `cancelling`, `cancelled`, `completed`, `failed`, `runtime_tool_pending`, `approval_required`, `budget_exceeded`, `stalled`, `interrupted`, and `waiting_for_agent`. The canonical run payload is:
 
@@ -241,6 +269,23 @@ Listen to `agents_api_conversation_event` with two arguments, `$type` and `$even
 
 Each event contains `type`, `session_id`, `channel` (the same shape as `ListTasks`'s `metadata.channel`, or `null`), `agent_slug`, `message_id`, `run_id`, `preview` (at most 140 plain-text characters), and `recipients` (unique WordPress user IDs with read access). The action is not fired for an empty recipient list or a message whose only recipient wrote it. Delivery and preferences are the listener's responsibility.
 
+### Saved messages
+
+Listen to `agents_api_conversation_messages_saved` to react whenever messages are saved, including a reply that has nobody to notify. It takes one argument, `$event`, and doesn't depend on `agents_api_conversation_event` having listeners or recipients.
+
+- `session_id`: the conversation.
+- `agent_slug`: the run's agent when the save knows it, otherwise the conversation's agent, or `null`.
+- `run_id`: the run the messages belong to, or `null` when they were saved outside a run.
+- `messages`: the `id` and `role` of each saved message. Either is `null` when the stored message has none.
+
+The action fires once per successful commit, so one chat turn usually fires it for the user's message and again for the reply, and a long turn is saved in several commits. Editing a run message in place fires it with that message's ID. A failed save, or replaying IDs that are already saved, doesn't fire it. The event has no message text; load the conversation to read it.
+
+### Queued run input
+
+Listen to `agents_chat_run_input_queued` to wake the runtime that claimed a run when someone sends it a message or answers its question. It takes one argument with `run_id`, `session_id`, `agent_slug` (the run's agent), and `queued_message_id`, and fires once after the input is queued. It has no message text; the runtime reads the input with `agents/claim-chat-run-input`. Answers always use the built-in queue, so `wp_agent_chat_message_queue_handler` doesn't run for them.
+
+Listeners run in the request that saved the messages, so hand slow work to a background job. An exception in a listener is swallowed and doesn't affect the save. Code that writes to a conversation store directly, instead of through the abilities or the chat runtime, doesn't fire the action.
+
 ## Outbound message dispatch
 
 `agents/dispatch-message` requires `connector`, `recipient`, and `message`. The `connector` is an opaque, product-defined outbound identifier and is also required in the result. The host supplies the sender through `wp_agent_dispatch_message_handler`.
@@ -347,16 +392,34 @@ The default `parallel` handler uses `wp_agent_workflow_step_executor` as its con
 
 Agents API hooks Action Scheduler's queue-runner and reaper filters (concurrent batches, batch size, time limit, failure period, timeout period) in exactly one place, `WP_Agent_Action_Scheduler_Runner_Policy`. Consumers should not hook those filters directly; instead return a base policy from `agents_api_action_scheduler_runner_policy` (`array{concurrent_batches, batch_size, time_limit, failure_period, timeout_period}`, second argument is the current blog id). The base is resolved per call for the current blog, so `switch_to_blog()` yields that blog's policy; defaults are Action Scheduler's own values, and non-positive or non-numeric values fall back to them. Agents API composes on top: concurrent batches are raised by in-flight branch headroom (capped at `MAX_BRANCH_CONCURRENCY`) plus additive resume/reconcile/aggregate slots, batch size is clamped to 1 while branch or aggregate work is in flight, time limit is the base, and the failure/timeout periods are at least the branch reaper window (`agents_workflow_branch_failure_period`, default 3600 seconds).
 
-The same base policy carries two opt-in boolean runner features, both default `false` and re-evaluated per blog on `action_scheduler_init` by `WP_Agent_Action_Scheduler_Runner_Features`:
+The same base policy carries three opt-in boolean runner features, all default `false` and re-evaluated per blog on `action_scheduler_init` by `WP_Agent_Action_Scheduler_Runner_Features`:
 
-- `async_dispatch_outside_admin`: Action Scheduler only dispatches its async queue runner from wp-admin requests, so system-cron sites drain about one batch per tick. When enabled, non-admin requests dispatch the async runner on `shutdown` through Action Scheduler's public `ActionScheduler_AsyncRequest_QueueRunner` API when due pending actions exist and the runner is below its concurrent-batch ceiling, throttled by Action Scheduler's `async-request-runner` lock.
+- `async_dispatch_outside_admin`: Action Scheduler only dispatches its async queue runner from wp-admin requests, so system-cron sites drain about one batch per tick. When enabled, non-admin requests dispatch the async runner on `shutdown` through Action Scheduler's public `ActionScheduler_AsyncRequest_QueueRunner` API when due pending actions exist and the runner is below its concurrent-batch ceiling, throttled by Action Scheduler's `async-request-runner` lock. While enabled, a callback on `action_scheduler_allow_async_request_runner` also refuses every async dispatch, including Action Scheduler's own chain, when all due pending actions are already claimed by another batch; otherwise runners that can claim nothing would keep dispatching successors.
 - `retry_transient_claim_deadlocks`: replaces the default `action_scheduler_run_queue` callback with a named, idempotent wrapper that retries `run()` up to 5 attempts with exponential backoff plus jitter, only for MySQL "Deadlock found when trying to get lock" and "Lock wait timeout exceeded" errors; every other error is rethrown immediately.
+- `recover_dead_process_claims`: when a process running a batch is killed (PHP-FPM restart, OOM kill), its claim normally stays stuck, and counts toward the concurrent-batch limit, until the failure and timeout periods expire. When enabled, the next queue run recovers claims whose process is certainly gone, before the concurrent-batch check. See [Recovering claims of dead processes](#recovering-claims-of-dead-processes).
 
 The Action Scheduler executor requires a store that supports concurrent writes for parallel branch execution. MySQL and MariaDB can provide that concurrency. SQLite uses a single database-wide writer lock, so Action Scheduler claims and branch execution serialize even when multiple workers are requested. SQLite remains correct for async branch completion, but it provides no parallel speedup. Consumers that require parallel execution should use MySQL or MariaDB; Agents API does not detect or warn about the active database engine at runtime.
 
 Consumers extend the runner by registering a step type through `register_workflow_step_type()` (see [The step-type registry](#the-step-type-registry)), or, for a one-off handler override on a single runner instance, through the constructor's `$step_handlers` argument. Product-specific steps such as `branch` or nested `workflow` belong in consumers.
 
 Recorder behavior is conservative: `start()` runs before input validation, per-step `update()` calls follow state changes, and recorder-start failure returns a failed run result without executing steps.
+
+### Recovering claims of dead processes
+
+With `recover_dead_process_claims` enabled, `WP_Agent_Action_Scheduler_Claim_Recovery` keeps one small non-autoloaded option row (`agents_as_claim_owner_<claim id>`) per live claim. It names the owner: host name, kernel boot id with PID and time namespaces, process ID, process start time, and a random token for the PHP request. The row is written when the claim is staked and deleted once the claim has no pending or in-progress action left. At the start of each queue run (including `wp action-scheduler run`) recorded owners are examined:
+
+| Owner | Result |
+| --- | --- |
+| Same host and kernel; the process ID does not exist, or has another start time | Recovered |
+| The examining process itself, now serving a different request (a PHP-FPM worker that survived; non-threaded PHP only) | Recovered |
+| Process exists with the same start time, however long it has run | Untouched |
+| Another host, container or boot; no readable `/proc`; missing or unreadable record; a missing process that cannot be confirmed because the `posix` extension is unavailable | Untouched: the failure and timeout periods apply as before |
+
+Recovery releases the claim's pending actions with `release_claim()`. The interrupted in-progress action gets the outcome Action Scheduler's own cleaner gives it: it is marked failed, `action_scheduler_failed_action` fires (with the seconds since the action started), and it is not run again, nor is the next instance of a recurring action scheduled. Both kinds get an action log entry saying that the process died. Only one runner can recover a claim, and a runner that dies while recovering is itself recovered later.
+
+If an action is run by a process that did not claim it (the admin list's "Run" link, `wp action-scheduler action run`), its claim's record is dropped and the normal periods apply.
+
+Requirements: Linux, Action Scheduler 3.8.3 or later with its table store, and PHP able to read `/proc` (an `open_basedir` that excludes it disables recovery). A machine reboot changes the boot id, so claims interrupted by a reboot wait for the normal periods.
 
 ### Awaiting suspended workflow runs
 
@@ -461,7 +524,7 @@ Required shape:
 - exactly one wake target: an `agent` slug or an `ability` slug (see [Wake targets](#wake-targets));
 - exactly one trigger: positive `interval` seconds or non-empty cron `expression`.
 
-Optional fields include `label`, `prompt`, `session_id`, and `meta` (for `chat` targets), `input` (for `ability` targets). When `session_id` is omitted, the default is `routine:<id>`.
+Optional fields include `label`, `prompt`, `session_id`, and `meta` (for `chat` targets), `input` (for `ability` targets), and `timezone` (for `expression` triggers, see [Routine timezone](#routine-timezone)). When `session_id` is omitted, the default is `routine:<id>`.
 
 Action Scheduler bridges and listeners are optional operational adapters. The substrate detects Action Scheduler at runtime and no-ops cleanly when absent; `composer.json` suggests `woocommerce/action-scheduler` for scheduled workflow/routine execution.
 
@@ -482,9 +545,9 @@ Failure reporting is uniform: a missing ability (`ability_missing`), a denied pe
 
 Durable scheduling sits behind a contract: `WP_Agent_Routine_Backend` (in `src/Routines/`) is the only scheduling surface the registry consumes — availability, register/repair/unregister, pause/resume, run-now, pause-state and generation reads, `pending_by_routine()` / `cancel()` for reconcile (handles are opaque ints), and `next_runs( $routine_ids )` for status surfaces (routine id => next pending wake timestamp or `null`; a read that never repairs). `register()` is the cheap declaration entry point; `repair()` is the authoritative check-and-repair that never trusts recorded state. The registry resolves one backend per request through the `wp_agent_routine_backend` filter; the default is the Action Scheduler bridge (`WP_Agent_Routine_Action_Scheduler_Bridge`) when Action Scheduler is present, and `null` otherwise. With no backend, routines are still registered and their lifecycle hooks still fire, but nothing is scheduled and `reconcile()` reports a `_scheduler` error. Consumers replace the backend by filtering in their own `WP_Agent_Routine_Backend` implementation.
 
-`register()` is idempotent **and cheap to call on every boot, even for hundreds of persisted routines — and the cheap path touches Action Scheduler not at all**. The bridge keeps one persisted record of what it last scheduled: a single non-autoloaded option (`agents_routine_schedules`) mapping routine id → `['signature' => string, 'action_id' => int]`, where the signature is exactly what the matcher compares — trigger type plus interval seconds or cron expression. When a declaration's signature matches its record, `register()` returns before issuing a single `as_get_scheduled_actions()` query or `fetch_action()` call; reading the record costs one `get_option()` per request, independent of routine count. Only a missing or changed signature reaches the store, serialized through a short single-flight per-routine lock (`agents_routine_schedule_lock_<id>`, the same shared atomic `$wpdb` compare-and-set as the reconcile lock — see the shared lock helper below — with a 30-second stale takeover) so two concurrent processes can never both check-then-schedule — the race that used to mint duplicate chains; a losing caller no-ops. A consumer that must re-declare all of its routines on every request (the in-memory registry does not persist across requests) no longer pays any per-routine scheduler I/O once every record matches.
+`register()` is idempotent **and cheap to call on every boot, even for hundreds of persisted routines — and the cheap path touches Action Scheduler not at all**. The bridge keeps one persisted record of what it last scheduled: a single non-autoloaded option (`agents_routine_schedules`) mapping routine id → `['signature' => string, 'action_id' => int]`, where the signature is exactly what the matcher compares — trigger type plus interval seconds, or cron expression and timezone. When a declaration's signature matches its record, `register()` returns before issuing a single `as_get_scheduled_actions()` query or `fetch_action()` call; reading the record costs one `get_option()` per request, independent of routine count. Only a missing or changed signature reaches the store, serialized through a short single-flight per-routine lock (`agents_routine_schedule_lock_<id>`, the same shared atomic `$wpdb` compare-and-set as the reconcile lock — see the shared lock helper below — with a 30-second stale takeover) so two concurrent processes can never both check-then-schedule — the race that used to mint duplicate chains; a losing caller no-ops. A consumer that must re-declare all of its routines on every request (the in-memory registry does not persist across requests) no longer pays any per-routine scheduler I/O once every record matches.
 
-Whenever a `register()` or reconcile call does reach Action Scheduler, it enforces **one chain per routine**: among the routine's pending recurring actions whose recurrence matches, exactly the lowest-id chain that is live (at or above the routine's current watermark) is kept and every other pending recurring action for that routine is cancelled by id — healing duplicate chains left by earlier versions or crashed requests. An action already claimed by an in-flight worker is not part of the pending set (Action Scheduler marks claimed actions in-progress), so a collapse never breaks a running worker. When no live matching chain exists (missing schedule, changed interval/expression, or a chain that is entirely below the current watermark), a fresh chain is scheduled, the generation/watermark fence is advanced, and the record is rewritten.
+Whenever a `register()` or reconcile call does reach Action Scheduler, it enforces **one chain per routine**: among the routine's pending actions that carry its schedule, exactly the lowest-id chain that is live (at or above the routine's current watermark) is kept and every other pending scheduled action for that routine is cancelled by id — healing duplicate chains left by earlier versions or crashed requests. An action already claimed by an in-flight worker is not part of the pending set (Action Scheduler marks claimed actions in-progress), so a collapse never breaks a running worker. When no live matching chain exists (missing schedule, changed interval/expression, or a chain that is entirely below the current watermark), a fresh chain is scheduled, the generation/watermark fence is advanced, and the record is rewritten.
 
 The trade-off is deliberate: plain declarations trust the record, so an out-of-band deletion (pruned store, restored backup, manually deleted row) is invisible to them. A lost chain is restored within one hour by the WP-Cron routine repair (below), and on demand by `WP_Agent_Routine_Registry::reconcile()` — via the backend contract's `repair( $routine )` method, which never trusts recorded state.
 
@@ -501,6 +564,16 @@ Earlier versions stamped a generation onto every stored action individually, in 
 ### Routine stagger
 
 Routines registered with the same interval would all fire in the same second. `WP_Agent_Routine` accepts `stagger => bool|int` (default `true` for interval routines, `false` for cron expressions, where the expression already *is* the slot; an int is an explicit max window in seconds). `WP_Agent_Routine::stagger_offset()` computes `crc32( 'agents_routine_stagger_' . $id ) % min( interval, max_window )`, capped by `WP_Agent_Routine::MAX_STAGGER_SECONDS` (one hour). The bridge adds the offset to the first-run timestamp. The offset depends only on the routine id, so re-registration always lands the routine back in the same slot — and, since the offset only affects the first-run timestamp and never the recurrence itself, it never causes an unchanged re-register to be mistaken for a schedule mismatch.
+
+### Routine timezone
+
+A cron `expression` is read in the routine's `timezone`, which defaults to the site's timezone setting: `0 9 * * 1` means Monday at 9:00 on the site's clock, all year. `timezone` accepts what `wp_timezone_string()` returns, a name such as `America/New_York` or an offset such as `+05:30`. When the site's timezone changes, routines that don't name their own are rescheduled at their next declaration.
+
+Action Scheduler always reads its own cron actions in UTC, so the bridge doesn't use them. It schedules a single action for the next occurrence, and schedules the following one when that run ends, whether it succeeded or failed. Action Scheduler counts a run as failed after five minutes by default, even when it is still going, so a longer run can overlap the next one, as with interval routines. Occurrences missed while a run was in progress or the queue was stopped are skipped, not queued up. If the process dies during a run without Action Scheduler noticing, nothing is pending until the hourly repair schedules the next occurrence.
+
+When the clocks change, an expression with set hours runs once per matching date: a time in the skipped hour runs an hour later on the clock, and a time in the repeated hour runs only the first time. An expression with `*` in its hour field keeps running through the change.
+
+Before `timezone` existed, expressions were read in UTC. A routine that needs that passes `timezone => 'UTC'`.
 
 ### Routine first run
 
@@ -541,12 +614,13 @@ Agents API owns the canonical conversation-session ability surface for agent cha
 | `agents/list-tasks` | List readable conversations for an agent in the A2A `ListTasks` format (legacy 0.3 task shape), including channel metadata. With `protocolVersion` `1.0`, list the caller's own turns as 1.0 tasks. |
 | `agents/get-task` | Read one of the caller's turns as an A2A 1.0 `Task`. |
 | `agents/cancel-task` | Request cancellation of one of the caller's turns. |
-| `agents/list-conversation-sessions` | List sessions for the resolved `(workspace, owner)` tuple. |
+| `agents/list-conversation-sessions` | List sessions for the resolved `(workspace, owner)` tuple, or use `added_only: true` to find sessions shared directly with the caller outside channels they can already read. |
 | `agents/search-conversation-sessions` | Search messages and session titles across readable conversations in the requested workspace. |
 | `agents/get-conversation-session` | Read one session owned by the current principal. |
 | `agents/create-conversation-session` | Create an empty session for the current principal. |
 | `agents/update-conversation-session-title` | Update the stored display title. |
 | `agents/delete-conversation-session` | Idempotently delete the session. |
+| `agents/upload-file` | Save a file to the Media Library as the signed-in user with `upload_files` and return attachment metadata and a URL accessible to anyone who has it. See [External Clients](external-clients.md#upload-a-conversation-file). |
 
 The backing store is resolved through `WP_Agent_Conversation_Sessions::get_store()`, which accepts a direct `conversation_store` context value or the `wp_agent_conversation_store` filter. This keeps the contract storage-neutral: runtimes can use posts, custom tables, remote stores, files, or in-memory fakes as long as they implement the interface.
 
@@ -641,7 +715,11 @@ add_filter(
 
 An action whose kind has no handler returns `agents_pending_action_no_handler` and stays pending.
 
-**Who may decide.** The signed-in person the action was raised for, and people with `manage_options`. The person is the action's `creator` when that is `user:<id>`, otherwise the user the agent was acting for when it was saved. Agent tokens, runtimes and other automation can't decide unless a host allows them (below). A handler's `can_resolve_pending_action()` can refuse further. `agents/list-pending-actions` and `agents/get-pending-action` return only actions the person raised or may decide, without `resolution_metadata`. `agents/summary-pending-actions` counts every action for people with `manage_options`, and their own for everyone else. With this store the abilities are open to every signed-in person by default; `agents_pending_action_permission` still filters that.
+**Who may decide.** The signed-in person the action was raised for, and people with `manage_options`. The person is the action's `creator` when that is `user:<id>`, otherwise the user the agent was acting for when it was saved. Agent tokens, runtimes and other automation can't decide unless a host allows them (below). A handler's `can_resolve_pending_action()` can refuse further. `agents/list-pending-actions` and `agents/get-pending-action` return only actions the person raised, may decide or can read in a conversation (below), without `resolution_metadata`. `agents/summary-pending-actions` counts every action for people with `manage_options`, and their own, or those of a conversation they may read, for everyone else. With this store the abilities are open to every signed-in person by default; `agents_pending_action_permission` still filters that.
+
+**In a conversation.** An action keeps the `session_id` of the conversation it was raised in, or null. A call held during a conversation loop gets it from the loop. A host whose runtime calls abilities outside the loop returns a session it has verified from the `agents_api_current_session_id` filter, or sets `session_id` on the action. To show requests where people are talking, list them with the `session_id` filter: anyone who may read that conversation gets all of its actions, in every status, including `apply_input`. Reading a conversation doesn't allow deciding. Each action returned by `agents/list-pending-actions` and `agents/get-pending-action` has `allowed_decisions`: `accepted`, `rejected`, both or none, for the person asking. Offer only those.
+
+When a person decides, the conversation gets a message from them saying what was approved or declined, and why an approved action failed. Its metadata has `pending_action_id`. It starts no turn; the agent reads it on its next one. If an agent is answering at that moment, the message is saved once it is done.
 
 To allow another authenticated actor, such as an agent, a system task or a person who followed a signed link, or to refuse someone, use `agents_pending_action_can_resolve`:
 
@@ -661,6 +739,39 @@ add_filter(
 - `resolver` is `user:<id>` for a signed-in person and `<actor_type>:<actor_key>` otherwise. An actor with neither is always refused.
 - An agent can't decide an action it staged, and [model-driven decisions](#pending-action-resolution) stay refused. This filter can't change either.
 - The host supplies the actor's principal through `agents_api_execution_principal`. If the current user isn't a signed-in person who may use the abilities, allow the call through `agents_pending_action_permission` too.
+
+**Who it's for.** An action is raised for the signed-in person the agent is answering, or the one named as its `creator`. A host whose agent runs as one account whoever is asking names the person with `agents_pending_action_person`, which gets their user ID and the action. Return only a person the host itself knows asked. They see the action and may decide it with their own permissions.
+
+**Approving without asking.** `agents/set-approval-mode` saves `ask` or `approve` on the current site. Use `mode: default` to remove just the selected setting. In the default `scope: person`, a signed-in person can choose for one agent or omit `agent` to choose for all agents. In `scope: agent`, both abilities require a registered agent and the same permission as `agents/grant-agent-access`. A manager can name an existing user ID in `person` or omit it to set a rule for everyone. In either scope, omit `tool` to set the mode for everything. Agents can't call either ability.
+
+For each personal choice, a setting for the named agent takes precedence over one for all agents with the same tool scope. A matching personal `ask` wins before any manager rule is considered. Otherwise, the first match wins:
+
+1. A rule for this person and tool, including their own `approve` for this tool. A manager's `ask` wins at the same level.
+2. A rule for this tool for everyone.
+3. A rule for this person for everything, including their own `approve` for everything. A manager's `ask` wins at the same level.
+4. A rule for everyone and everything.
+5. `ask` if nothing matches.
+
+`agents/get-approval-mode` in person scope accepts an optional `tool` and returns the effective `mode` and its `source` (`person`, `agent`, or `default`). In agent scope it returns the mode for everyone and everything (or `ask` if unset) and a `rules` list. Each rule has a `mode` and may name a `person` and a `tool`. Older agent defaults still apply to everyone and everything. An agent can have up to 500 rules. Deleting a user's account removes their rules; deleting an agent clears its rules and personal choices for that agent.
+
+The tool name comes from the stored action, never from later model input. It is the host's `metadata['tool']` if set, otherwise the ability name for a held call, otherwise the action's kind.
+
+With `approve`, an action raised for that person is still saved, then accepted as them through the resolver above, so permissions, handlers and the audit trail work the same. The agent gets the result instead of an `approval_required` envelope, and lists show `automatic: true`. No message is added to the conversation. If they may not approve it, it waits as usual. So does an action raised when someone else is speaking to an agent that acts for them, such as through a connector.
+
+A product can use its own rule instead, such as a setting per conversation or per kind of action:
+
+```php
+add_filter(
+	'agents_api_approval_mode',
+	static fn( $mode, $action, $user_id ) => example_chat_approves( $action->get_session_id(), $user_id ) ? 'approve' : $mode,
+	10,
+	3
+);
+```
+
+An action raised with `always_ask` set to `true` in its `metadata` waits for a person whatever the mode. Use it for what should never happen unseen, such as spending money. `agents_api_pending_action_always_ask` changes that per action.
+
+This applies to calls held by the approval gate, and to abilities an agent calls that save an action themselves and return its `approval_required` envelope. A runtime that runs tools without `WP_Agent_Ability_Dispatcher::dispatch_for_model()` passes each result through `agents_maybe_approve_result( $result, $principal )`. The principal says who the agent is answering, so a guest's request isn't approved as the person the agent acts for.
 
 **Outcomes.** One decision wins: the action moves from `pending` to `applying` in a single update before anything runs, then to `accepted`. If applying it returns a `WP_Error`, returns `success => false` or throws, it ends as `failed` with the error in `resolution_error`, and the caller gets `agents_pending_action_apply_failed`. An action that has been `applying` for a day is also marked `failed`, because its outcome is unknown. That is final, even if the apply reports back later. A failed action isn't retried; raise a new one. An action past `expires_at` becomes `expired` and can't be decided. Rejecting applies nothing; a handler is told about it afterwards.
 

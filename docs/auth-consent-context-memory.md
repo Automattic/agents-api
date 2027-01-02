@@ -58,7 +58,7 @@ For `agent`, the last three also take `*`: every agent people can chat with (`hu
 
 To give someone access to agents together with a channel, use an invite: see `agents/create-invite` in [External clients](external-clients.md).
 
-`chat_tools` names the only tools the agent may run when it answers the principal: empty for none, null for no limit. It is for a runtime that runs tools with its own access to the site, such as a coding agent with a shell, which would otherwise lend that access to anyone who can chat. Administrators aren't limited. Everyone else gets none unless the `agents_chat_tools` filter allows some. The runtime enforces the list outside the model.
+`chat_tools` names the only tools the agent may run when it answers the principal: empty for none, null for no limit. It is for a runtime that runs tools with its own access to the site, such as a coding agent with a shell, which would otherwise lend that access to anyone who can chat. Administrators aren't limited and everyone else gets none, unless the `agents_chat_tools` filter says otherwise. A site uses it to allow some tools, or to keep an agent to its own `tool_policy` whoever asks. A runtime names the conversation whose turn it is about to run in `session_id`, which the filter gets, so a site can allow tools only in a turn it can tell is this person's. The runtime enforces the list outside the model.
 
 Write abilities return `WP_Error` for an unknown agent, an invalid role or user id, a missing access store, a change that wasn't saved (`agents_access_store_failed`), and — for revocation — `agents_access_last_admin` when the revoke would remove the agent's last remaining `admin` grant. A grant export shape is `{ grant_id, agent_id, user_id, role, workspace_id, granted_by_user_id, granted_at, metadata, audience_id }`.
 
@@ -218,6 +218,8 @@ Filesystem-backed systems can use `convention_path` to map a registered source t
 `WP_Agent_Context_Section_Registry` composes ordered context sections. `WP_Agent_Composable_Context` carries assembled context output.
 
 The `chat` context includes a `turn-surface` section, for example `You are replying in Studio.` The client slug comes from `client_context.client_name`, falling back to `source`. On a channel-owned session the stored connector takes precedence, and the section uses the stored parent name, channel name, and session title. Caller-supplied channel or thread labels are ignored. When there is no surface information, the section is omitted.
+
+The same section adds stored channel `instructions` on every turn in the main conversation and its threads. The immediate parent's instructions come first, then the channel's own. Edits apply on the next turn, including in existing threads. Instructions are loaded only for the authorized session; `client_context` cannot supply or override them. Channel readers can read the field, but only people who can manage the channel can update it, not agent tokens. The field preserves line breaks and accepts up to 2,048 characters. See [External clients](external-clients.md) for the create and update contract.
 
 The built-in chat handler appends the composed context to the model's system prompt. External `wp_agent_chat_handler` and `wp_agent_chat_stream_handler` callbacks receive the same rendered text as the server-populated `context_sections` string. Include it in the model context (not in the user message or stored transcript) when it is non-empty; no client-authored surface instructions are needed.
 

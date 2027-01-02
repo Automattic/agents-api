@@ -42,6 +42,12 @@ if ( ! function_exists( 'current_user_can' ) ) {
 	}
 }
 
+if ( ! function_exists( 'user_can' ) ) {
+	function user_can( int $user_id, string $capability ): bool {
+		return get_current_user_id() === $user_id && current_user_can( $capability );
+	}
+}
+
 if ( ! function_exists( 'get_current_user_id' ) ) {
 	function get_current_user_id(): int {
 		return (int) ( $GLOBALS['__agents_api_smoke_user_id'] ?? 0 );
@@ -241,10 +247,10 @@ $GLOBALS['__agents_api_smoke_caps']['manage_options'] = true;
 $observed = AgentsAPI\AI\Connectors\agents_get_chat_run( array( 'session_id' => 'session-ext', 'run_id' => $run_id ) );
 agents_api_smoke_assert_equals( 'running', $observed['status'] ?? null, 'accepted-pending run stays open (not terminalized by dispatch)', $failures, $passes );
 $contending_turn = AgentsAPI\AI\Connectors\agents_chat_run_claimed(
-	array( 'agent' => 'next-agent', 'session_id' => 'session-ext', 'message' => 'Wait for the previous turn' ),
+	array( 'agent' => 'demo-agent', 'session_id' => 'session-ext', 'message' => 'Wait for the previous turn' ),
 	static fn() => throw new LogicException( 'A second handler must not run before the pending turn finishes.' )
 );
-agents_api_smoke_assert_equals( 'agents_chat_run_session_busy', $contending_turn instanceof WP_Error ? $contending_turn->get_error_code() : null, 'a pending external turn keeps another agent from starting in the session', $failures, $passes );
+agents_api_smoke_assert_equals( 'agents_chat_run_session_busy', $contending_turn instanceof WP_Error ? $contending_turn->get_error_code() : null, 'a pending external turn keeps the same agent from starting again in the session', $failures, $passes );
 
 // --- Claim-bound authorization ----------------------------------------------
 $permission = 'AgentsAPI\AI\Connectors\agents_chat_run_write_claim_permission';
@@ -500,11 +506,101 @@ agents_api_smoke_assert_equals( array( true, 'cancelled' ), array( $set_status( 
 $GLOBALS['__agents_api_smoke_user_id'] = 456;
 agents_api_smoke_assert_equals( 'agents_a2a_task_not_found', $state_of( 'host-1' ), 'another user cannot read the task', $failures, $passes );
 
+// --- Waits and activity use the abilities, not the transcript -----------------
+if ( ! function_exists( 'wp_strip_all_tags' ) ) {
+	function wp_strip_all_tags( string $text ): string {
+		return strip_tags( $text );
+	}
+}
+do_action( 'init' );
+WP_Agents_Registry::get_instance()->register( 'demo-agent', array( 'label' => 'Demo agent' ) );
+$GLOBALS['__agents_api_smoke_user_id'] = 123;
+$conversation_store->seed( 'session-wait' );
+$scope = array( 'session_id' => 'session-wait', 'agent' => 'demo-agent' );
+$call  = static function ( string $name, array $input ) {
+	$ability = $GLOBALS['__agents_api_smoke_abilities'][ 'agents/' . $name ];
+	return $ability['permission_callback']( $input ) ? $ability['execute_callback']( $input ) : new WP_Error( 'ability_forbidden' );
+};
+$run   = $call( 'start-chat-run', $scope );
+$claim = array_intersect_key( $run, array_flip( array( 'run_id', 'claim_token' ) ) );
+$wake   = gmdate( 'Y-m-d\TH:i:s\Z', time() + 900 );
+$wait   = $call( 'set-chat-wait', $claim + array( 'wake_at' => $wake, 'reason' => "Checking\nthe build" ) );
+$secret = $scope + array( 'wait_token' => $wait['wait_token'] );
+$read   = static fn() => $call( 'get-conversation-session', $scope );
+$call( 'set-chat-run-activity', $claim + array( 'label' => 'Reading' ) );
+$initial = $read();
+agents_api_smoke_assert_equals( 'Reading', $initial['session']['activity'][0]['label'] ?? null, 'a claimed run exposes its activity', $failures, $passes );
+$call( 'set-chat-run-activity', $claim + array( 'label' => "<b>Checking</b>\nlogs" ) );
+$task_activity = $task( $run['run_id'] );
+agents_api_smoke_assert_equals( array( 'Checking logs' ), array_column( $task_activity['metadata']['activity'] ?? array(), 'label' ), 'A2A returns the current activity label', $failures, $passes );
+$GLOBALS['__agents_api_smoke_caps']['manage_options'] = false;
+$visible = $read();
+$public_wait = array( 'wait_id' => $wait['wait_id'], 'agent' => 'demo-agent', 'wake_at' => $wake, 'reason' => 'Checking the build' );
+agents_api_smoke_assert_equals( array( $public_wait ), $visible['session']['waiting_agents'] ?? null, 'a read-only caller sees the one-line wait without its credential', $failures, $passes );
+agents_api_smoke_assert_equals( array( 'Checking logs' ), array_column( $visible['session']['activity'] ?? array(), 'label' ), 'the new activity replaces the old one and is plain text', $failures, $passes );
+$control = $scope + array( 'wait_id' => $wait['wait_id'] );
+$cancel  = $control + array( 'action' => 'cancel', 'request_id' => 'cancel-1' );
+agents_api_smoke_assert_equals( 'ability_forbidden', $call( 'request-chat-wait', $cancel )->get_error_code(), 'read access alone does not allow cancellation', $failures, $passes );
+$call( 'set-chat-run-status', $claim + array( 'status' => 'completed' ) );
+$after = $read();
+agents_api_smoke_assert_equals( array( array( $public_wait ), array() ), array( $after['session']['waiting_agents'] ?? null, $after['session']['activity'] ?? null ), 'the wait survives completion and the activity does not', $failures, $passes );
+$GLOBALS['__agents_api_smoke_caps']['manage_options'] = true;
+$task_view = $task( $run['run_id'] );
+agents_api_smoke_assert_equals( array( array( $public_wait ), array() ), array( $task_view['metadata']['waitingAgents'] ?? null, $task_view['metadata']['activity'] ?? null ), 'A2A returns the same wait and activity fields', $failures, $passes );
+$task_list = AgentsAPI\Core\Database\Chat\agents_list_tasks( array( 'agent' => 'demo-agent', 'protocolVersion' => '1.0', 'contextId' => $scope['session_id'] ) );
+agents_api_smoke_assert_equals( array( $public_wait ), $task_list['tasks'][0]['metadata']['waitingAgents'] ?? null, 'A2A task lists include the wait', $failures, $passes );
+$GLOBALS['__agents_api_smoke_user_id'] = 456;
+$GLOBALS['__agents_api_smoke_caps']['manage_options'] = false;
+agents_api_smoke_assert_equals( array( true, 'agents_a2a_task_not_found' ), array( is_wp_error( $read() ), $state_of( $run['run_id'] ) ), 'a non-reader gets neither conversation state nor A2A task state', $failures, $passes );
+$GLOBALS['__agents_api_smoke_user_id'] = 123;
+$GLOBALS['__agents_api_smoke_caps']['manage_options'] = true;
+$new_run = $call( 'start-chat-run', $scope );
+$new_claim = array_intersect_key( $new_run, array_flip( array( 'run_id', 'claim_token' ) ) );
+// Retiring the task row must not retire its wait credential or input mailbox.
+$key   = 'agents_api_chat_run_control';
+$state = AgentsAPI\AI\WP_Agent_Run_Control::state( $key );
+unset( $state['runs'][ $run['run_id'] ], $state['events'][ $run['run_id'] ] );
+AgentsAPI\AI\WP_Agent_Run_Control::save_state( $key, $state );
+$call( 'set-chat-wait', $secret + array( 'wake_at' => $wake, 'reason' => 'Updated after completion' ) );
+agents_api_smoke_assert_equals( 'Updated after completion', $read()['session']['waiting_agents'][0]['reason'] ?? null, 'only the wait credential can update a wait after the run ends', $failures, $passes );
+
+$notifications = array();
+$on_input = static function ( array $event ) use ( &$notifications ): void {
+	$notifications[] = $event;
+};
+add_action( 'agents_chat_run_input_queued', $on_input );
+$check_now = $control + array( 'action' => 'wake_now', 'request_id' => 'wake-1' );
+$call( 'request-chat-wait', $check_now );
+$call( 'request-chat-wait', $check_now );
+agents_api_smoke_assert_equals( array( 'accepted' => true ), $call( 'request-chat-wait', $cancel ), 'a sender can request cancellation', $failures, $passes );
+remove_filter( 'agents_chat_run_input_queued', $on_input );
+$foreign_input = $call( 'claim-chat-run-input', $scope + array( 'wait_token' => $new_claim['claim_token'] ) );
+agents_api_smoke_assert_equals( 'ability_forbidden', $foreign_input->get_error_code(), 'even a sender with a new run claim cannot drain the wait mailbox', $failures, $passes );
+$claimed_events = $call( 'claim-chat-run-input', $secret );
+agents_api_smoke_assert_equals( array( 'wake_now', 'cancel' ), array_column( $claimed_events['events'] ?? array(), 'action' ), 'the runtime claims each control once through run input', $failures, $passes );
+agents_api_smoke_assert_equals( array( $run['run_id'], $run['run_id'] ), array_column( $notifications, 'run_id' ), 'exactly one notification per request is addressed to the setting run', $failures, $passes );
+agents_api_smoke_assert_equals( 0, $call( 'claim-chat-run-input', $secret )['count'] ?? null, 'claimed events are not redelivered', $failures, $passes );
+$call( 'set-chat-wait', $secret + array( 'wake_at' => null ) );
+$cleared = $read();
+agents_api_smoke_assert_equals( array( array(), array() ), array( $cleared['session']['waiting_agents'] ?? null, $cleared['session']['messages'] ?? null ), 'the runtime clears the wait without adding any transcript messages', $failures, $passes );
+$lost = $call( 'set-chat-wait', $new_claim + array( 'wake_at' => $wake ) );
+$call( 'set-chat-wait', $new_claim + array( 'wake_at' => $wake, 'reason' => 'Replaced' ) );
+$stale = $call( 'set-chat-wait', array( 'wait_token' => $lost['wait_token'], 'wake_at' => null ) + $secret );
+agents_api_smoke_assert_equals( array( 'Replaced', true ), array( $read()['session']['waiting_agents'][0]['reason'] ?? null, is_wp_error( $stale ) ), 'the agent’s running turn replaces a wait whose credential was lost', $failures, $passes );
+$state = AgentsAPI\AI\WP_Agent_Run_Control::state( $key );
+foreach ( $state['waits'] as &$stored_wait ) {
+	$stored_wait['_expires'] = time() - 1;
+}
+unset( $stored_wait );
+AgentsAPI\AI\WP_Agent_Run_Control::save_state( $key, $state );
+agents_api_smoke_assert_equals( array(), $read()['session']['waiting_agents'] ?? null, 'an overdue wait disappears without a runtime write', $failures, $passes );
+
+
 // Core's REST controller takes an ability as DELETE, input in the URL, when it is destructive and idempotent.
 $in_url = array_keys(
 	array_filter(
 		$GLOBALS['__agents_api_smoke_abilities'],
-		static fn( array $ability ): bool => isset( $ability['input_schema']['properties']['claim_token'] ) && ( ! empty( $ability['meta']['annotations']['readonly'] ) || ( ! empty( $ability['meta']['annotations']['destructive'] ) && ! empty( $ability['meta']['annotations']['idempotent'] ) ) )
+		static fn( array $ability ): bool => ( isset( $ability['input_schema']['properties']['claim_token'] ) || isset( $ability['input_schema']['anyOf'][0]['properties']['claim_token'] ) ) && ( ! empty( $ability['meta']['annotations']['readonly'] ) || ( ! empty( $ability['meta']['annotations']['destructive'] ) && ! empty( $ability['meta']['annotations']['idempotent'] ) ) )
 	)
 );
 agents_api_smoke_assert_equals( array(), $in_url, 'no ability takes a claim token in the URL', $failures, $passes );

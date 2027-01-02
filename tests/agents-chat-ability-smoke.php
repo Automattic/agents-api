@@ -257,6 +257,7 @@ smoke_assert( true, isset( $in['properties']['principal'] ), 'input_schema_has_p
 smoke_assert( true, isset( $in['properties']['principal']['properties']['auth_source'] ), 'principal_schema_has_auth_source', $failures, $passes );
 
 $out_schema = agents_chat_output_schema();
+smoke_assert( 'string', $out_schema['properties']['message_session_id']['type'] ?? null, 'output_schema_identifies_the_posting_session', $failures, $passes );
 smoke_assert( array( 'session_id' ), $out_schema['required'] ?? array(), 'output_schema_required_fields', $failures, $passes );
 smoke_assert( array( 'reply' ), $out_schema['anyOf'][0]['required'] ?? array(), 'output_schema_requires_reply_for_normal_turns', $failures, $passes );
 smoke_assert( array( 'queued', 'message_appended', 'responders' ), $out_schema['anyOf'][1]['required'] ?? array(), 'output_schema_accepts_queue_receipt_without_reply', $failures, $passes );

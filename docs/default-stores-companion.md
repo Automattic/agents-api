@@ -123,6 +123,194 @@ autoloaded option read. A post that fails to migrate is left in place and skippe
 in one pass, including posts the batches skipped, and refuses unless the table store
 is active. There is no fallback reader.
 
+### Main conversations in native channels
+
+`agents/create-conversation-session` with `main: true` and a channel `session_owner`
+returns the channel’s main conversation as `session`. The first request creates it;
+requests that arrive together get the same session. The caller must be able to post
+in the channel. The main conversation has a generated ID and no assigned agent or
+parent session. It belongs to the workspace where it was first created, and it can’t
+be moved. If it’s deleted, the next request creates a new one. Connector channels
+keep their own conversations and don’t accept `main: true`.
+
+`agents/get-channel` and `agents/list-channels` return `main_session_id`, or `null`
+if there’s no main conversation. `agents/list-conversation-sessions` leaves it out
+unless `include_main: true` is passed. Message searches still find it and mark its
+hits with `is_main: true`.
+
+Posting, membership, response policy, and pausing work as in other channel sessions.
+By default, bots answer in the main conversation. When a channel's `threads` is
+`per-message`, a message sent with `agents/chat` stays in the main conversation and
+the bot runs in a thread that starts with a copy of that message. `session_id` is
+the thread and `message_session_id` is where the message was posted. The bot is
+chosen as for a new conversation, not based on what it answered earlier in the main
+conversation. If nobody answers, the message stays in the main conversation without
+a thread.
+
+`agents/create-channel` and `agents/update-channel` accept `threads`: `none`
+(the default; bots answer in the main conversation), `per-message` (each answer gets
+its own thread), or `existing-only` (bots only answer in threads). Set it to `null` to inherit the parent channel’s
+setting, then the site option `agents_api_default_threads`. Channel reads return
+the local `threads` value and the `effective_threads` value. Existing threads,
+direct chats, and connector channels keep their usual routing.
+
+`agents/open-direct-channel` takes `member` (`user:<id>` or `agent:<slug>`).
+Signed-in team members can open a private channel with another teammate or an
+agent they can chat with. Opening from either side reuses the same channel. Its
+pair, name, and visibility are fixed, and its agent answers in the main
+conversation. Mentions cannot add other agents or make them answer. Open, get,
+and list results include the other member as `direct_member` (`member`, `name`,
+`avatar_url`), or `null` for channels not opened this way.
+
+`agents/delete-channel` takes the native channel’s local `id` and returns
+`{ "deleted": true }`. The creator or a site manager can delete an ordinary
+native channel; agent tokens cannot. Neither member can delete a fixed direct
+channel between people. A person can delete their direct channel with an agent.
+Delete sub-channels first. Bridged channels are managed on their platform
+and are refused with `agents_channel_bridged`.
+
+Deletion removes the main conversation, threads, messages, follows, members,
+pauses, invites and participants. It commits conversation batches and removes the
+channel row last, so retry the same call if cleanup is interrupted. In-flight
+turns cannot save to deleted conversations, and queued replies to them are dropped.
+
+#### Start a thread from a message
+
+`agents/create-conversation-session` takes the main conversation’s ID as
+`parent_session_id` and the message’s `id` as `origin_item_id`. Anyone who can post
+in the channel can start the thread, even on someone else’s message. Messages in
+other threads or in connector channels can’t start threads. An optional `title`
+sets the new thread’s display title; otherwise it starts untitled like other
+sessions.
+
+The thread belongs to the same channel and starts with a copy of the message,
+including its author, attachments, and time. The original stays in the main
+conversation. Copying it doesn’t run a bot or send another notification. Each
+message has at most one thread: repeated or overlapping requests return the
+same thread, and a new request can recreate it after deletion.
+
+`agents/get-conversation-session` adds a `thread` summary to each message on the
+main conversation’s page that has a thread. The summary has `session_id`,
+`title`, `message_count`, and `last_activity_at`. Both this summary and native
+channel thread listings also return:
+
+- `last_message`: the latest text reply’s `message_id`, `role`, `author`, plain-text
+  `preview` (up to 200 characters), and `created_gmt`. It is `null` if there is no text
+  reply. The copied original is never the preview.
+- `participants`: up to five distinct people or agents who wrote text in the thread,
+  latest first. The original author counts; tool calls and other non-text items do not.
+
+Both come from the thread’s first item and its last 50, so a long thread costs no
+more than a short one.
+
+Authors use the same fields as mention results (`author_id`,
+`author_display_name`, `author_is_bot`, and `agent_slug`, when present). Both
+fields are left out for threads the reader can’t open. On the main conversation,
+an agent gets them only for threads it started. Stores without message threads may omit the new fields. Reading or listing a
+message thread returns `parent_session_id` and `origin_item_id` so the original
+message can be found again.
+
+#### Send a message during an agent turn
+
+`agents/send-message` takes `message`, an `idempotency_key`, optional structured
+`mentions`, and exactly one target: a native `channel_id` or a channel
+`session_id` on this site. The runtime binds `run_id` to the calling turn; the
+model does not choose it. The ability refuses unknown or ended turns and turns
+belonging to another agent. It does not post to bridged or fixed direct channels.
+
+A channel target posts in the main conversation. Set `start_thread: true` to
+start a thread from the post, with an optional `title`. Both the agent and the
+asking person need posting access before anything is created. The agent needs
+target membership or must be the thread's assigned agent. The person must be
+able to chat with every mentioned agent. The post shows the agent as author and
+records the asking person separately as `metadata.acting_user_id`.
+
+Normal channel response rules and pauses apply. Responders act for the original
+person, keep their tool limits, and run one hop deeper. The mention depth limit
+counts across conversations. The sending agent can mention itself in another
+conversation, including a new thread. If the hop limit prevents replies, the
+post still stays in the target, and the origin conversation shows a short notice.
+
+The receipt contains `session_id`, `message_id`, and `responders`. When a thread
+starts, `session_id` identifies the thread and `message_session_id` identifies
+where the original post lives. Reusing a key within the same run does not post
+again. When a reader can also read the origin conversation, the post includes
+`metadata.origin` with its `session_id`, `agent`, and `run_id`.
+
+A successful send also appends one generic system notice to the source
+transcript. Replaying the key adds no notice. Readers who can open the
+follow-up conversation see `metadata.sent` with `session_id`, `message_id`,
+`run_id`, and `agent`. The session is the thread if one started, otherwise the
+target conversation; the run is the sending turn. Other readers see only the
+generic text. The notice triggers no turn or unread notification and never
+appears as a preview or participant contribution. `message_count` includes it,
+like every other transcript item.
+
+The sending agent gets one turn back in the origin conversation after its own
+turn and all the work it starts end, including hand-offs and runs that fail or
+are cancelled. A send with no responders does not cause a callback. The agent
+can decline if it has nothing more to do. The callback respects current access
+and pauses. Target replies appear in prompt context, not in the origin
+transcript. The context warns the agent not to repeat private details when
+someone in the origin can't read a target.
+
+#### Discover where an agent can send
+
+`agents/list-send-targets` uses the same running turn and posting permissions as
+`agents/send-message`. It takes no run ID or claim token from the model and does
+not create conversations. Bridged and fixed direct channels are excluded.
+
+Each entry in `channels` includes `channel_id`, `name`, `parent` (or `null`),
+`session_id` for the main conversation (or `null`), and `paused`. The parent name
+is omitted when the asking person cannot read the parent. `agents` contains
+`{slug, label}` pairs for agents the person can chat with, including the sender
+when permitted. `threads` contains `{session_id, title, last_activity, paused}`
+entries, newest first. Paused targets still accept posts; the pause affects replies.
+If only a thread is available, its channel is shown for context with
+`channel_target: false` and `session_id: null`.
+
+Optional `search` matches channel names and thread titles, case-insensitively. A
+channel name match includes its recent sendable threads; otherwise only matching
+threads are shown. `limit` defaults to 50 channel entries and accepts up to 100.
+Use `next_cursor` as `cursor` when `has_more` is true. The `threads` input defaults
+to 10 per channel and accepts 0–50; `has_more_threads` marks truncated thread
+lists. Setting `threads` to 0 skips thread discovery.
+
+#### Follow a thread
+
+In native channels, you follow a thread when you start it, post in it, or are
+named in a structured user mention in a new post. The author of the original
+message also follows when a thread is started from it, including when a bot
+starts the thread to answer. Copying the original message does not count as a
+new mention.
+
+`agents/set-thread-following` takes `session_id` and `following` (`true` or
+`false`) and returns `is_following`. You must be signed in and able to read the
+thread. After you unfollow, a new post by you or a new mention of you can follow
+it again. Resending the same message ID does not count as a new post.
+
+`agents/list-conversation-sessions` reports `is_following` on native channel
+threads. Pass the channel as `session_owner` and set `followed_only: true` to
+list just the threads you follow, newest activity first. `limit` and `offset`
+apply after filtering. Posting updates `last_activity_at`; following and
+reading do not. Following does not change membership or access. If you lose
+access to the channel, its threads no longer appear in your list.
+
+Each thread in a `followed_only` list also has `active_agents` and `next_agents`,
+as in `agents/get-conversation-session`. When both are empty, an agent’s
+`last_message` is finished, so a client can alert people about it.
+
+#### Find conversations shared directly with you
+
+With the table store, pass `added_only: true` to `agents/list-conversation-sessions`
+without a `session_owner`. It returns the usual summaries for conversations
+in the requested workspace that you were added to directly and can still read,
+newest activity first. Summaries identify the channel by `owner_type` and
+`owner_key` when applicable. Conversations in channels you can already read are
+left out, so an app can show the extra conversations separately without duplicates.
+`limit` and `offset` apply after filtering. Agent tokens get an empty list.
+Removing your membership or deleting the conversation takes it off the list.
+
 ### Conversation members (#641)
 
 `agents/list-members` takes `scope: {type: "session" | "channel", id}` and
@@ -133,14 +321,36 @@ one: the agent's `icon_url`, or the person's WordPress avatar (Gravatar unless
 the site changes it) while the site shows avatars. An agent's `policy` is what
 applies here, and `overrides` holds the fields set at this scope, when there are
 any. To change one field, send the `overrides` back with that field changed, so
-the others keep inheriting. `can_update` says whether the caller can use
-`agents/update-member` here.
+the others keep inheriting. `policy_source` maps each field present in `policy`
+to `session`, `thread` (a child channel), `channel`, `site` (the agent's site
+default), `site_policy` (the site's option/filter), `starter`, or `builtin`.
+Use it to distinguish a local override from “Same as everywhere.” It describes
+only the effective policy for members of the requested roster, not a list of
+stored defaults. `can_update` says whether the caller can use `agents/update-member`
+here.
 
-The list follows conversation read access; recorded connector participants do
-not become members automatically.
+For sessions and channels, `inherited` is `false` when the member was set at the
+requested scope, even if that entry has no policy overrides. It is `true` when
+the member comes from a broader scope or is present by default. You can only
+remove entries set at the requested scope. The list follows conversation read
+access; recorded connector participants do not become members automatically.
+
+To list the site team and bots, pass `scope: {type: "site"}` with no `id`.
+Only signed-in team members can read this list. Belonging to a channel is not
+enough, and agent tokens cannot read it. The team includes people who can read
+the site and either can edit posts or have been given the team capability.
+An explicit denial of the team capability keeps a person off the list.
+
+People are sorted by display name, then bots by label. Only bots you can chat
+with are listed. Entries use the same `member`, `name`, and `avatar_url` fields,
+but have no `policy`, `policy_source`, or `inherited`. `pause` is `null`. For site
+managers, `can_update` is `true` and each agent with a site default has it in
+`overrides`. Everyone else gets `can_update: false` and no defaults. Use `limit` (default 50, maximum 100) and `offset` (default 0) to page
+through the list. If `has_more` is true, add the number of entries returned to
+`offset` for the next page.
 
 Conversation owners and site managers (`manage_options`) can call
-`agents/update-member` with the same scope, a `member` (`agent:<slug>` or
+`agents/update-member` with a session or channel scope, a `member` (`agent:<slug>` or
 `user:<id>`) and an `operation`. `set` adds the member or replaces its local
 policy overrides without changing its position; omit `policy` to inherit every
 field. `remove` deletes the local row. User entries have no response policy;
@@ -157,11 +367,33 @@ doesn't take in its parent's, so a sub-channel can be private. The agent a sessi
 was started with is always a member. To silence an agent that comes from the
 channel or started the session, set `respond: never`. For each agent, the flat
 policy fields (`respond`, `who`, `start`, `continue`, `join`, `other`, `agents`, `criteria`) inherit
-independently from session → thread → parent channel → site. Deleting the last
-local entry restores inheritance. Set site defaults in the
-`agents_api_default_response_policy` option or filter. Agents default
-to `respond: mention`, and the agent a session was started with to `respond: always`.
+independently from session → thread → channel → agent site default →
+`agents_api_default_response_policy` option/filter → built-in defaults. To clear
+channel overrides while keeping the member, `set` with an empty `policy` (or
+omit it). Built-ins use `respond: mention`. The starter and fixed direct chats
+keep their existing behavior and do not use the agent site default: the starter
+uses `respond: always` unless a conversation, thread, or channel overrides it.
 Adding a member never changes how another one answers.
+
+On the table backend, site managers (`manage_options`) can call
+`agents/update-member` with `scope: {type: "site"}` (no `id`), an `agent:<slug>`
+`member`, and `operation: "set"` with a sparse `policy`. This replaces that
+agent's entire site default. Clear it with `operation: "remove"` without a
+policy, or with an empty `set`. Agent tokens cannot make either change. The
+setting only applies where the agent is already a member; it doesn't grant
+access or add entries to any roster. Deleting the agent removes the default.
+The corresponding WP-CLI command is `wp agents members update --site` with
+`--member` and either `--policy` or `--remove`.
+
+`continue: addressed` lets a person keep talking to the agents they last mentioned
+in this conversation, even with `respond: mention`. An unmentioned follow-up goes
+to those agents in roster order, provided they are still members and the person
+can chat with them. Each person's latest structured mention is tracked separately;
+mentions from agents do not count, and mentioning only people clears the earlier
+agent addressees. A thread includes its origin message but not the rest of the
+parent conversation. A new conversation or thread still needs a mention, including
+each new post in a per-message channel's main conversation. Audience restrictions,
+`respond: never`, and pauses still apply.
 
 `criteria` says in plain words which messages the agent should answer, such as
 "Questions about events or venues" (up to 1,000 characters). It makes the agent
@@ -185,7 +417,9 @@ they join as `respond: mention`, while the session's own agent keeps answering. 
 mentions and never call a mentioned agent's address themselves.
 
 Routed chat appends the incoming message once and returns ordered `responders`
-with `agent_slug`, `run_id`, and the reply or queued status. An empty list with
+with `agent_slug`, `run_id`, and the reply or status. Mentioned agents work at the
+same time; see [chat run control](connectors-workflows-operations.md#chat-run-control).
+An empty list with
 `message_appended: true` means the message was kept as context without an answer.
 Runtimes receive `_agents_routed_turn: true`: use the stored transcript rather
 than appending the inbound message again. Return a `reply` (optionally with
@@ -194,6 +428,22 @@ write ability with `metadata.mentions`. For a turn marked `judge: true`, a
 runtime can return `declined: true` without writing a reply. `judge_criteria`
 holds the agent's `criteria`, or an empty string. The default chat handler does
 this, so agents that run on the site's own AI provider need nothing more.
+
+### Organization homes (#806)
+
+A WordPress site can be the home of an organization. `agents/get-organization`
+returns `{ organization: { name, sites } }` to signed-in site team members, or
+`{ organization: null }` if no organization has been set. Having agents or
+channels does not make a site an organization home.
+
+Administrators with `manage_options` can call `agents/update-organization` with
+`name`, `sites`, or both. A non-empty name is required to create the organization;
+omitted fields keep their saved values. The list accepts up to 100 HTTP(S) URLs.
+Duplicates and the home's own URL are omitted. A site can be listed by several
+organizations; listing it grants no access and does not notify it. Send
+`{ organization: null }` to remove only the setting, leaving agents, channels
+and conversations untouched. Updates return the same shape as reads. Agent
+tokens cannot use either ability.
 
 ### Pausing agents in a conversation (#693)
 
@@ -226,6 +476,10 @@ hops; the `agents_chat_mention_depth_limit` filter (which receives the chat inpu
 so it can vary per conversation) changes the limit. Later agent replies are kept
 as context and not dispatched. Routed runs record their hop count in
 `metadata.hops` (0 for a direct answer to the user).
+
+An agent that calls on others by name hears back once, when all of them are done.
+They don't have to mention it. When none of them does, its turn is a judged one, so
+it can decline if the answers were all it needed. That turn counts as a hop.
 
 ### Superseded direction
 

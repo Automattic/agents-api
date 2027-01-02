@@ -12,10 +12,16 @@ namespace AgentsAPI\Core\Database\Chat;
 final class WP_Agent_Channel_Store {
 	public const TABLE_SUFFIX              = 'agents_api_channels';
 	public const PARTICIPANTS_TABLE_SUFFIX = 'agents_api_channel_participants';
-	public const SCHEMA_VERSION            = '4';
+	public const SCHEMA_VERSION            = '7';
+	public const THREAD_MODES              = array( 'per-message', 'none', 'existing-only' );
 	public const VISIBILITY_MEMBERS        = 'members';
 	public const VISIBILITY_SITE           = 'site';
 	public const SCHEMA_VERSION_OPTION     = 'agents_api_channels_schema_version';
+
+	public const DIRECT_PREFIX = 'native-direct:';
+
+	/** Allow room in a 64 KB event for both the parent and channel text after JSON escaping. */
+	public const INSTRUCTIONS_MAX_LENGTH = 2048;
 
 	private \wpdb $db;
 
@@ -37,19 +43,84 @@ final class WP_Agent_Channel_Store {
 	 * @param int|null $parent_id  Native parent channel ID.
 	 * @param string   $visibility VISIBILITY_MEMBERS or VISIBILITY_SITE.
 	 * @param int      $created_by WordPress user ID of the creator.
+	 * @param string|null $threads Bot reply mode, or null to inherit.
 	 * @return array<string,mixed>|null
 	 */
-	public function create_native_channel( string $name, string $kind, ?int $parent_id, string $visibility, int $created_by ): ?array {
-		$channel = $this->upsert_channel( '', '', $name, $kind, $parent_id );
+	public function create_native_channel( string $name, string $kind, ?int $parent_id, string $visibility, int $created_by, ?string $threads = null ): ?array {
+		if ( null === $parent_id ) {
+			$channel = $this->upsert_channel( '', '', $name, $kind );
+		} else {
+			// Serialize child creation with deletion of the parent.
+			if ( false === $this->db->query( 'START TRANSACTION' ) ) {
+				return null;
+			}
+			$committed = false;
+			try {
+				$channel   = $this->lock_channel( $parent_id ) ? $this->upsert_channel( '', '', $name, $kind, $parent_id ) : null;
+				$committed = null !== $channel && false !== $this->db->query( 'COMMIT' );
+			} finally {
+				if ( ! $committed ) {
+					$this->db->query( 'ROLLBACK' );
+				}
+			}
+			if ( ! $committed ) {
+				return null;
+			}
+		}
 		if ( null === $channel ) {
 			return null;
 		}
 		$id       = agents_conversation_sessions_int_value( $channel['id'] );
 		$prepared = $this->db->prepare( 'UPDATE %i SET created_by = %d WHERE id = %d', $this->table_name(), $created_by, $id );
-		if ( null === $prepared || false === $this->db->query( $prepared ) || ( self::VISIBILITY_MEMBERS !== $visibility && ! $this->set_visibility( $id, $visibility ) ) ) {
+		if ( null === $prepared || false === $this->db->query( $prepared ) || ( self::VISIBILITY_MEMBERS !== $visibility && ! $this->set_visibility( $id, $visibility ) ) || ( null !== $threads && ! $this->set_threads( $id, $threads ) ) ) {
 			return null;
 		}
 		return $this->get_channel( $id );
+	}
+
+	/**
+	 * Open the same channel from either side and repair a partially written roster.
+	 *
+	 * @return array<string,mixed>|null
+	 */
+	public function open_direct_channel( string $first, string $second ): ?array {
+		if ( $first === $second || ! WP_Agent_Response_Policy::is_member( $first ) || ! WP_Agent_Response_Policy::is_member( $second ) ) {
+			return null;
+		}
+		$pair = array( $first, $second );
+		sort( $pair, SORT_STRING );
+		// The digest fits the existing unique key even for the longest agent slug.
+		$external = self::DIRECT_PREFIX . hash( 'sha256', implode( '|', $pair ) );
+		$members  = new WP_Agent_Conversation_Member_Store( $this->db );
+		if ( ! $members->maybe_install_schema() ) {
+			return null;
+		}
+		$channel = $this->upsert_channel( '', $external, kind: 'direct', metadata: array( 'direct_pair' => $pair ), only_create: true );
+		if ( null === $channel || self::direct_pair( $channel ) !== $pair ) {
+			return null;
+		}
+		foreach ( $pair as $member ) {
+			$policy = str_starts_with( $member, 'agent:' ) ? array( 'respond' => 'always' ) : array();
+			if ( ! $members->update( 'channel', agents_conversation_sessions_string_value( $channel['id'] ), $member, $policy ) ) {
+				return null;
+			}
+		}
+		return $channel;
+	}
+
+	/**
+	 * The fixed pair lives on the channel so it survives a deleted member's roster cleanup.
+	 *
+	 * @param array<string,mixed>|null $channel Channel row.
+	 * @return list<string>
+	 */
+	public static function direct_pair( ?array $channel ): array {
+		if ( '' !== ( $channel['connector'] ?? null ) || 'direct' !== ( $channel['kind'] ?? null ) || ! str_starts_with( agents_conversation_sessions_string_value( $channel['external_id'] ?? '' ), self::DIRECT_PREFIX ) ) {
+			return array();
+		}
+		$metadata = agents_conversation_sessions_array_value( $channel['metadata'] ?? null );
+		$pair     = $metadata['direct_pair'] ?? null;
+		return is_array( $pair ) && array_is_list( $pair ) && 2 === count( $pair ) && is_string( $pair[0] ) && is_string( $pair[1] ) ? $pair : array();
 	}
 
 	/**
@@ -91,6 +162,13 @@ final class WP_Agent_Channel_Store {
 		return null !== $prepared && false !== $this->db->query( $prepared );
 	}
 
+	/** Set this site's instructions for a channel, or clear them with an empty string. */
+	public function set_instructions( int $id, string $instructions ): bool {
+		$prepared = $this->db->prepare( 'UPDATE %i SET instructions = %s, updated_gmt = %s WHERE id = %d', $this->table_name(), $instructions, gmdate( 'Y-m-d H:i:s' ), $id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $prepared && false !== $this->db->query( $prepared );
+	}
+
 	/** @return list<int> Native channels every site user can read. */
 	public function site_channel_ids(): array {
 		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $this->db->get_col( $this->db->prepare( "SELECT id FROM %i WHERE connector = '' AND visibility = %s", $this->table_name(), self::VISIBILITY_SITE ) ) ) );
@@ -109,9 +187,58 @@ final class WP_Agent_Channel_Store {
 		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $this->db->get_col( $this->db->prepare( $sql, $this->table_name(), ...$ids ) ) ) );
 	}
 
-	/** @return list<int> Recorded channel IDs (not an access grant). */
-	public function channel_ids(): array {
-		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $this->db->get_col( $this->db->prepare( 'SELECT id FROM %i', $this->table_name() ) ) ) );
+	/** Lock an existing channel until the caller's transaction ends. */
+	public function lock_channel( int $id ): bool {
+		if ( ! defined( 'DB_ENGINE' ) || 'sqlite' !== DB_ENGINE ) {
+			return null !== $this->db->get_var( $this->db->prepare( 'SELECT id FROM %i WHERE id = %d FOR UPDATE', $this->table_name(), $id ) );
+		}
+		$lock = $this->db->prepare( 'UPDATE %i SET updated_gmt = updated_gmt WHERE id = %d', $this->table_name(), $id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $lock && false !== $this->db->query( $lock )
+			&& null !== $this->db->get_var( $this->db->prepare( 'SELECT id FROM %i WHERE id = %d', $this->table_name(), $id ) );
+	}
+
+	/** Return null on a read error. */
+	public function has_children( int $id ): ?bool {
+		$child = $this->db->get_var( $this->db->prepare( 'SELECT id FROM %i WHERE parent_id = %d LIMIT 1', $this->table_name(), $id ) );
+		return '' === $this->db->last_error ? null !== $child : null;
+	}
+
+	/** Remove a native channel and its participants under the caller's lock. */
+	public function delete_native_channel( int $id ): bool {
+		$participants = $this->db->prepare( 'DELETE FROM %i WHERE channel_id = %d', $this->participants_table_name(), $id );
+		$channel      = $this->db->prepare( "DELETE FROM %i WHERE id = %d AND connector = ''", $this->table_name(), $id );
+		if ( null === $participants || null === $channel ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Both queries are prepared above.
+		return false !== $this->db->query( $participants ) && 1 === $this->db->query( $channel );
+	}
+
+	/** @return list<int> Recorded channel IDs an agent can search, before transcript checks. */
+	public function channel_ids( ?string $agent_slug = null ): array {
+		$sql  = 'SELECT c.id FROM %i c';
+		$args = array( $this->table_name() );
+		if ( null !== $agent_slug ) {
+			$args[] = self::DIRECT_PREFIX . '%';
+			$sql   .= ' WHERE (NOT ' . self::DIRECT_SQL . ' OR ' . $this->agent_direct_access_sql( $agent_slug, $args ) . ')';
+		}
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Static query fragments only.
+		return array_values( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $this->db->get_col( $this->db->prepare( $sql, ...$args ) ) ) );
+	}
+
+	private const DIRECT_SQL = "(c.connector = '' AND c.kind = 'direct' AND c.external_id LIKE %s)";
+
+	/**
+	 * @param list<mixed> $args Prepared query arguments.
+	 * @return literal-string
+	 */
+	private function agent_direct_access_sql( string $slug, array &$args ): string {
+		if ( WP_Agent_Conversation_Member_Store::SCHEMA_VERSION !== get_option( WP_Agent_Conversation_Member_Store::SCHEMA_VERSION_OPTION ) ) {
+			return '1 = 0';
+		}
+		array_push( $args, ( new WP_Agent_Conversation_Member_Store( $this->db ) )->table_name(), 'agent:' . $slug );
+		return "EXISTS (SELECT 1 FROM %i m WHERE m.scope_type = 'channel' AND m.scope_id = CAST(c.id AS CHAR) AND HEX(m.member) = HEX(%s))";
 	}
 
 	/**
@@ -155,9 +282,10 @@ final class WP_Agent_Channel_Store {
 			return array();
 		}
 		$rows = array_fill_keys( $ids, null );
-		$sql  = 'SELECT id, connector, external_id, name, kind, parent_id FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $rows ), '%d' ) ) . ')';
+		$sql  = 'SELECT id, connector, external_id, name, kind, parent_id, main_session_id, threads, visibility, metadata FROM %i WHERE id IN (' . implode( ', ', array_fill( 0, count( $rows ), '%d' ) ) . ')';
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
 		foreach ( $this->db->get_results( $this->db->prepare( $sql, $this->table_name(), ...array_keys( $rows ) ), ARRAY_A ) ?? array() as $row ) {
+			$row['metadata'] = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
 			$rows[ agents_conversation_sessions_int_value( $row['id'] ) ] = agents_conversation_sessions_array_value( $row );
 		}
 		return $rows;
@@ -188,11 +316,14 @@ final class WP_Agent_Channel_Store {
  connector varchar(64) BINARY NOT NULL DEFAULT '',
  external_id varchar(191) BINARY NOT NULL DEFAULT '',
  parent_id bigint(20) unsigned DEFAULT NULL,
+ main_session_id varchar(191) DEFAULT NULL,
+ threads varchar(13) NOT NULL DEFAULT '',
  kind varchar(20) NOT NULL DEFAULT 'channel',
  visibility varchar(10) NOT NULL DEFAULT 'members',
  created_by bigint(20) unsigned NOT NULL DEFAULT 0,
  name varchar(255) NOT NULL DEFAULT '',
  site_url varchar(255) NOT NULL DEFAULT '',
+ instructions text NULL,
  metadata longtext NOT NULL,
  created_gmt datetime NOT NULL,
  updated_gmt datetime NOT NULL,
@@ -214,6 +345,11 @@ final class WP_Agent_Channel_Store {
 		);
 		foreach ( array( $table, $participants ) as $name ) {
 			if ( $name !== $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $this->db->esc_like( $name ) ) ) ) {
+				return false;
+			}
+		}
+		foreach ( array( 'main_session_id', 'threads', 'instructions' ) as $column ) {
+			if ( ! $this->db->get_results( $this->db->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $table, $column ), ARRAY_A ) ) {
 				return false;
 			}
 		}
@@ -261,6 +397,28 @@ final class WP_Agent_Channel_Store {
 		return $this->find_channel( $connector, $external_id );
 	}
 
+	/** Set where bots answer in a native channel, or null to inherit. */
+	public function set_threads( int $id, ?string $threads ): bool {
+		if ( null !== $threads && ! in_array( $threads, self::THREAD_MODES, true ) ) {
+			return false;
+		}
+		$prepared = $this->db->prepare( "UPDATE %i SET threads = %s, updated_gmt = %s WHERE id = %d AND connector = ''", $this->table_name(), $threads ?? '', gmdate( 'Y-m-d H:i:s' ), $id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $prepared && false !== $this->db->query( $prepared );
+	}
+
+	/** Read the native channel's claim, including a claim whose session was deleted. */
+	public function main_session_id( int $id ): ?string {
+		return $this->db->get_var( $this->db->prepare( "SELECT main_session_id FROM %i WHERE id = %d AND connector = ''", $this->table_name(), $id ) );
+	}
+
+	/** Replace only the claim the caller observed. */
+	public function claim_main_session( int $id, string $session_id, ?string $previous ): bool {
+		$prepared = $this->db->prepare( "UPDATE %i SET main_session_id = %s WHERE id = %d AND connector = '' AND COALESCE(main_session_id, '') = %s", $this->table_name(), $session_id, $id, $previous ?? '' );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $prepared && 1 === $this->db->query( $prepared );
+	}
+
 	/** @return array<string,mixed>|null */
 	public function get_channel( int $id ): ?array {
 		$rows = $this->list_channels( array( $id ), 0, 1 );
@@ -285,8 +443,8 @@ final class WP_Agent_Channel_Store {
 			return array();
 		}
 		$sessions = $this->db->prefix . WP_Agent_Table_Conversation_Store::TABLE_SUFFIX;
-		$query    = "SELECT c.*, (SELECT MAX(s.last_activity_gmt) FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS last_activity_gmt FROM %i c";
-		$args     = array( $sessions, $this->table_name() );
+		$query    = "SELECT c.*, ms.session_id AS live_main_session_id, CASE WHEN ms.message_count > 0 THEN ms.last_activity_gmt ELSE NULL END AS main_activity_gmt, (SELECT MAX(s.last_activity_gmt) FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR)) AS last_activity_gmt FROM %i c LEFT JOIN %i ms ON ms.session_id = c.main_session_id AND ms.owner_type = 'channel' AND ms.owner_key = CAST(c.id AS CHAR)";
+		$args     = array( $sessions, $this->table_name(), $sessions );
 		$where    = array();
 		if ( null !== $ids ) {
 			$where[] = 'c.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ')';
@@ -294,7 +452,10 @@ final class WP_Agent_Channel_Store {
 		}
 		if ( null !== $agent_slug ) {
 			// Compare bytes as well to avoid collation aliases.
-			$where[] = "EXISTS (SELECT 1 FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR) AND s.agent_slug = %s AND HEX(s.agent_slug) = HEX(%s))";
+			$ordinary = "EXISTS (SELECT 1 FROM %i s WHERE s.owner_type = 'channel' AND s.owner_key = CAST(c.id AS CHAR) AND s.agent_slug = %s AND HEX(s.agent_slug) = HEX(%s))";
+			$args[]   = self::DIRECT_PREFIX . '%';
+			$direct   = $this->agent_direct_access_sql( $agent_slug, $args );
+			$where[]  = '(CASE WHEN ' . self::DIRECT_SQL . " THEN {$direct} ELSE {$ordinary} END)";
 			array_push( $args, $sessions, $agent_slug, $agent_slug );
 		}
 		if ( array() !== $where ) {
@@ -304,8 +465,13 @@ final class WP_Agent_Channel_Store {
 		$args[] = max( 1, min( 101, $limit ) );
 		$args[] = max( 0, $cursor );
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
-		$rows = $this->db->get_results( $this->db->prepare( $query, ...$args ), ARRAY_A );
-		return array_map( self::channel_row( ... ), $rows ?? array() );
+		$rows     = $this->db->get_results( $this->db->prepare( $query, ...$args ), ARRAY_A );
+		$channels = array_map( self::channel_row( ... ), $rows ?? array() );
+		$parents  = $this->channel_rows( array_values( array_unique( array_column( array_filter( $channels, static fn( array $channel ): bool => is_int( $channel['parent_id'] ) && '' === $channel['connector'] ), 'parent_id' ) ) ) );
+		foreach ( $channels as &$channel ) {
+			$channel['effective_threads'] = array() !== self::direct_pair( $channel ) ? 'none' : WP_Agent_Conversation_Member_Store::channel_threads( $channel, is_int( $channel['parent_id'] ) ? ( $parents[ $channel['parent_id'] ] ?? null ) : null );
+		}
+		return $channels;
 	}
 
 	/**
@@ -313,13 +479,19 @@ final class WP_Agent_Channel_Store {
 	 * @return array<string,mixed>
 	 */
 	private static function channel_row( array $row ): array {
-		$row['id']         = agents_conversation_sessions_int_value( $row['id'] );
-		$row['parent_id']  = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
-		$row['created_by'] = agents_conversation_sessions_int_value( $row['created_by'] ?? 0 );
-		$site_url          = agents_conversation_sessions_string_value( $row['site_url'] ?? '' );
-		$row['site_url']   = '' === $site_url ? null : $site_url;
-		$metadata          = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
-		$row['metadata']   = is_array( $metadata ) ? $metadata : array();
+		$row['id']              = agents_conversation_sessions_int_value( $row['id'] );
+		$row['parent_id']       = null === $row['parent_id'] ? null : agents_conversation_sessions_int_value( $row['parent_id'] );
+		$row['created_by']      = agents_conversation_sessions_int_value( $row['created_by'] ?? 0 );
+		$site_url               = agents_conversation_sessions_string_value( $row['site_url'] ?? '' );
+		$row['site_url']        = '' === $site_url ? null : $site_url;
+		$instructions           = agents_conversation_sessions_string_value( $row['instructions'] ?? '' );
+		$row['instructions']    = '' === $instructions ? null : $instructions;
+		$row['main_session_id'] = $row['live_main_session_id'];
+		$row['direct_member']   = null;
+		$row['threads']         = '' !== $row['connector'] || ! in_array( $row['threads'] ?? null, self::THREAD_MODES, true ) ? null : $row['threads'];
+		unset( $row['live_main_session_id'] );
+		$metadata        = json_decode( agents_conversation_sessions_string_value( $row['metadata'] ), true );
+		$row['metadata'] = is_array( $metadata ) ? $metadata : array();
 		return agents_conversation_sessions_array_value( $row );
 	}
 
@@ -341,6 +513,13 @@ final class WP_Agent_Channel_Store {
 		return null !== $prepared && false !== $this->db->query( $prepared );
 	}
 
+	/** Forget the native participant grant when a person leaves their channel. */
+	public function delete_native_participant( int $channel_id, int $user_id ): bool {
+		$query = $this->db->prepare( 'DELETE FROM %i WHERE channel_id = %d AND external_user_id = %s', $this->participants_table_name(), $channel_id, 'wp:' . $user_id );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+		return null !== $query && false !== $this->db->query( $query );
+	}
+
 	/** @param list<string> $external_user_ids Candidate participant IDs. */
 	public function has_participant( int $channel_id, array $external_user_ids, bool $exclude_bots = true ): bool {
 		if ( array() === $external_user_ids ) {
@@ -353,17 +532,32 @@ final class WP_Agent_Channel_Store {
 
 	/**
 	 * @param array<string,list<string>> $identities Linked IDs grouped by connector.
+	 * @param list<int>|null $channel_ids Limit the lookup to these channels, when supplied.
 	 * @return list<int>
 	 */
-	public function participant_channel_ids( array $identities ): array {
+	public function participant_channel_ids( array $identities, ?array $channel_ids = null ): array {
+		if ( array() === $channel_ids ) {
+			return array();
+		}
 		$ids = array();
 		foreach ( $identities as $connector => $user_ids ) {
 			if ( array() === $user_ids ) {
 				continue;
 			}
-			$query = 'SELECT DISTINCT c.id FROM %i c INNER JOIN %i p ON c.id = p.channel_id WHERE c.connector = %s AND p.is_bot = 0 AND p.external_user_id IN (' . implode( ', ', array_fill( 0, count( $user_ids ), '%s' ) ) . ')';
-			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are interpolated.
-			$rows = $this->db->get_col( $this->db->prepare( $query, ...array_merge( array( $this->table_name(), $this->participants_table_name(), (string) $connector ), $user_ids ) ) );
+			$query = 'SELECT DISTINCT c.id FROM %i c INNER JOIN %i p ON c.id = p.channel_id WHERE c.connector = %s';
+			$args  = array( $this->table_name(), $this->participants_table_name(), (string) $connector );
+			if ( null === $channel_ids ) {
+				$query .= ' AND NOT ' . self::DIRECT_SQL;
+				$args[] = self::DIRECT_PREFIX . '%';
+			}
+			$query .= ' AND p.is_bot = 0 AND p.external_user_id IN (' . implode( ', ', array_fill( 0, count( $user_ids ), '%s' ) ) . ')';
+			$args   = array_merge( $args, $user_ids );
+			if ( null !== $channel_ids ) {
+				$query .= ' AND c.id IN (' . implode( ', ', array_fill( 0, count( $channel_ids ), '%d' ) ) . ')';
+				$args   = array_merge( $args, $channel_ids );
+			}
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only static SQL and generated placeholders are interpolated.
+			$rows = $this->db->get_col( $this->db->prepare( $query, ...$args ) );
 			$ids  = array_merge( $ids, array_map( __NAMESPACE__ . '\\agents_conversation_sessions_int_value', $rows ) );
 		}
 		return array_values( $ids );
@@ -376,6 +570,7 @@ final class WP_Agent_Channel_Store {
 	 * @param int $user_id User who was deleted or removed from the site.
 	 */
 	public function delete_user( int $user_id ): void {
+		( new WP_Agent_Table_Conversation_Store( $this->db ) )->delete_user_follows( $user_id );
 		if ( false !== get_option( self::SCHEMA_VERSION_OPTION ) ) {
 			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared here.
 			$this->db->query( (string) $this->db->prepare( 'DELETE FROM %i WHERE external_user_id = %s', $this->participants_table_name(), 'wp:' . $user_id ) );

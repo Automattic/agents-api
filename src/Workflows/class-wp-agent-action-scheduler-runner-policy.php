@@ -29,7 +29,7 @@
  * tuning still flows through), which makes the policy a no-op when no consumer
  * supplies one.
  *
- * The base policy also carries two opt-in boolean runner FEATURES (both default
+ * The base policy also carries opt-in boolean runner FEATURES (all default
  * false), implemented by {@see WP_Agent_Action_Scheduler_Runner_Features}:
  *
  *   - async_dispatch_outside_admin     Dispatch Action Scheduler's async queue
@@ -38,6 +38,10 @@
  *   - retry_transient_claim_deadlocks  Wrap the `action_scheduler_run_queue`
  *                                      callback with a bounded retry for MySQL
  *                                      deadlock / lock-wait claim errors.
+ *   - recover_dead_process_claims      Recover claims whose process has certainly
+ *                                      died on the next queue run, instead of
+ *                                      after the failure / timeout periods
+ *                                      ({@see WP_Agent_Action_Scheduler_Claim_Recovery}).
  *
  * @package AgentsAPI
  * @since   0.6.0
@@ -77,21 +81,25 @@ final class WP_Agent_Action_Scheduler_Runner_Policy {
 	/** Opt-in feature key: retry transient claim deadlocks in the queue runner. */
 	public const FEATURE_RETRY_TRANSIENT_CLAIM_DEADLOCKS = 'retry_transient_claim_deadlocks';
 
+	/** Opt-in feature key: recover claims whose process has died. */
+	public const FEATURE_RECOVER_DEAD_PROCESS_CLAIMS = 'recover_dead_process_claims';
+
 	/**
 	 * Boolean feature defaults (all opt-in).
 	 *
-	 * @var array{async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool}
+	 * @var array{async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool, recover_dead_process_claims:bool}
 	 */
 	public const FEATURE_DEFAULTS = array(
 		self::FEATURE_ASYNC_DISPATCH_OUTSIDE_ADMIN    => false,
 		self::FEATURE_RETRY_TRANSIENT_CLAIM_DEADLOCKS => false,
+		self::FEATURE_RECOVER_DEAD_PROCESS_CLAIMS     => false,
 	);
 
 	/**
 	 * Resolve the base policy for the current blog.
 	 *
 	 * @param array<string,mixed> $seed Optional per-key seeds (e.g. the incoming AS filter value).
-	 * @return array{concurrent_batches:int, batch_size:int, time_limit:int, failure_period:int, timeout_period:int, async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool}
+	 * @return array{concurrent_batches:int, batch_size:int, time_limit:int, failure_period:int, timeout_period:int, async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool, recover_dead_process_claims:bool}
 	 */
 	public static function base_policy( array $seed = array() ): array {
 		$defaults = self::DEFAULTS + self::FEATURE_DEFAULTS;
@@ -116,8 +124,9 @@ final class WP_Agent_Action_Scheduler_Runner_Policy {
 		 *
 		 * Return an array with any of the keys `concurrent_batches`, `batch_size`,
 		 * `time_limit`, `failure_period` and `timeout_period` (positive ints), plus
-		 * the opt-in boolean features `async_dispatch_outside_admin` and
-		 * `retry_transient_claim_deadlocks` (default false).
+		 * the opt-in boolean features `async_dispatch_outside_admin`,
+		 * `retry_transient_claim_deadlocks` and `recover_dead_process_claims`
+		 * (default false).
 		 *
 		 * @param mixed $policy  Default policy (Action Scheduler defaults).
 		 * @param int   $blog_id Current blog id (0 when unavailable).
@@ -132,7 +141,7 @@ final class WP_Agent_Action_Scheduler_Runner_Policy {
 				: self::positive_int( $filtered[ $key ] ?? null, $default );
 		}
 
-		/** @var array{concurrent_batches:int, batch_size:int, time_limit:int, failure_period:int, timeout_period:int, async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool} $policy */
+		/** @var array{concurrent_batches:int, batch_size:int, time_limit:int, failure_period:int, timeout_period:int, async_dispatch_outside_admin:bool, retry_transient_claim_deadlocks:bool, recover_dead_process_claims:bool} $policy */
 		return $policy;
 	}
 
@@ -165,6 +174,15 @@ final class WP_Agent_Action_Scheduler_Runner_Policy {
 	 */
 	public static function retry_transient_claim_deadlocks(): bool {
 		return self::feature_enabled( self::FEATURE_RETRY_TRANSIENT_CLAIM_DEADLOCKS );
+	}
+
+	/**
+	 * Whether claims of dead processes are recovered early.
+	 *
+	 * @return bool
+	 */
+	public static function recover_dead_process_claims(): bool {
+		return self::feature_enabled( self::FEATURE_RECOVER_DEAD_PROCESS_CLAIMS );
 	}
 
 	/**

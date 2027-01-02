@@ -20,6 +20,11 @@ if ( '' === $wp_root || ! is_file( $wp_root . '/wp-settings.php' ) ) {
 	fwrite( STDERR, "AGENTS_API_WP_ROOT must point to a WordPress checkout.\n" );
 	exit( 1 );
 }
+// A drop-in can store data outside the test database, and this test installs WordPress afresh.
+if ( is_file( $wp_root . '/wp-config.php' ) || is_file( $wp_root . '/wp-content/db.php' ) ) {
+	fwrite( STDERR, "AGENTS_API_WP_ROOT must be a bare WordPress checkout, not a site: this test reinstalls WordPress.\n" );
+	exit( 1 );
+}
 if ( ! function_exists( 'pcntl_fork' ) ) {
 	fwrite( STDERR, "pcntl is required for two-connection integration tests.\n" );
 	exit( 1 );
@@ -103,10 +108,17 @@ class WP_CLI {
 
 // The real backend selection: the CLI migrates only into the active store.
 require_once __DIR__ . '/../src/Connectors/functions-agents-a2a-tasks.php';
+require_once __DIR__ . '/../src/Connectors/functions-agents-chat-routing.php';
 require_once __DIR__ . '/../src/Transcripts/register-default-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/register-agents-conversation-session-abilities.php';
+require_once __DIR__ . '/../src/Transcripts/register-agents-channel-abilities.php';
 
+use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Invite_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Lock;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Member_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Pause_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store_Migrator;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Cpt_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
@@ -136,6 +148,8 @@ function integration_pair( callable $worker ): array {
 	for ( $index = 0; $index < 2; ++$index ) {
 		$pid = pcntl_fork();
 		if ( 0 === $pid ) {
+			// WordPress functions in the worker must not read replies from the parent's connection.
+			$GLOBALS['wpdb'] = integration_connection();
 			file_put_contents( $dir . '/ready-' . $index, '1' );
 			while ( ! is_file( $dir . '/go' ) ) {
 				usleep( 1000 );
@@ -207,17 +221,17 @@ $search_messages = array(
 integration_assert( $store->append_messages( $search_id, $search_messages ), 'seed existing v3 message rows' );
 $legacy_hits = $store->search_messages( $workspace, 71, 'bookkeep' );
 integration_assert( array( 'newer', 'older' ) === array_column( $legacy_hits, 'item_id' ), 'without the index LIKE finds a partial word' );
-integration_assert( $store->maybe_install_schema(), 'maybe_install_schema upgrades v3 to v4' );
-integration_assert( $store->table_exists(), 'table exists after install' );
+integration_assert( $store->maybe_install_schema(), 'maybe_install_schema upgrades the existing store' );
+integration_assert( $store->table_exists( $store->follows_table_name() ), 'upgrade adds the thread follows table' );
 integration_assert( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION === get_option( WP_Agent_Table_Conversation_Store::SCHEMA_VERSION_OPTION ), 'schema version option recorded' );
 $indexes = array_unique( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW INDEX FROM %i', $table ), 2 ) );
 sort( $indexes );
-integration_assert( array( 'PRIMARY', 'agent_scope_updated', 'owner_agent_scope_updated', 'owner_scope_created', 'owner_scope_updated', 'parent_session_id', 'session_id', 'source_post_id' ) === array_values( $indexes ), 'session summary and lookup indexes exist' );
+integration_assert( array( 'PRIMARY', 'agent_scope_updated', 'owner_agent_scope_updated', 'owner_scope_created', 'owner_scope_updated', 'parent_origin_item', 'parent_session_id', 'session_id', 'source_post_id' ) === array_values( $indexes ), 'session summary and lookup indexes exist' );
 $redelta = dbDelta( $store->schema_sql() );
 integration_assert( array() === $redelta, 'a second dbDelta pass is a no-op' );
 $index = $wpdb->get_row( $wpdb->prepare( 'SHOW INDEX FROM %i WHERE Key_name = %s', $store->messages_table_name(), 'message_content' ) );
 integration_assert( 'FULLTEXT' === ( $index->Index_type ?? null ) && 'content' === $index->Column_name, 'v4 added a FULLTEXT content index' );
-integration_assert( $store->install_schema(), 'reinstalling v4 with a FULLTEXT index is safe' );
+integration_assert( $store->install_schema(), 'reinstalling with a FULLTEXT index is safe' );
 $hits = $store->search_messages( $workspace, 71, 'bookkeeper' );
 integration_assert( array( 'newer', 'older' ) === array_column( $hits, 'item_id' ), 'FULLTEXT searches the existing messages after upgrade' );
 integration_assert( $hits[0]['score'] > 0 && 2 === $hits[0]['sequence'] && str_contains( $hits[0]['snippet'], 'Bookkeeper' ) && strlen( $hits[0]['snippet'] ) < 210, 'hit has a score, sequence, and a bounded excerpt near the match' );
@@ -366,6 +380,112 @@ $expired_race = integration_pair(
 	}
 );
 integration_assert( 1 === count( array_filter( array_column( $expired_race, 'token' ) ) ), 'two connections racing to reclaim an expired lock: exactly one wins' );
+
+$shared_id = $store->create_session( $workspace, 7 );
+$store->append_messages( $shared_id, array( array( 'id' => 'draft', 'role' => 'assistant', 'content' => 'Draft' ) ) );
+$shared = integration_pair(
+	static function ( int $index ) use ( $shared_id ): array {
+		$child_store = new WP_Agent_Table_Conversation_Store( integration_connection() );
+		$written     = 0;
+		for ( $step = 1; $step <= 50; ++$step ) {
+			$written += (int) ( 0 === $index
+				? $child_store->update_message( $shared_id, array( 'id' => 'draft', 'role' => 'assistant', 'content' => 'Edit ' . $step ) )
+				: $child_store->append_messages( $shared_id, array( array( 'id' => 'reply-' . $step, 'role' => 'assistant', 'content' => 'Reply ' . $step ) ) ) );
+		}
+		return array( 'written' => $written );
+	}
+);
+$shared_messages = $store->get_session( $shared_id )['messages'];
+integration_assert( array( 50, 50 ) === array_column( $shared, 'written' ) && 51 === count( $shared_messages ) && 'Edit 50' === $shared_messages[0]['content'], 'one agent editing its reply keeps every reply another agent adds meanwhile' );
+
+$thread_owner = array( 'type' => 'channel', 'key' => '7' );
+$thread_main  = $store->create_session_for_owner( $workspace, $thread_owner );
+integration_assert( $store->append_messages( $thread_main, array( array( 'id' => 'start', 'role' => 'user', 'content' => 'Start here' ) ) ), 'seed a message to start a thread from' );
+$thread_race = integration_pair(
+	static function ( int $index ) use ( $workspace, $thread_owner, $thread_main ): array {
+		$thread = ( new WP_Agent_Table_Conversation_Store( integration_connection() ) )->get_or_create_message_thread( $workspace, $thread_owner, $thread_main, 'start', 'Title ' . $index, follower_id: $index + 1 );
+		return array( 'id' => is_wp_error( $thread ) ? $thread->get_error_message() : $thread['session_id'], 'messages' => is_wp_error( $thread ) ? 0 : count( $thread['messages'] ) );
+	}
+);
+$linked = $store->with_message_threads( $thread_main, $store->get_session( $thread_main )['messages'] )[0]['thread']['session_id'];
+integration_assert( array_fill( 0, 2, array( 'id' => $linked, 'messages' => 1 ) ) === $thread_race, 'two connections starting a thread from one message get the same thread' );
+integration_assert( '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE parent_session_id = %s', $table, $thread_main ) ), 'the losing connection leaves no thread behind' );
+integration_assert( '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->follows_table_name() ) ), 'only the winning creator follows the thread' );
+
+echo "\nChannel deletion in batches:\n";
+$channels = new WP_Agent_Channel_Store();
+$members  = new WP_Agent_Conversation_Member_Store();
+$pauses   = new WP_Agent_Conversation_Pause_Store();
+$invites  = new WP_Agent_Channel_Invite_Store();
+integration_assert( $channels->install_schema() && $members->install_schema() && $pauses->maybe_install_schema() && $invites->install_schema(), 'install channel-related tables' );
+$direct_race = integration_pair(
+	static function ( int $index ): array {
+		$pair  = array( 'user:71', 'user:72' );
+		$store = new WP_Agent_Channel_Store();
+		$row   = $store->open_direct_channel( $pair[ $index ], $pair[ 1 - $index ] );
+		return array( 'id' => $row['id'] ?? null, 'external_id' => $row['external_id'] ?? null );
+	}
+);
+$direct_id = $direct_race[0]['id'] ?? null;
+integration_assert( is_int( $direct_id ) && $direct_race[0] === $direct_race[1], 'two connections opening opposite sides get the same direct channel' );
+$direct_count = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE connector = '' AND external_id = %s", $channels->table_name(), $direct_race[0]['external_id'] ) );
+integration_assert( '1' === (string) $direct_count, 'the concurrent open stores only one channel row' );
+$channel = $channels->create_native_channel( 'Delete me', 'channel', null, 'members', 7 );
+$channel_id = $channel['id'];
+$delete_owner = array( 'type' => 'channel', 'key' => (string) $channel_id );
+$main_id = $store->get_or_create_main_session( $workspace, $delete_owner )['session_id'];
+$thread_id = $store->create_session_for_owner( $workspace, $delete_owner, parent_session_id: $main_id, follower_id: 7 );
+$other_workspace = WP_Agent_Workspace_Scope::from_parts( 'site', 'another-workspace' );
+for ( $i = 0; $i < 99; ++$i ) {
+	$last_id = $store->create_session_for_owner( $other_workspace, $delete_owner );
+	if ( '' === $last_id ) {
+		throw new RuntimeException( 'Could not seed a conversation in another workspace.' );
+	}
+}
+$scoped_sessions = array( $main_id, $thread_id, $last_id );
+
+// Exercise the membership join, workspace filtering and paging on MariaDB.
+$table_backend = static fn() => 'table';
+add_filter( 'agents_api_enable_default_conversation_store', $table_backend );
+$reader = WP_Agent_Execution_Principal::user_session( 1, 'demo-agent' );
+$shared_chat = $store->create_session( $workspace, 7 );
+foreach ( array( ...$scoped_sessions, $shared_chat ) as $id ) {
+	integration_assert( $members->update( 'session', $id, 'user:1', array() ), 'seed a direct membership for the reader' );
+}
+integration_assert( 1 === $wpdb->update( $table, array( 'created_gmt' => '2000-01-01 00:00:00' ), array( 'session_id' => $shared_chat ) ), 'make the shared chat older than the thread' );
+$added_page = static fn( int $offset ): array => array_column( $store->list_added_sessions( $workspace, $reader, array( 'limit' => 1, 'offset' => $offset ) ), 'session_id' );
+integration_assert( array( $thread_id ) === $added_page( 0 ) && array( $shared_chat ) === $added_page( 1 ) && array() === $added_page( 2 ), 'direct memberships page newest first across owners, excluding main and other workspaces' );
+integration_assert( $members->update( 'channel', (string) $channel_id, 'user:1', array() ) && array( $shared_chat ) === $added_page( 0 ), 'readable channel exclusion happens before applying the page limit' );
+integration_assert( $store->delete_session( $shared_chat ) && array() === $added_page( 0 ), 'a deleted conversation is not listed even if its membership row remains' );
+$members->delete_scope( 'session', $shared_chat );
+remove_filter( 'agents_api_enable_default_conversation_store', $table_backend );
+foreach ( array( 'channel' => array( (string) $channel_id ), 'session' => $scoped_sessions ) as $type => $ids ) {
+	foreach ( $ids as $id ) {
+		integration_assert( $members->update( $type, $id, 'user:7', array() ) && $pauses->pause( array( 'type' => $type, 'id' => $id ), 7 ), 'seed member and pause at each scope' );
+	}
+}
+integration_assert( $store->append_messages( $main_id, $messages ) && $store->append_messages( $thread_id, $messages ), 'seed both transcripts' );
+integration_assert( $channels->record_participant( $channel_id, 'wp:7' ), 'seed a participant' );
+$invite = $invites->create( $channel_id, array(), '', '', 7, time() + 3600 );
+integration_assert( null !== $invite && $invites->record_use( $invite['invite']['id'], 7 ), 'seed an invite and its use' );
+$message_count = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->messages_table_name() ) );
+$follow_count = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->follows_table_name() ) );
+
+// Fail the second batch: the first must remain committed, and the channel must remain retryable.
+integration_assert( false !== $wpdb->query( $wpdb->prepare( "CREATE TRIGGER fail_channel_delete BEFORE DELETE ON %i FOR EACH ROW BEGIN IF OLD.session_id = %s THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test interruption'; END IF; END", $table, $last_id ) ), 'install the interruption trigger' );
+$previous_errors = $wpdb->suppress_errors( true );
+$interrupted = $store->delete_channel( $channel_id );
+$wpdb->suppress_errors( $previous_errors );
+integration_assert( is_wp_error( $interrupted ) && null !== $channels->get_channel( $channel_id ) && null === $store->get_session( $main_id, false ) && null !== $store->get_session( $last_id, false ), 'an interrupted delete commits earlier batches and keeps the channel' );
+$wpdb->query( 'DROP TRIGGER fail_channel_delete' );
+integration_assert( true === $store->delete_channel( $channel_id ) && null === $channels->get_channel( $channel_id ), 'retry removes the remaining data and finally the channel' );
+integration_assert( '' === $store->create_session_for_owner( $workspace, $delete_owner ), 'a stale channel owner cannot create a new session' );
+integration_assert( '0' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE owner_type = %s AND owner_key = %s', $table, 'channel', (string) $channel_id ) ), 'all channel sessions across workspaces are gone' );
+integration_assert( $message_count - 2 * count( $messages ) === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->messages_table_name() ) ) && $follow_count - 1 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->follows_table_name() ) ), 'only the deleted sessions’ messages and follows are gone' );
+foreach ( array( $members, $pauses ) as $scoped_store ) {
+	integration_assert( '0' === $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE (scope_type = 'channel' AND scope_id = %s) OR (scope_type = 'session' AND scope_id IN (%s, %s, %s))", $scoped_store->table_name(), (string) $channel_id, ...$scoped_sessions ) ), 'channel and session scope rows are gone' );
+}
+integration_assert( null === $invites->get( $invite['invite']['id'] ) && ! $invites->has_used( $invite['invite']['id'], 7 ) && ! $channels->has_participant( $channel_id, array( 'wp:7' ) ), 'invites, invite uses and participants are gone' );
 
 echo "\n[7] Parity with the CPT store's return shapes:\n";
 WP_Agent_Cpt_Conversation_Store::register_post_type();

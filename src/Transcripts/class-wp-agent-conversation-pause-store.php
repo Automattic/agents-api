@@ -131,6 +131,22 @@ final class WP_Agent_Conversation_Pause_Store {
 	}
 
 	/**
+	 * Read paused IDs for one batch of channel or session scopes.
+	 *
+	 * @param list<string> $ids Scope IDs.
+	 * @return array<int|string,true>|false False on read failure.
+	 */
+	public function paused_ids( string $type, array $ids ): array|false {
+		if ( array() === $ids || self::SCHEMA_VERSION !== get_option( self::SCHEMA_VERSION_OPTION ) ) {
+			return array();
+		}
+		$sql = 'SELECT scope_id FROM %i WHERE scope_type = %s AND scope_id IN (' . implode( ', ', array_fill( 0, count( $ids ), '%s' ) ) . ')';
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
+		$paused = $this->db->get_col( $this->db->prepare( $sql, $this->table_name(), $type, ...$ids ) );
+		return '' === $this->db->last_error ? array_fill_keys( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_string_value', $paused ), true ) : false;
+	}
+
+	/**
 	 * Run a write.
 	 *
 	 * @param string|null $query Prepared statement.

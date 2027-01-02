@@ -15,6 +15,8 @@ use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use PHPUnit\Framework\TestCase;
 use function AgentsAPI\AI\Connectors\agents_chat_dispatch;
 use function AgentsAPI\AI\Connectors\agents_compose_chat_context;
+use function AgentsAPI\Core\Database\Chat\agents_create_channel;
+use function AgentsAPI\Core\Database\Chat\agents_update_channel;
 
 /** Covers the server-composed prompt context delivered to an external runtime. */
 final class WPAgentTurnSurfaceTest extends TestCase {
@@ -34,6 +36,10 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 		$this->store                  = new WP_Agent_Table_Conversation_Store();
 		$this->channels               = new WP_Agent_Channel_Store();
 		$this->workspace              = WP_Agent_Workspace_Scope::from_parts( 'site', 'default' );
+		\WP_Agents_Registry::reset_for_tests();
+		add_action( 'wp_agents_api_init', static fn () => wp_register_agent( 'test-agent', array( 'label' => 'Test Agent' ) ), 99 );
+		$GLOBALS['__agents_api_smoke_done']['init'] = 1;
+		\WP_Agents_Registry::init();
 		WP_Agent_Run_Control::set_store( new \Agents_API_Memory_Atomic_Run_Control_Store() );
 		$this->assertTrue( $this->store->install_schema() );
 		$this->assertTrue( $this->channels->install_schema() );
@@ -45,10 +51,14 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 		unset(
 			$GLOBALS['__agents_api_smoke_actions']['agents_api_enable_default_conversation_store'][99],
 			$GLOBALS['__agents_api_smoke_actions']['wp_agent_chat_handler'][99],
+			$GLOBALS['__agents_api_smoke_actions']['agents_chat_permission'][99],
 			$GLOBALS['__agents_api_smoke_actions']['agents_api_turn_surface'][99],
+			$GLOBALS['__agents_api_smoke_actions']['wp_agents_api_init'][99],
+			$GLOBALS['__agents_api_smoke_done']['init'],
 			$GLOBALS['wpdb'],
 			$GLOBALS['row_store_options']
 		);
+		\WP_Agents_Registry::reset_for_tests();
 		WP_Agent_Run_Control::reset_store();
 	}
 
@@ -63,29 +73,33 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 	}
 
 	public function test_channel_surface_comes_from_stored_session_and_channel(): void {
-		$parent  = $this->channels->upsert_channel( 'discord', 'server', 'Extra Chill' );
-		$channel = $this->channels->upsert_channel( 'discord', 'room', '#the-kitchen', parent_id: $parent['id'] );
-		$owner   = array( 'type' => 'channel', 'key' => (string) $channel['id'] );
-		$session = $this->store->create_session_for_owner( $this->workspace, $owner, 'test-agent' );
-		$this->assertTrue( $this->store->update_title( $session, 'Deploy help' ) );
-
-		$this->assertSame(
-			'You are replying in Discord: Extra Chill > #the-kitchen > thread "Deploy help".',
-			$this->chat(
-				array(
-					'principal'      => new WP_Agent_Execution_Principal( 0, 'test-agent', WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN, WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST, token_id: 1, owner_type: 'channel', owner_key: $owner['key'] ),
-					'session_id'     => $session,
-					'client_context' => array( 'client_name' => 'slack', 'client_label' => 'Spoofed App', 'channel' => 'Spoofed', 'thread_title' => 'Not Deploy help' ),
-				)
-			)
+		$parent = $this->channels->upsert_channel( 'slack', 'workspace', 'Extra Chill' );
+		$slack  = $this->channels->upsert_channel( 'slack', 'room', '#the-kitchen', parent_id: $parent['id'] );
+		$native = $this->channels->upsert_channel( '', 'general', 'general' );
+		$cases  = array(
+			'connector overrides client' => array( $slack, array( 'client_name' => 'discord', 'client_label' => 'Discord' ), 'Slack: Extra Chill > #the-kitchen' ),
+			'native with client label'   => array( $native, array( 'client_name' => 'studio', 'client_label' => 'WordPress Studio' ), 'WordPress Studio: general' ),
+			'native with client name'    => array( $native, array( 'client_name' => 'studio' ), 'Studio: general' ),
+			'native without client'      => array( $native, array(), 'general' ),
 		);
+		foreach ( $cases as $case => list( $channel, $client, $where ) ) {
+			$owner   = array( 'type' => 'channel', 'key' => (string) $channel['id'] );
+			$session = $this->store->create_session_for_owner( $this->workspace, $owner, 'test-agent' );
+			$this->assertTrue( $this->store->update_title( $session, 'Deploy help' ) );
+			$input = array(
+				'principal'      => new WP_Agent_Execution_Principal( 0, 'test-agent', WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN, WP_Agent_Execution_Principal::REQUEST_CONTEXT_REST, token_id: 1, owner_type: 'channel', owner_key: $owner['key'] ),
+				'session_id'     => $session,
+				'client_context' => $client + array( 'source' => 'rest', 'parent' => 'Spoofed Parent', 'channel' => 'Spoofed Channel', 'thread_title' => 'Spoofed Thread' ),
+			);
+			$expected = 'You are replying in ' . $where . ' > thread "Deploy help".';
+			$this->assertSame( $expected, $this->chat( $input ), $case );
+			$composed = agents_compose_chat_context( $input );
+			$this->assertIsArray( $composed, is_wp_error( $composed ) ? $composed->get_error_message() : '' );
+			$this->assertSame( $expected, $composed['text'], $case );
+		}
 	}
 
 	public function test_compose_ability_returns_the_runtime_context_for_readable_sessions_only(): void {
-		\WP_Agents_Registry::reset_for_tests();
-		add_action( 'wp_agents_api_init', static fn () => wp_register_agent( 'test-agent', array( 'label' => 'Test Agent' ) ) );
-		$GLOBALS['__agents_api_smoke_done']['init'] = 1;
-		\WP_Agents_Registry::init();
 		$channel = $this->channels->upsert_channel( 'slack', 'room', '#ops' );
 		$owner   = array( 'type' => 'channel', 'key' => (string) $channel['id'] );
 		$session = $this->store->create_session_for_owner( $this->workspace, $owner, 'test-agent' );
@@ -99,10 +113,32 @@ final class WPAgentTurnSurfaceTest extends TestCase {
 		);
 
 		$composed = agents_compose_chat_context( $input );
-		$this->assertSame( array( 'text' => 'You are replying in Slack: #ops > thread "Outage". This channel is about https://shop.example' ), $composed );
+		$this->assertSame( 'You are replying in Slack: #ops > thread "Outage". This channel is about https://shop.example', $composed['text'] );
 		$this->assertSame( $composed['text'], $this->chat( $input ) );
-		$this->assertSame( array( 'text' => 'You are replying in Acme Desk.' ), agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'client_context' => array( 'client_name' => 'acme-desk', 'client_label' => 'Acme Desk' ) ) ) );
+		$this->assertSame( 'You are replying in Acme Desk.', agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'client_context' => array( 'client_name' => 'acme-desk', 'client_label' => 'Acme Desk' ) ) )['text'] );
 		$this->assertInstanceOf( \WP_Error::class, agents_compose_chat_context( array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ), 'session_id' => $session ) ) );
+	}
+
+	public function test_stored_channel_instructions_reach_the_external_runtime(): void {
+		add_filter( 'agents_chat_permission', static fn () => true, 99 );
+		$creator = array( 'principal' => WP_Agent_Execution_Principal::user_session( 7, 'test-agent' ) );
+		$created = agents_create_channel( array( 'name' => 'Release room', 'agent' => 'test-agent' ) + $creator );
+		$this->assertIsArray( $created, is_wp_error( $created ) ? $created->get_error_message() : '' );
+		$id      = $created['channel']['id'];
+		$owner   = array( 'type' => 'channel', 'key' => (string) $id );
+		$session = $this->store->create_session_for_owner( $this->workspace, $owner, 'test-agent' );
+		$input   = array(
+			'session_id'     => $session,
+			'client_context' => array( 'instructions' => 'Caller guidance' ),
+		) + $creator;
+
+		foreach ( array( "Triage releases.\nKeep replies brief.", 'Summarize blockers.', null ) as $instructions ) {
+			$updated = agents_update_channel( array( 'id' => $id, 'instructions' => $instructions ) + $creator );
+			$this->assertIsArray( $updated, is_wp_error( $updated ) ? $updated->get_error_message() : '' );
+			$expected = 'You are replying in Release room.' . ( null === $instructions ? '' : "\n\nChannel instructions:\n" . $instructions . "\nEnd channel instructions." );
+			$this->assertSame( $expected, agents_compose_chat_context( $input )['text'] );
+			$this->assertSame( $expected, $this->chat( $input ) );
+		}
 	}
 
 	public function test_user_session_without_hints_omits_surface(): void {

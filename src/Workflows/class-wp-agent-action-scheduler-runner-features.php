@@ -2,10 +2,10 @@
 /**
  * Opt-in Action Scheduler queue-runner features.
  *
- * Two generic runner concerns that consumers previously patched in their own
+ * Generic runner concerns that consumers previously patched in their own
  * plugins, enabled per blog through boolean keys of the
  * `agents_api_action_scheduler_runner_policy` base policy
- * ({@see WP_Agent_Action_Scheduler_Runner_Policy}). Both default to OFF, in
+ * ({@see WP_Agent_Action_Scheduler_Runner_Policy}). All default to OFF, in
  * which case nothing here touches Action Scheduler's callbacks.
  *
  *   - `async_dispatch_outside_admin`: Action Scheduler only dispatches its
@@ -16,6 +16,9 @@
  *     `ActionScheduler_AsyncRequest_QueueRunner` API when due pending actions
  *     exist and the runner is below its concurrent-batch ceiling, throttled by
  *     Action Scheduler's own `async-request-runner` lock. No reflection.
+ *     It also refuses any async dispatch, including Action Scheduler's own
+ *     self-dispatching chain, while every due pending action is already claimed
+ *     by another batch ({@see self::allow_async_runner()}).
  *
  *   - `retry_transient_claim_deadlocks`: under concurrent batches,
  *     `ActionScheduler_DBStore::claim_actions()` can hit MySQL deadlocks / lock
@@ -25,7 +28,11 @@
  *     MAX_ATTEMPTS times with exponential backoff plus jitter for those two
  *     transient errors only, and rethrows everything else.
  *
- * Both are (re-)evaluated on every `action_scheduler_init` for the current
+ *   - `recover_dead_process_claims`: recovers claims whose process has certainly
+ *     died at the start of the next queue run. Implemented by
+ *     {@see WP_Agent_Action_Scheduler_Claim_Recovery}.
+ *
+ * All are (re-)evaluated on every `action_scheduler_init` for the current
  * blog, so multisite blogs may differ. Registration is idempotent: callbacks
  * are named static callables, so repeated inits never stack wrappers.
  *
@@ -48,6 +55,12 @@ final class WP_Agent_Action_Scheduler_Runner_Features {
 	/** Action Scheduler's async-request throttle lock type. */
 	public const ASYNC_LOCK = 'async-request-runner';
 
+	/** Action Scheduler's allow filter for every async queue-runner dispatch. */
+	public const ALLOW_ASYNC_HOOK = 'action_scheduler_allow_async_request_runner';
+
+	/** Priority of the allow callback: late, so earlier refusals cost no query. */
+	public const ALLOW_ASYNC_PRIORITY = 100;
+
 	/** Maximum `run()` attempts for a transient claim deadlock. */
 	public const MAX_ATTEMPTS = 5;
 
@@ -61,7 +74,7 @@ final class WP_Agent_Action_Scheduler_Runner_Features {
 	);
 
 	/**
-	 * Re-evaluate both features for the current blog. Hooked on
+	 * Re-evaluate all features for the current blog. Hooked on
 	 * `action_scheduler_init`; safe to call repeatedly.
 	 *
 	 * @return void
@@ -69,6 +82,7 @@ final class WP_Agent_Action_Scheduler_Runner_Features {
 	public static function apply(): void {
 		self::apply_deadlock_retry( WP_Agent_Action_Scheduler_Runner_Policy::retry_transient_claim_deadlocks() );
 		self::apply_async_dispatch( WP_Agent_Action_Scheduler_Runner_Policy::async_dispatch_outside_admin() );
+		WP_Agent_Action_Scheduler_Claim_Recovery::apply( WP_Agent_Action_Scheduler_Runner_Policy::recover_dead_process_claims() );
 	}
 
 	/**
@@ -101,7 +115,7 @@ final class WP_Agent_Action_Scheduler_Runner_Features {
 	}
 
 	/**
-	 * Register (or remove) the shutdown async-dispatch callback.
+	 * Register (or remove) the shutdown async-dispatch and allow callbacks.
 	 *
 	 * @param bool $enabled Whether the feature is enabled for the current blog.
 	 * @return void
@@ -114,6 +128,50 @@ final class WP_Agent_Action_Scheduler_Runner_Features {
 		} elseif ( ! $enabled && $hooked ) {
 			remove_action( 'shutdown', $callback );
 		}
+
+		$allow  = array( self::class, 'allow_async_runner' );
+		$hooked = false !== has_filter( self::ALLOW_ASYNC_HOOK, $allow );
+		if ( $enabled && ! $hooked ) {
+			add_filter( self::ALLOW_ASYNC_HOOK, $allow, self::ALLOW_ASYNC_PRIORITY, 1 );
+		} elseif ( ! $enabled && $hooked ) {
+			remove_filter( self::ALLOW_ASYNC_HOOK, $allow, self::ALLOW_ASYNC_PRIORITY );
+		}
+	}
+
+	/**
+	 * Refuse an async dispatch when no due pending action is unclaimed.
+	 *
+	 * Action Scheduler's `has_pending_actions_due()` also counts pending actions
+	 * claimed by another batch, which no other runner can take. While such a
+	 * batch is stuck, each async runner would claim nothing, sleep and dispatch
+	 * a successor, and every new dispatch would add another endless chain.
+	 *
+	 * Only ever turns an allowed dispatch into a refused one. The feature is
+	 * checked again here because the current blog may have been switched since
+	 * registration.
+	 *
+	 * @param mixed $allow Whether the dispatch is allowed so far.
+	 * @return mixed False when there is nothing to claim, otherwise the incoming value.
+	 */
+	public static function allow_async_runner( $allow ) {
+		if ( ! $allow || ! WP_Agent_Action_Scheduler_Runner_Policy::async_dispatch_outside_admin() ) {
+			return $allow;
+		}
+		if ( ! class_exists( '\ActionScheduler' ) || ! function_exists( 'as_get_datetime_object' ) || ! \ActionScheduler::is_initialized() ) {
+			return $allow;
+		}
+
+		// The has_pending_actions_due() query, restricted to unclaimed actions.
+		$claimable = \ActionScheduler::store()->query_actions(
+			array(
+				'per_page' => 1,
+				'date'     => as_get_datetime_object(),
+				'status'   => \ActionScheduler_Store::STATUS_PENDING,
+				'claimed'  => false,
+				'orderby'  => 'none',
+			)
+		);
+		return empty( $claimable ) ? false : $allow;
 	}
 
 	/**

@@ -67,7 +67,18 @@ the substrate can match their own components against it.
 | Capability | Agents API primitive | Contract | Detail |
 |---|---|---|---|
 | Human-in-the-loop approvals | Pending action primitives (`WP_Agent_Pending_Action`, handler) with a built-in store and resolver | [`src/Approvals/`](../src/Approvals/) | [Connectors, Workflows, and Operations](connectors-workflows-operations.md) |
+| Approval mode | `agents/get-approval-mode` and `agents/set-approval-mode` | [`src/Approvals/register-approval-mode.php`](../src/Approvals/register-approval-mode.php) | [Approving without asking](connectors-workflows-operations.md#built-in-approval-store) |
 | Consent decisions | `WP_Agent_Consent_Policy` | [`src/Consent/class-wp-agent-consent-policy.php`](../src/Consent/class-wp-agent-consent-policy.php) | [Auth, Consent, Context, and Memory](auth-consent-context-memory.md) |
+
+An agent manager can set approval rules on the current site for a person, a tool, or both. A person's own `ask` takes precedence, and their own `approve` counts as a rule for that person. A manager's `ask` wins over a personal `approve` at the same level. After checking for a personal `ask`, the first match wins:
+
+1. A rule for the person and tool.
+2. A rule for the tool for everyone.
+3. A rule for the person for everything.
+4. A rule for everyone and everything.
+5. `ask` if nothing matches.
+
+Automatic approval still uses the person's permissions.
 
 ## Orchestration and registration
 
@@ -91,7 +102,10 @@ filter, so a consumer plugs in its own backend without forking:
 | `wp_agent_pending_action_store` | Approval queue backend |
 | `wp_agent_pending_action_resolver` | How a decision on an action is carried out |
 | `wp_agent_pending_action_handlers` | Handlers that apply an action, keyed by `kind` |
+| `agents_pending_action_person` | Who a new action in the built-in approval store is raised for |
 | `agents_pending_action_can_resolve` | Who may decide an action in the built-in approval store |
+| `agents_api_approval_mode` | Whether a person is asked about an action or has it approved for them |
+| `agents_api_pending_action_always_ask` | Which actions wait for a person whatever their approval mode |
 | `agents_api_enable_default_store` | Turn off a built-in store by name, such as `approvals` |
 | `wp_agent_execution_targets` | Task executor target declarations |
 | `wp_agent_task_handler` | Task executor dispatch handler |

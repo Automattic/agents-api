@@ -28,6 +28,14 @@ class WP_Error {
 	public function get_error_code(): string {
 		return $this->code;
 	}
+
+	public function get_error_data(): mixed {
+		return $this->data;
+	}
+}
+
+if ( ! function_exists( 'is_multisite' ) ) {
+	function is_multisite(): bool { return false; }
 }
 
 function get_option( string $name, $default = false ) {
@@ -57,6 +65,10 @@ class wpdb {
 		$this->pdo = new PDO( 'sqlite::memory:' );
 		$this->pdo->sqliteCreateFunction( 'GREATEST', 'max', 2 );
 		$this->pdo->exec( 'CREATE TABLE wp_options (option_name TEXT PRIMARY KEY, option_value TEXT, autoload TEXT)' );
+	}
+
+	public function get_blog_prefix(): string {
+		return $this->prefix;
 	}
 
 	public function get_charset_collate(): string {
@@ -89,6 +101,8 @@ class wpdb {
 			$key = match ( true ) {
 				str_contains( $sql, '`wp_agents_api_channels`' ) => 'connector, external_id',
 				str_contains( $sql, '`wp_agents_api_channel_participants`' ) => 'channel_id, external_user_id',
+				str_contains( $sql, '`wp_agents_api_thread_follows`' ) => 'session_id, user_id',
+				str_contains( $sql, '`wp_agents_api_mentions`' ) => 'session_id, message_key, user_id',
 				str_contains( $sql, '`wp_agents_api_conversation_members`' ) => 'scope_type, scope_id, member',
 				str_contains( $sql, '`wp_agents_api_conversation_pauses`' ) => 'scope_type, scope_id',
 				str_contains( $sql, '`wp_agents_api_channel_invite_uses`' ) => 'invite_id, user_id',
@@ -128,6 +142,9 @@ class wpdb {
 	}
 
 	public function get_col( string $sql ): array {
+		if ( str_starts_with( $sql, 'SELECT option_name FROM ' ) && str_contains( $sql, ' LIKE ' ) ) {
+			$sql .= " ESCAPE '\\'";
+		}
 		return $this->pdo->query( $sql )->fetchAll( PDO::FETCH_COLUMN );
 	}
 }
@@ -140,12 +157,20 @@ function dbDelta( string $sql ): void {
 	foreach ( explode( "\n", $parts[2] ) as $line ) {
 		$line = rtrim( trim( $line ), ',' );
 		if ( preg_match( '/^(UNIQUE )?KEY (\w+) (\(.+\))$/', $line, $key ) ) {
-			$indexes[] = "CREATE {$key[1]}INDEX IF NOT EXISTS {$table}_{$key[2]} ON $table {$key[3]}";
+			$index_columns = preg_replace( '/\b(\w+)\(\d+\)/', '$1', $key[3] ); // SQLite indexes the full text column.
+			$indexes[] = "CREATE {$key[1]}INDEX IF NOT EXISTS {$table}_{$key[2]} ON $table {$index_columns}";
 		} elseif ( ! str_starts_with( $line, 'PRIMARY KEY' ) ) {
 			$columns[] = str_replace( array( 'bigint(20) unsigned NOT NULL AUTO_INCREMENT', 'bigint(20) unsigned', ' BINARY' ), array( 'INTEGER PRIMARY KEY AUTOINCREMENT', 'INTEGER', '' ), $line );
 		}
 	}
 	$db->pdo->exec( "CREATE TABLE IF NOT EXISTS $table (" . implode( ', ', $columns ) . ')' );
+	$existing = $db->pdo->query( "SELECT name FROM pragma_table_info('$table')" )->fetchAll( PDO::FETCH_COLUMN );
+	foreach ( $columns as $definition ) {
+		$name = explode( ' ', $definition, 2 )[0];
+		if ( ! in_array( $name, $existing, true ) ) {
+			$db->pdo->exec( "ALTER TABLE $table ADD COLUMN $definition" );
+		}
+	}
 	foreach ( $indexes ?? array() as $index ) {
 		$db->pdo->exec( $index );
 	}

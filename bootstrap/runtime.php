@@ -35,11 +35,14 @@ require_once $agents_api_root . 'src/Workspace/register-safe-execution-workspace
 require_once $agents_api_root . 'src/Transcripts/register-default-conversation-store.php';
 require_once $agents_api_root . 'src/Approvals/register-default-pending-action-store.php';
 require_once $agents_api_root . 'src/Approvals/register-pending-action-abilities.php';
+require_once $agents_api_root . 'src/Approvals/register-approval-mode.php';
+require_once $agents_api_root . 'src/Approvals/register-pending-action-conversation-record.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-conversation-session-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-channel-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-member-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-pause-abilities.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-invite-abilities.php';
+require_once $agents_api_root . 'src/Transcripts/register-agents-upload-file-ability.php';
 require_once $agents_api_root . 'src/Transcripts/register-agents-invite-page.php';
 require_once $agents_api_root . 'src/Abilities/functions-ability-dispatch.php';
 require_once $agents_api_root . 'src/Tools/register-agent-ability-meta-abilities.php';
@@ -47,6 +50,9 @@ require_once $agents_api_root . 'src/Runtime/functions-agent-runtime-profile.php
 require_once $agents_api_root . 'src/Runtime/register-runtime-tool-lifecycle-abilities.php';
 require_once $agents_api_root . 'src/Guidelines/guidelines.php';
 require_once $agents_api_root . 'src/Connectors/register-agents-chat-ability.php';
+require_once $agents_api_root . 'src/Connectors/functions-agents-chat-send.php';
+require_once $agents_api_root . 'src/Connectors/register-agents-send-message-ability.php';
+require_once $agents_api_root . 'src/Connectors/register-agents-list-send-targets-ability.php';
 AgentsAPI\AI\Connectors\register_default_chat_handler();
 require_once $agents_api_root . 'src/Connectors/register-agents-chat-run-control-abilities.php';
 require_once $agents_api_root . 'src/Connectors/register-agents-chat-run-write-abilities.php';

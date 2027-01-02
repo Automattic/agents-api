@@ -56,6 +56,7 @@ final class WP_Agent_Routine {
 	private string $trigger_type;
 	private int $interval_s     = 0;
 	private string $expression  = '';
+	private string $timezone    = '';
 	private string $prompt      = '';
 	private string $session_id  = '';
 	private int $stagger_window = 0;
@@ -71,7 +72,10 @@ final class WP_Agent_Routine {
 	 *                                    required), `input` (array, ability
 	 *                                    targets only), `interval` (int
 	 *                                    seconds) OR `expression` (cron
-	 *                                    string), `prompt` (string),
+	 *                                    string), `timezone` (string,
+	 *                                    expression routines only — see
+	 *                                    {@see get_timezone()}), `prompt`
+	 *                                    (string),
 	 *                                    `session_id` (string), `stagger`
 	 *                                    (bool|int — see
 	 *                                    {@see stagger_offset()}),
@@ -126,6 +130,23 @@ final class WP_Agent_Routine {
 		} else {
 			$this->trigger_type = self::TRIGGER_EXPRESSION;
 			$this->expression   = trim( (string) $args['expression'] );
+		}
+
+		$timezone = isset( $args['timezone'] ) && is_scalar( $args['timezone'] ) ? trim( (string) $args['timezone'] ) : '';
+		if ( $has_interval && '' !== $timezone ) {
+			throw new \InvalidArgumentException( esc_html( sprintf( 'Routine "%s" `timezone` applies to `expression` routines; an `interval` has no clock time.', $id ) ) );
+		}
+		if ( $has_expression ) {
+			$this->timezone = '' !== $timezone ? $timezone : wp_timezone_string();
+			try {
+				new \DateTimeZone( $this->timezone );
+			} catch ( \Exception $error ) {
+				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The message is escaped; the original exception is kept as its cause.
+				throw new \InvalidArgumentException( esc_html( sprintf( 'Routine "%1$s" `timezone` "%2$s" is not a known timezone.', $id, $this->timezone ) ), 0, $error );
+			}
+			if ( ! WP_Agent_Routine_Cron::is_valid( $this->expression ) ) {
+				throw new \InvalidArgumentException( esc_html( sprintf( 'Routine "%1$s" `expression` "%2$s" is not a cron expression.', $id, $this->expression ) ) );
+			}
 		}
 
 		$this->stagger_window = self::resolve_stagger_window( $args['stagger'] ?? null, $this->trigger_type );
@@ -284,6 +305,14 @@ final class WP_Agent_Routine {
 		return $this->expression;
 	}
 
+	/**
+	 * Timezone the cron expression is read in: the `timezone` arg, or the
+	 * site's when the routine doesn't name one. Empty for interval routines.
+	 */
+	public function get_timezone(): string {
+		return $this->timezone;
+	}
+
 	public function get_prompt(): string {
 		return $this->prompt;
 	}
@@ -328,6 +357,7 @@ final class WP_Agent_Routine {
 			}
 		} else {
 			$out['expression'] = $this->expression;
+			$out['timezone']   = $this->timezone;
 		}
 		return $out;
 	}

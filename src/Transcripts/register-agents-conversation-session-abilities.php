@@ -15,7 +15,9 @@
 namespace AgentsAPI\Core\Database\Chat;
 
 use AgentsAPI\AI\Abilities\WP_Agent_Ability_Dispatcher;
+use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
+use AgentsAPI\AI\WP_Agent_Message;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 use function AgentsAPI\AI\Connectors\agents_a2a_cancel_task;
 use function AgentsAPI\AI\Connectors\agents_a2a_get_task;
@@ -31,6 +33,7 @@ const AGENTS_LIST_TASKS_ABILITY                        = 'agents/list-tasks';
 const AGENTS_GET_TASK_ABILITY                          = 'agents/get-task';
 const AGENTS_CANCEL_TASK_ABILITY                       = 'agents/cancel-task';
 const AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY        = 'agents/list-conversation-sessions';
+const AGENTS_SET_THREAD_FOLLOWING_ABILITY              = 'agents/set-thread-following';
 const AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY      = 'agents/search-conversation-sessions';
 const AGENTS_GET_CONVERSATION_SESSION_ABILITY          = 'agents/get-conversation-session';
 const AGENTS_APPEND_CONVERSATION_SESSION_ABILITY       = 'agents/append-conversation-session';
@@ -155,10 +158,22 @@ add_action(
 			),
 			AGENTS_LIST_CONVERSATION_SESSIONS_ABILITY   => array(
 				'label'            => 'List Conversation Sessions',
-				'description'      => 'List conversation sessions for the current principal in a workspace.',
+				'description'      => 'List conversation sessions in a workspace. Native channel threads report is_following for the caller. Set followed_only to return only followed threads in the selected channel, or include_main to include its main conversation in the full list.',
 				'input_schema'     => agents_conversation_sessions_list_input_schema(),
 				'output_schema'    => agents_conversation_sessions_list_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_list_conversation_sessions',
+				'annotations'      => array( 'idempotent' => true ),
+			),
+			AGENTS_SET_THREAD_FOLLOWING_ABILITY         => array(
+				'label'            => 'Set Thread Following',
+				'description'      => 'Set whether the signed-in caller follows a readable native channel thread by session_id and return its is_following value.',
+				'input_schema'     => agents_thread_following_input_schema(),
+				'output_schema'    => array(
+					'type'       => 'object',
+					'required'   => array( 'is_following' ),
+					'properties' => array( 'is_following' => array( 'type' => 'boolean' ) ),
+				),
+				'execute_callback' => __NAMESPACE__ . '\\agents_set_thread_following',
 				'annotations'      => array( 'idempotent' => true ),
 			),
 			AGENTS_SEARCH_CONVERSATION_SESSIONS_ABILITY => array(
@@ -175,9 +190,9 @@ add_action(
 			),
 			AGENTS_GET_CONVERSATION_SESSION_ABILITY     => array(
 				'label'            => 'Get Conversation Session',
-				'description'      => 'Read one conversation session owned by the current principal.',
+				'description'      => 'Read a page of messages from an accessible conversation session, including thread summaries on messages in a channel’s main conversation.',
 				'input_schema'     => agents_conversation_session_page_input_schema(),
-				'output_schema'    => agents_conversation_session_output_schema(),
+				'output_schema'    => agents_conversation_session_output_schema( true ),
 				'execute_callback' => __NAMESPACE__ . '\\agents_get_conversation_session',
 				'annotations'      => array( 'idempotent' => true ),
 			),
@@ -191,7 +206,7 @@ add_action(
 			),
 			AGENTS_CREATE_CONVERSATION_SESSION_ABILITY  => array(
 				'label'            => 'Create Conversation Session',
-				'description'      => 'Create an empty conversation session for the current principal in a workspace.',
+				'description'      => 'Create an empty session in a workspace. With main set to true, return or create the native channel’s main conversation. With parent_session_id and origin_item_id, return or create the thread for a message in that main conversation.',
 				'input_schema'     => agents_conversation_sessions_create_input_schema(),
 				'output_schema'    => agents_conversation_session_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_create_conversation_session',
@@ -393,6 +408,19 @@ function agents_list_tasks_ability_params( array $input ): array {
  * @return array<string, mixed>|\WP_Error
  */
 function agents_list_conversation_sessions( array $input ) {
+	$added_only = true === ( $input['added_only'] ?? false );
+	if ( $added_only ) {
+		$principal = agents_conversation_sessions_principal( $input );
+		if ( null === $principal || ! WP_Agent_Channel_Owner_Access::is_site_user( $principal ) ) {
+			return array( 'sessions' => array() );
+		}
+		// This view is always across owners, for the authenticated caller.
+		unset( $input['session_owner'] );
+		if ( is_array( $input['client_context'] ?? null ) ) {
+			unset( $input['client_context']['session_owner'] );
+		}
+		$input['principal'] = $principal;
+	}
 	$context = agents_conversation_sessions_context( $input );
 	if ( is_wp_error( $context ) ) {
 		return $context;
@@ -428,6 +456,25 @@ function agents_list_conversation_sessions( array $input ) {
 		}
 	}
 
+	$args['include_main'] = true === ( $input['include_main'] ?? false );
+	if ( $added_only ) {
+		$args['followed_only'] = true === ( $input['followed_only'] ?? false );
+		$store                 = $context['store'];
+		$sessions              = $store instanceof WP_Agent_Table_Conversation_Store
+			? $store->list_added_sessions( $workspace, $context['principal'], $args )
+			: array();
+		return array( 'sessions' => agents_conversation_sessions_viewer_access( agents_conversation_sessions_with_working_agents( $sessions, $input ), $context['principal'], $input ) );
+	}
+	if ( $context['store'] instanceof WP_Agent_Table_Conversation_Store && WP_Agent_Channel_Owner_Access::is_site_user( $context['principal'] ) ) {
+		$args['following_user_id'] = $context['principal']->acting_user_id;
+	}
+	if ( true === ( $input['followed_only'] ?? false ) ) {
+		if ( ! isset( $args['following_user_id'] ) || WP_Agent_Channel_Owner_Access::OWNER_TYPE !== $context['owner']['type'] ) {
+			return array( 'sessions' => array() );
+		}
+		$args['followed_only'] = true;
+	}
+
 	$slug = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
 	if ( null !== $slug ) {
 		if ( isset( $args['agent_slug'] ) && $slug !== $args['agent_slug'] ) {
@@ -444,9 +491,79 @@ function agents_list_conversation_sessions( array $input ) {
 	if ( null !== $slug ) {
 		$sessions = array_values( array_filter( $sessions, static fn( array $session ): bool => ( $session['agent_slug'] ?? null ) === $slug ) );
 	}
-	return array(
-		'sessions' => array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions ),
-	);
+	$sessions = agents_conversation_sessions_with_working_agents( $sessions, $input );
+	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'] ) {
+		$sessions = agents_conversation_sessions_viewer_access( $sessions, $context['principal'], $input );
+	}
+	return array( 'sessions' => $sessions );
+}
+
+/**
+ * Add whether the signed-in caller can leave each channel conversation, by the rule removing a member applies.
+ *
+ * @param list<array<string,mixed>>    $sessions  Readable sessions.
+ * @param WP_Agent_Execution_Principal $principal Caller.
+ * @param array<string,mixed>          $input     Ability input that identified the caller.
+ * @return list<array<string,mixed>>
+ */
+function agents_conversation_sessions_viewer_access( array $sessions, WP_Agent_Execution_Principal $principal, array $input ): array {
+	$person = WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN !== $principal->auth_source && $principal->acting_user_id > 0;
+	$member = 'user:' . $principal->acting_user_id;
+	$store  = new WP_Agent_Conversation_Member_Store();
+	$ids    = array_map( __NAMESPACE__ . '\\agents_conversation_sessions_string_value', array_column( $sessions, 'session_id' ) );
+	$ready  = $person && array() !== $ids && WP_Agent_Conversation_Member_Store::enabled() && $store->maybe_install_schema();
+	$local  = $ready ? $store->local_members_batch( 'session', $ids ) : array();
+	foreach ( $sessions as $index => $session ) {
+		$id    = agents_conversation_sessions_string_value( $session['session_id'] ?? '' );
+		$leave = array(
+			'scope'     => array(
+				'type' => 'session',
+				'id'   => $id,
+			),
+			'member'    => $member,
+			'operation' => 'remove',
+		);
+
+		$leaving = isset( $local[ $id ][ $member ] ) ? agents_member_scope( $leave + $input, true, false, true ) : null;
+
+		$sessions[ $index ]['viewer_access'] = $person ? array(
+			'member'    => $member,
+			'can_leave' => is_array( $leaving ) && true === ( $leaving['leaving'] ?? false ),
+		) : null;
+	}
+	return $sessions;
+}
+
+/**
+ * @param array<string,mixed> $input Ability input.
+ * @return array<string,mixed>|\WP_Error
+ */
+function agents_set_thread_following( array $input ): array|\WP_Error {
+	$context = agents_conversation_sessions_context( $input );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	if ( ! WP_Agent_Channel_Owner_Access::is_site_user( $context['principal'] ) ) {
+		return new \WP_Error( 'agents_thread_following_user_required', 'Following requires a signed-in user.', array( 'status' => 403 ) );
+	}
+	$following = $input['following'] ?? null;
+	if ( ! is_bool( $following ) ) {
+		return new \WP_Error( 'agents_thread_following_invalid_input', 'Following must be true or false.', array( 'status' => 400 ) );
+	}
+	$session_id = agents_conversation_sessions_string_value( $input['session_id'] ?? '' );
+	$session    = agents_conversation_sessions_owned_session( $session_id, $context );
+	if ( is_wp_error( $session ) ) {
+		return $session;
+	}
+	$owner   = agents_conversation_sessions_row_owner( $session );
+	$channel = WP_Agent_Channel_Owner_Access::OWNER_TYPE === ( $owner['type'] ?? null ) ? WP_Agent_Channel_Owner_Access::store()?->get_channel( (int) $owner['key'] ) : null;
+	if ( ! $context['store'] instanceof WP_Agent_Table_Conversation_Store || null === $owner || '' !== ( $channel['connector'] ?? null ) || $session['session_id'] === $channel['main_session_id'] ) {
+		return new \WP_Error( 'agents_thread_following_requires_thread', 'Only native channel threads can be followed.', array( 'status' => 400 ) );
+	}
+	if ( ! $context['store']->set_thread_following( agents_conversation_sessions_string_value( $session['session_id'] ), $owner, $context['principal']->acting_user_id, $following ) ) {
+		return new \WP_Error( 'agents_thread_following_failed', 'The conversation store did not update thread following.' );
+	}
+	return array( 'is_following' => $following );
 }
 
 /**
@@ -498,7 +615,7 @@ function agents_search_conversation_sessions( array $input ) {
 			if ( null === $slug ) {
 				return array( 'hits' => array() );
 			}
-			$ids = $channels?->channel_ids() ?? array();
+			$ids = $channels?->channel_ids( $slug ) ?? array();
 		} elseif ( WP_Agent_Execution_Principal::OWNER_TYPE_USER === $owner['type'] ) {
 			$ids = WP_Agent_Channel_Owner_Access::readable_channel_ids( $principal );
 		}
@@ -508,7 +625,7 @@ function agents_search_conversation_sessions( array $input ) {
 				'key'  => (string) $id,
 			);
 		}
-		return array( 'hits' => $store->search_messages_for_owners( $workspace, $owners, $query, $args, $slug ) );
+		return array( 'hits' => $store->search_messages_for_owners( $workspace, $owners, $query, $args, $slug, $principal ) );
 	}
 
 	if ( ! $store instanceof WP_Agent_Table_Conversation_Store && ( isset( $args['connector'] ) || isset( $args['channel_id'] ) ) ) {
@@ -523,14 +640,46 @@ function agents_search_conversation_sessions( array $input ) {
 			$args['agent_slug']       = $slug;
 			$args['exact_agent_slug'] = true;
 		}
-		$hits = $store->search_messages_for_owner( $workspace, $owner, $query, $args );
+		$hits = $store instanceof WP_Agent_Table_Conversation_Store
+			? $store->search_messages_for_owners( $workspace, array( $owner ), $query, $args, null, $context['principal'] )
+			: agents_conversation_search_visible_hits( $store, $store->search_messages_for_owner( $workspace, $owner, $query, $args ), $context['principal'] );
 		return array( 'hits' => null === $slug ? $hits : array_values( array_filter( $hits, static fn( array $hit ): bool => $slug === $hit['agent_slug'] ) ) );
 	}
 	$user_id = (int) $owner['key'];
 	if ( $store instanceof WP_Agent_Searchable_Conversation_Store && WP_Agent_Execution_Principal::OWNER_TYPE_USER === $owner['type'] && $user_id > 0 && (string) $user_id === $owner['key'] ) {
-		return array( 'hits' => $store->search_messages( $workspace, $user_id, $query, $args ) );
+		return array( 'hits' => agents_conversation_search_visible_hits( $store, $store->search_messages( $workspace, $user_id, $query, $args ), $context['principal'] ) );
 	}
 	return new \WP_Error( 'agents_conversation_session_search_unsupported', 'The registered conversation store does not support search for this owner.', array( 'status' => 501 ) );
+}
+
+/**
+ * Custom stores return hits without visibility information. Resolve each hit
+ * against the transcript and fail closed if the item cannot be identified.
+ *
+ * @template T of array{session_id:string,item_id:string}
+ * @param WP_Agent_Conversation_Store $store Search backend.
+ * @param list<T> $hits Ranked hits.
+ * @return list<T>
+ */
+function agents_conversation_search_visible_hits( WP_Agent_Conversation_Store $store, array $hits, WP_Agent_Execution_Principal $viewer ): array {
+	$sessions = array();
+	$visible  = array();
+	foreach ( $hits as $hit ) {
+		$id = $hit['session_id'];
+		if ( ! isset( $sessions[ $id ] ) ) {
+			$row             = $store->get_session( $id );
+			$sessions[ $id ] = array();
+			foreach ( WP_Agent_Transcript_Visibility::project( is_array( $row['messages'] ?? null ) ? $row['messages'] : array(), $viewer ) as $message ) {
+				if ( is_array( $message ) && is_string( $message['id'] ?? null ) ) {
+					$sessions[ $id ][ $message['id'] ] = ! WP_Agent_Transcript_Visibility::details_withheld( $message );
+				}
+			}
+		}
+		if ( ! empty( $sessions[ $id ][ $hit['item_id'] ] ) ) {
+			$visible[] = $hit;
+		}
+	}
+	return $visible;
 }
 
 /** @param array<string,mixed> $input Ability input. */
@@ -550,10 +699,57 @@ function agents_conversation_search_input_with_principal( array $input ): array 
 }
 
 /**
+ * The agents working on a conversation now, and those whose turn comes after.
+ *
+ * @param string              $session_id Conversation the caller may read.
+ * @param array<string,mixed> $input      Canonical input.
+ * @return array{active_agents:list<string>,next_agents:list<string>,activity:list<array{agent:string,run_id:string,label:string}>,waiting_agents:list<array<string,mixed>>}
+ */
+function agents_conversation_session_working_agents( string $session_id, array $input ): array {
+	return agents_conversation_sessions_working_agents( array( $session_id ), $input )[ $session_id ];
+}
+
+/**
+ * @param array<array<string,mixed>> $sessions Readable session rows.
+ * @param array<string,mixed>        $input    Canonical input.
+ * @return list<array<string,mixed>>
+ */
+function agents_conversation_sessions_with_working_agents( array $sessions, array $input ): array {
+	$summaries = array_values( array_map( __NAMESPACE__ . '\\agents_conversation_session_summary', $sessions ) );
+	$agents    = agents_conversation_sessions_working_agents( array_map( __NAMESPACE__ . '\\agents_conversation_sessions_string_value', array_column( $summaries, 'session_id' ) ), $input );
+	foreach ( $summaries as &$session ) {
+		$session = $agents[ agents_conversation_sessions_string_value( $session['session_id'] ) ] + $session;
+	}
+	return $summaries;
+}
+
+/**
+ * @param list<string>        $session_ids Conversations the caller may read.
+ * @param array<string,mixed> $input       Canonical input.
+ * @return array<string,array{active_agents:list<string>,next_agents:list<string>,activity:list<array{agent:string,run_id:string,label:string}>,waiting_agents:list<array<string,mixed>>}> By session ID.
+ */
+function agents_conversation_sessions_working_agents( array $session_ids, array $input ): array {
+	// Like a chat turn, use the site's runs unless the caller names a workspace.
+	$workspace = isset( $input['workspace'] ) ? agents_conversation_sessions_workspace( $input ) : null;
+	try {
+		return WP_Agent_Chat_Run_Control::sessions_agents( $session_ids, $workspace instanceof WP_Agent_Workspace_Scope ? $workspace : null );
+	} catch ( \RuntimeException $error ) {
+		// The run store can't read this workspace. The conversations still can be.
+		return array_fill_keys( $session_ids, array(
+			'active_agents' => array(),
+			'next_agents'   => array(),
+			'waiting_agents' => array(),
+			'activity'      => array(),
+		) );
+	}
+}
+
+/**
  * @param array<string, mixed> $input Ability input.
  * @return array<string, mixed>|\WP_Error
  */
 function agents_get_conversation_session( array $input ) {
+	$input   = agents_conversation_search_input_with_principal( $input );
 	$context = agents_conversation_sessions_context( $input );
 	if ( is_wp_error( $context ) ) {
 		return $context;
@@ -575,7 +771,70 @@ function agents_get_conversation_session( array $input ) {
 	if ( null === $page ) {
 		return new \WP_Error( 'agents_conversation_session_not_found', 'Conversation session not found.', array( 'status' => 404 ) );
 	}
-	return array( 'session' => agents_conversation_session_full( $page + $session ) );
+	$session_id = agents_conversation_sessions_string_value( $session['session_id'] ?? '' );
+	$questions  = null;
+	foreach ( $page['messages'] as &$message ) {
+		if ( ! is_array( $message ) ) {
+			continue;
+		}
+		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+		if ( 'input_required' === ( $message['type'] ?? null ) ) {
+			if ( null !== WP_Agent_Message::input_question( $message ) && null === $questions ) {
+				$transcript = $context['store']->get_session( $session_id );
+				$messages   = is_array( $transcript['messages'] ?? null ) ? $transcript['messages'] : array();
+				$run_scope  = isset( $input['workspace'] ) ? agents_conversation_sessions_workspace( $input ) : null;
+				try {
+					$questions = WP_Agent_Chat_Run_Control::session_questions( $session_id, $messages, $run_scope instanceof WP_Agent_Workspace_Scope ? $run_scope : null );
+				} catch ( \RuntimeException $error ) {
+					// The transcript can still be read if this run store is unavailable.
+					$questions = array();
+				}
+			}
+			$id = agents_conversation_sessions_string_value( $message['id'] ?? '' );
+			unset( $metadata['input_required'] );
+			if ( isset( $questions[ $id ] ) ) {
+				$metadata['input_required'] = $questions[ $id ];
+			} else {
+				$message['type'] = 'text';
+			}
+			if ( 'tool' === ( $message['role'] ?? null ) ) {
+				$message['role'] = 'assistant';
+			}
+			$message['metadata'] = $metadata;
+		}
+		if ( 'user' === ( $message['role'] ?? null ) && is_string( $metadata['_agents_answer_to'] ?? null ) ) {
+			$metadata['answer_to'] = $metadata['_agents_answer_to'];
+			unset( $metadata['_agents_answer_to'] );
+			$message['metadata'] = $metadata;
+		}
+	}
+	unset( $message );
+	$owner = agents_conversation_sessions_row_owner( $session );
+	if ( WP_Agent_Channel_Owner_Access::OWNER_TYPE === ( $owner['type'] ?? null ) ) {
+		$main_id = WP_Agent_Channel_Owner_Access::store()?->main_session_id( (int) $owner['key'] );
+		if ( null !== $main_id && ( $session['session_id'] ?? null ) === $main_id ) {
+			$session['is_main'] = true;
+			if ( $context['store'] instanceof WP_Agent_Table_Conversation_Store ) {
+				$page['messages'] = $context['store']->with_message_threads( $main_id, $page['messages'], $context['principal'] );
+			}
+		}
+	}
+	$principal = $context['principal'];
+	$workspace = agents_conversation_sessions_workspace( $context['input'] );
+	$binding   = WP_Agent_Ability_Dispatcher::current_chat_claim();
+	$scope     = null !== $binding ? $binding['workspace'] : ( isset( $input['workspace'] ) && ! is_wp_error( $workspace ) ? $workspace : null );
+	$claim     = WP_Agent_Chat_Run_Control::transcript_read_claim( $session_id, $binding['run_id'] ?? $input['run_id'] ?? null, $binding['token'] ?? $input['claim_token'] ?? null, $scope );
+	$requester = null !== $claim ? WP_Agent_Transcript_Visibility::requester( $claim, $session ) : null;
+	$run_id    = $claim['run_id'] ?? null;
+	$session   = agents_conversation_session_full( $page + $session, $principal, $context['store'], is_wp_error( $workspace ) ? null : $workspace, $requester, $run_id );
+	if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+		$slug              = WP_Agent_Channel_Owner_Access::principal_agent_slug( $principal );
+		$session['viewer'] = null === $slug ? null : 'agent:' . $slug;
+	} else {
+		$session['viewer'] = $principal->acting_user_id > 0 ? 'user:' . $principal->acting_user_id : null;
+	}
+	$agents = agents_conversation_session_working_agents( agents_conversation_sessions_string_value( $session['session_id'] ), $input );
+	return array( 'session' => $agents + $session );
 }
 
 /**
@@ -608,16 +867,22 @@ function agents_append_conversation_session( array $input ) {
 	$owner      = agents_conversation_sessions_row_owner( $session ) ?? $context['owner'];
 	$slug       = WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] );
 	$trusted    = null !== $slug && ( $session['agent_slug'] ?? null ) === $slug;
+	$site_user  = ! $trusted && $store instanceof WP_Agent_Table_Conversation_Store && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] && WP_Agent_Channel_Owner_Access::is_site_user( $context['principal'] );
 	foreach ( $page as &$item ) {
-		if ( ! is_array( $item['metadata'] ?? null ) ) {
-			continue;
+		if ( is_array( $item['metadata'] ?? null ) ) {
+			unset( $item['metadata']['_agents_send_origin'], $item['metadata']['_agents_sent'], $item['metadata']['origin'], $item['metadata']['sent'] );
+			// Recorder author claims may backfill people, but never grant access to another agent.
+			if ( ! $trusted || ( $item['metadata']['agent_slug'] ?? null ) !== $slug ) {
+				unset( $item['metadata']['agent_slug'] );
+			}
+			if ( ! $trusted ) {
+				unset( $item['metadata']['author_id'], $item['metadata']['author_display_name'], $item['metadata']['author_is_bot'] );
+			}
 		}
-		// Recorder author claims may backfill people, but never grant access to another agent.
-		if ( ! $trusted || ( $item['metadata']['agent_slug'] ?? null ) !== $slug ) {
-			unset( $item['metadata']['agent_slug'] );
-		}
-		if ( ! $trusted ) {
-			unset( $item['metadata']['author_id'], $item['metadata']['author_display_name'], $item['metadata']['author_is_bot'] );
+		if ( $site_user && 'user' === ( $item['role'] ?? null ) ) {
+			$metadata              = is_array( $item['metadata'] ?? null ) ? $item['metadata'] : array();
+			$metadata['author_id'] = (string) $context['principal']->acting_user_id;
+			$item['metadata']      = $metadata;
 		}
 	}
 	unset( $item );
@@ -651,12 +916,28 @@ function agents_create_conversation_session( array $input ) {
 		return $workspace;
 	}
 
+	if ( isset( $input['origin_item_id'] ) ) {
+		if ( true === ( $input['main'] ?? false ) || isset( $input['session_id'] ) ) {
+			return new \WP_Error( 'agents_channel_thread_invalid_input', 'A message thread has a generated ID and is not a main conversation.', array( 'status' => 400 ) );
+		}
+		$parent = agents_conversation_sessions_owned_session( agents_conversation_sessions_string_value( $input['parent_session_id'] ?? '' ), $context );
+		return is_wp_error( $parent ) ? $parent : agents_create_channel_message_thread( $input, $context['store'], $workspace, $parent, $context['principal'] );
+	}
+
+	if ( true === ( $input['main'] ?? false ) ) {
+		return agents_create_channel_main_session( $input, $context['store'], $workspace, $context['owner'], $context['principal'] );
+	}
+
 	$metadata   = agents_conversation_sessions_array_value( $input['metadata'] ?? array() );
 	$in_channel = WP_Agent_Channel_Owner_Access::OWNER_TYPE === $context['owner']['type'];
 	$slug       = $in_channel ? WP_Agent_Channel_Owner_Access::principal_agent_slug( $context['principal'] ) : null;
 	$agent_slug = isset( $input['agent'] ) ? agents_conversation_sessions_string_value( $input['agent'] ) : ( $slug ?? ( $in_channel ? '' : $context['principal']->effective_agent_id ) );
 	if ( null !== $slug && $slug !== $agent_slug ) {
 		return agents_conversation_session_owner_forbidden( $context['owner']['type'] );
+	}
+	$pair = WP_Agent_Channel_Owner_Access::direct_pair_for_owner( $context['owner'] );
+	if ( array() !== $pair && '' !== $agent_slug && ! in_array( 'agent:' . $agent_slug, $pair, true ) ) {
+		return new \WP_Error( 'agents_direct_channel_fixed_members', 'The members of a direct channel and its conversations cannot change.', array( 'status' => 400 ) );
 	}
 	$mode      = isset( $input['context'] ) ? agents_conversation_sessions_string_value( $input['context'] ) : WP_Agent_Execution_Principal::REQUEST_CONTEXT_CHAT;
 	$scope     = agents_conversation_sessions_string_value( $input['scope'] ?? '' );
@@ -667,7 +948,22 @@ function agents_create_conversation_session( array $input ) {
 			return $parent;
 		}
 	}
-	$session_id = agents_conversation_sessions_create_for_owner( $context['store'], $workspace, $context['owner'], $agent_slug, $metadata, $mode, $scope, '' === $parent_id ? null : $parent_id );
+	$parent_id   = '' === $parent_id ? null : $parent_id;
+	$named_id    = agents_conversation_sessions_string_value( $input['session_id'] ?? '' );
+	$follower_id = $in_channel && WP_Agent_Channel_Owner_Access::is_site_user( $context['principal'] ) ? $context['principal']->acting_user_id : 0;
+	if ( '' === $named_id ) {
+		$session_id = agents_conversation_sessions_create_for_owner( $context['store'], $workspace, $context['owner'], $agent_slug, $metadata, $mode, $scope, $parent_id, $follower_id );
+	} elseif ( ! $context['store'] instanceof WP_Agent_Named_Conversation_Store || WP_Agent_Execution_Principal::REQUEST_CONTEXT_CHAT !== $mode ) {
+		return new \WP_Error( 'agents_conversation_session_naming_unsupported', 'The conversation session store cannot create this session under a given ID.', array( 'status' => 501 ) );
+	} else {
+		$session_id = $context['store'] instanceof WP_Agent_Table_Conversation_Store
+			? $context['store']->create_named_session( $named_id, $workspace, $context['owner'], $agent_slug, $metadata, $scope, $parent_id, $follower_id )
+			: $context['store']->create_named_session( $named_id, $workspace, $context['owner'], $agent_slug, $metadata, $scope, $parent_id );
+		if ( '' === $session_id ) {
+			// Says no more than that, since the ID may be someone else's.
+			return new \WP_Error( 'agents_conversation_session_id_taken', 'A conversation session with this ID could not be created.', array( 'status' => 409 ) );
+		}
+	}
 	if ( is_wp_error( $session_id ) ) {
 		return $session_id;
 	}
@@ -677,7 +973,7 @@ function agents_create_conversation_session( array $input ) {
 	}
 
 	$session = $context['store']->get_session( $session_id );
-	return array( 'session' => agents_conversation_session_full( is_array( $session ) ? agents_conversation_sessions_array_value( $session ) : array( 'session_id' => $session_id ) ) );
+	return array( 'session' => agents_conversation_session_full( is_array( $session ) ? agents_conversation_sessions_array_value( $session ) : array( 'session_id' => $session_id ), $context['principal'] ) );
 }
 
 /**
@@ -847,20 +1143,25 @@ function agents_conversation_session_owner_allowed( WP_Agent_Execution_Principal
 		return true;
 	}
 
-	/**
-	 * Filter shared owner access resolvers, keyed by owner type.
-	 *
-	 * @param mixed $resolvers Map of owner types to WP_Agent_Conversation_Owner_Access instances.
-	 */
-	$resolvers = apply_filters( 'agents_api_conversation_owner_access', array() );
-	$resolver  = is_array( $resolvers ) ? $resolvers[ $owner['type'] ] ?? null : null;
-	if ( ! $resolver instanceof WP_Agent_Conversation_Owner_Access || $resolver->owner_type() !== $owner['type'] ) {
+	$resolver = agents_conversation_session_owner_resolver( $owner['type'] );
+	if ( null === $resolver ) {
 		return false;
 	}
 	if ( 'update_title' === $operation && $resolver instanceof WP_Agent_Channel_Owner_Access ) {
 		return $resolver->can_update_title( $principal, $owner, $session );
 	}
 	return 'read' === $operation ? $resolver->can_read( $principal, $owner, $session ) : $resolver->can_append( $principal, $owner, $session );
+}
+
+function agents_conversation_session_owner_resolver( string $type ): ?WP_Agent_Conversation_Owner_Access {
+	/**
+	 * Filter shared owner access resolvers, keyed by owner type.
+	 *
+	 * @param mixed $resolvers Map of owner types to WP_Agent_Conversation_Owner_Access instances.
+	 */
+	$resolvers = apply_filters( 'agents_api_conversation_owner_access', array() );
+	$resolver  = is_array( $resolvers ) ? $resolvers[ $type ] ?? null : null;
+	return $resolver instanceof WP_Agent_Conversation_Owner_Access && $resolver->owner_type() === $type ? $resolver : null;
 }
 
 function agents_conversation_session_owner_forbidden( string $type ): \WP_Error {
@@ -875,7 +1176,10 @@ function agents_conversation_session_owner_forbidden( string $type ): \WP_Error 
  * @param array<string,mixed>           $metadata Session metadata.
  * @return string|\WP_Error
  */
-function agents_conversation_sessions_create_for_owner( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null ) {
+function agents_conversation_sessions_create_for_owner( WP_Agent_Conversation_Store $store, WP_Agent_Workspace_Scope $workspace, array $owner, string $agent_slug = '', array $metadata = array(), string $context = 'chat', string $scope = '', ?string $parent_session_id = null, int $follower_id = 0 ) {
+	if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
+		return $store->create_session_for_owner( $workspace, $owner, $agent_slug, $metadata, $context, $scope, $parent_session_id, $follower_id );
+	}
 	if ( $store instanceof WP_Agent_Principal_Conversation_Store ) {
 		return $store->create_session_for_owner( $workspace, $owner, $agent_slug, $metadata, $context, $scope, $parent_session_id );
 	}
@@ -1105,10 +1409,36 @@ function agents_conversation_session_summary( array $session ): array {
  * @param array<string,mixed> $session Session row.
  * @return array<string,mixed>
  */
-function agents_conversation_session_full( array $session ): array {
-	if ( ! isset( $session['messages'] ) || ! is_array( $session['messages'] ) ) {
-		$session['messages'] = array();
+function agents_conversation_session_full( array $session, ?WP_Agent_Execution_Principal $viewer = null, ?WP_Agent_Conversation_Store $store = null, ?WP_Agent_Workspace_Scope $workspace = null, ?int $requester = null, ?string $claimed_run = null ): array {
+	$references          = array(
+		'_agents_send_origin' => 'origin',
+		'_agents_sent'        => 'sent',
+	);
+	$readable            = array();
+	$session['messages'] = WP_Agent_Transcript_Visibility::project( is_array( $session['messages'] ?? null ) ? $session['messages'] : array(), $viewer, $requester, $claimed_run );
+	foreach ( $session['messages'] as &$message ) {
+		if ( ! is_array( $message ) || ! is_array( $message['metadata'] ?? null ) ) {
+			continue;
+		}
+		foreach ( $references as $private => $public ) {
+			$reference = $message['metadata'][ $private ] ?? null;
+			unset( $message['metadata'][ $private ], $message['metadata'][ $public ] );
+			$id = is_array( $reference ) ? agents_conversation_sessions_string_value( $reference['session_id'] ?? '' ) : '';
+			if ( '' === $id || null === $viewer || null === $store || null === $workspace ) {
+				continue;
+			}
+			if ( ! isset( $readable[ $id ] ) ) {
+				$linked          = $store->get_session( $id, false );
+				$owner           = null === $linked ? null : agents_conversation_sessions_row_owner( $linked );
+				$readable[ $id ] = null !== $linked && null !== $owner && agents_conversation_sessions_session_matches_workspace( $linked, $workspace )
+					&& agents_conversation_session_owner_allowed( $viewer, $owner, 'read', $linked );
+			}
+			if ( $readable[ $id ] ) {
+				$message['metadata'][ $public ] = $reference;
+			}
+		}
 	}
+	unset( $message );
 
 	if ( ! isset( $session['metadata'] ) || ! is_array( $session['metadata'] ) ) {
 		$session['metadata'] = array();
@@ -1171,6 +1501,12 @@ function agents_conversation_sessions_list_input_schema(): array {
 			'session_owner'     => agents_conversation_session_owner_schema(),
 			'limit'             => array( 'type' => 'integer' ),
 			'offset'            => array( 'type' => 'integer' ),
+			'include_main'      => array( 'type' => 'boolean' ),
+			'followed_only'     => array( 'type' => 'boolean' ),
+			'added_only'        => array(
+				'type'        => 'boolean',
+				'description' => 'List conversations the signed-in caller was added to directly, outside channels they can already read.',
+			),
 			'agent'             => array( 'type' => 'string' ),
 			'context'           => array( 'type' => 'string' ),
 			'scope'             => array(
@@ -1239,6 +1575,7 @@ function agents_conversation_sessions_search_output_schema(): array {
 	);
 	$properties['score']    = array( 'type' => 'number' );
 	$required               = array_keys( $properties );
+	$properties['is_main']  = array( 'type' => 'boolean' );
 	$properties['channel']  = array(
 		'type'        => 'object',
 		'description' => 'Channel display information in the ListTasks metadata.channel shape. Omitted for non-channel sessions.',
@@ -1276,10 +1613,29 @@ function agents_conversation_session_owner_schema(): array {
 function agents_conversation_sessions_create_input_schema(): array {
 	$schema = agents_conversation_sessions_list_input_schema();
 	if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) ) {
-		$schema['properties']['metadata'] = array(
+		unset( $schema['properties']['include_main'] );
+		$schema['properties']['main']           = array(
+			'type'        => 'boolean',
+			'description' => 'Return the native channel’s main conversation. Its ID is generated and it has no assigned agent or parent.',
+		);
+		$schema['properties']['metadata']       = array(
 			'type'                 => 'object',
 			'description'          => 'Optional JSON-serializable session metadata. Product-specific fields should live under namespaced keys so the generic session schema remains runtime-neutral.',
 			'additionalProperties' => true,
+		);
+		$schema['properties']['origin_item_id'] = array(
+			'type'        => 'string',
+			'minLength'   => 1,
+			'description' => 'ID of the message in parent_session_id from which to start a thread.',
+		);
+		$schema['properties']['title']          = array(
+			'type'        => 'string',
+			'description' => 'Optional display title for a new message thread.',
+		);
+		$schema['properties']['session_id']     = array(
+			'type'        => 'string',
+			'pattern'     => '^[A-Za-z0-9_.:-]{1,128}$',
+			'description' => 'ID to create the session under. Fails when it is taken. Generated when left out.',
 		);
 	}
 	return $schema;
@@ -1299,14 +1655,26 @@ function agents_conversation_session_id_input_schema(): array {
 }
 
 /** @return array<string,mixed> */
+function agents_thread_following_input_schema(): array {
+	$schema             = agents_conversation_session_id_input_schema();
+	$schema['required'] = array( 'session_id', 'following' );
+	if ( is_array( $schema['properties'] ) ) {
+		$schema['properties']['following'] = array( 'type' => 'boolean' );
+	}
+	return $schema;
+}
+
+/** @return array<string,mixed> */
 function agents_conversation_session_page_input_schema(): array {
 	$schema = agents_conversation_session_id_input_schema();
 	if ( is_array( $schema['properties'] ) ) {
-		$schema['properties']['cursor'] = array(
+		$schema['properties']['run_id']      = array( 'type' => 'string' );
+		$schema['properties']['claim_token'] = array( 'type' => 'string' );
+		$schema['properties']['cursor']      = array(
 			'type'    => 'integer',
 			'minimum' => 0,
 		);
-		$schema['properties']['limit']  = array(
+		$schema['properties']['limit']       = array(
 			'type'    => 'integer',
 			'minimum' => 1,
 			'maximum' => 100,
@@ -1353,26 +1721,35 @@ function agents_conversation_sessions_list_output_schema(): array {
 		'properties' => array(
 			'sessions' => array(
 				'type'  => 'array',
-				'items' => array( 'type' => 'object' ),
+				'items' => array(
+					'type'       => 'object',
+					'properties' => agents_thread_detail_properties(),
+				),
 			),
 		),
 	);
 }
 
-/** @return array<string,mixed> */
-function agents_conversation_session_output_schema(): array {
+/**
+ * @param bool $include_viewer Whether this response identifies the authenticated reader.
+ * @return array<string,mixed>
+ */
+function agents_conversation_session_output_schema( bool $include_viewer = false ): array {
 	return array(
 		'type'       => 'object',
 		'required'   => array( 'session' ),
 		'properties' => array(
-			'session' => agents_conversation_session_row_schema(),
+			'session' => agents_conversation_session_row_schema( $include_viewer ),
 		),
 	);
 }
 
-/** @return array<string,mixed> */
-function agents_conversation_session_row_schema(): array {
-	return array(
+/**
+ * @param bool $include_viewer Whether this response identifies the authenticated reader.
+ * @return array<string,mixed>
+ */
+function agents_conversation_session_row_schema( bool $include_viewer = false ): array {
+	$schema = array(
 		'type'                 => 'object',
 		'description'          => 'Canonical conversation session row. Unknown fields are optional runtime/product extensions; product-specific metadata should be namespaced inside metadata.',
 		'additionalProperties' => true,
@@ -1385,10 +1762,28 @@ function agents_conversation_session_row_schema(): array {
 			'user_id'              => array( 'type' => 'integer' ),
 			'agent_slug'           => array( 'type' => 'string' ),
 			'title'                => array( 'type' => 'string' ),
-			'messages'             => array( 'type' => 'array' ),
+			'messages'             => array(
+				'type'  => 'array',
+				'items' => array(
+					// The table store also preserves legacy, non-object transcript items.
+					'type'       => array( 'object', 'array', 'string', 'number', 'boolean', 'null' ),
+					'properties' => array( 'thread' => agents_message_thread_schema() ),
+				),
+			),
 			'next_cursor'          => array( 'type' => array( 'integer', 'null' ) ),
 			'scope'                => array( 'type' => 'string' ),
 			'parent_session_id'    => array( 'type' => array( 'string', 'null' ) ),
+			'origin_item_id'       => array( 'type' => 'string' ),
+			'is_following'         => array( 'type' => 'boolean' ),
+			'is_main'              => array( 'type' => 'boolean' ),
+			'viewer_access'        => array(
+				'type'        => array( 'object', 'null' ),
+				'description' => 'Whether the signed-in caller can remove themselves as a member. Null for agent tokens. Returned when listing channel conversations.',
+				'properties'  => array(
+					'member'    => array( 'type' => 'string' ),
+					'can_leave' => array( 'type' => 'boolean' ),
+				),
+			),
 			'message_count'        => array( 'type' => array( 'integer', 'null' ) ),
 			'last_activity_at'     => array( 'type' => array( 'string', 'null' ) ),
 			'metadata'             => array(
@@ -1403,8 +1798,49 @@ function agents_conversation_session_row_schema(): array {
 			'updated_at'           => array( 'type' => array( 'string', 'null' ) ),
 			'last_read_at'         => array( 'type' => array( 'string', 'null' ) ),
 			'expires_at'           => array( 'type' => array( 'string', 'null' ) ),
+			'waiting_agents'        => array(
+				'type'  => 'array',
+				'items' => array(
+					'type'       => 'object',
+					'properties' => array(
+						'agent'  => array( 'type' => 'string' ),
+						'wait_id' => array( 'type' => 'string' ),
+						'wake_at' => array( 'type' => 'string' ),
+						'reason' => array( 'type' => array( 'string', 'null' ) ),
+					),
+				),
+			),
+			'activity'             => array(
+				'type'  => 'array',
+				'items' => array(
+					'type'       => 'object',
+					'properties' => array(
+						'agent'  => array( 'type' => 'string' ),
+						'run_id' => array( 'type' => 'string' ),
+						'label'  => array( 'type' => 'string' ),
+					),
+				),
+			),
+			'active_agents'        => array(
+				'type'        => 'array',
+				'items'       => array( 'type' => 'string' ),
+				'description' => 'Slugs of the agents working on a turn in this conversation now.',
+			),
+			'next_agents'          => array(
+				'type'        => 'array',
+				'items'       => array( 'type' => 'string' ),
+				'description' => 'Slugs of the agents whose turn comes after the active ones, in order.',
+			),
 		),
 	);
+	if ( $include_viewer ) {
+		$schema['required']             = array( 'viewer' );
+		$schema['properties']['viewer'] = array(
+			'type'        => array( 'string', 'null' ),
+			'description' => 'Authenticated reader as agent:<slug> or user:<id>, or null when neither identity is available.',
+		);
+	}
+	return $schema;
 }
 
 function agents_conversation_sessions_int_value( mixed $value ): int {

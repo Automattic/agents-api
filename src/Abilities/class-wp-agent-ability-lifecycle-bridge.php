@@ -12,6 +12,7 @@ use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action;
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Receipt;
 use AgentsAPI\AI\Approvals\WP_Agent_Pending_Action_Store;
 use AgentsAPI\AI\Approvals\WP_Agent_Table_Pending_Action_Store;
+use function AgentsAPI\AI\Approvals\agents_maybe_approve_pending_action;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -158,6 +159,9 @@ class WP_Agent_Ability_Lifecycle_Bridge {
 	 * action's `apply_input`, which an array decision may leave out to use the
 	 * call's input. {@see self::run_approved()} lets that call through here.
 	 *
+	 * When the person the call is for has actions approved for them, the call runs right away and
+	 * its result is returned. See `agents_maybe_approve_pending_action()`.
+	 *
 	 * Sentinel pass-through is honored: when another consumer already
 	 * short-circuited the filter (so `$pre` is not a `WP_Filter_Sentinel`), the
 	 * bridge returns `$pre` untouched so stacked consumers can coexist.
@@ -166,7 +170,7 @@ class WP_Agent_Ability_Lifecycle_Bridge {
 	 * @param string $ability_name Ability name.
 	 * @param mixed  $input        Raw input passed to execute().
 	 * @param object $ability      `WP_Ability` instance.
-	 * @return mixed Original `$pre`, the approval_required envelope, or a WP_Error when the action was not saved.
+	 * @return mixed Original `$pre`, the approval_required envelope, the result of an automatically approved call, or a WP_Error when the action was not saved.
 	 */
 	public static function gate_pre_execute( $pre, string $ability_name, $input, $ability ) {
 		if ( ! ( $pre instanceof \WP_Filter_Sentinel ) ) {
@@ -205,6 +209,11 @@ class WP_Agent_Ability_Lifecycle_Bridge {
 		}
 		if ( ! $saved ) {
 			return new \WP_Error( 'agents_approval_not_saved', 'This call needs approval, but the pending action could not be saved. It was not run.', array( 'status' => 500 ) );
+		}
+
+		$approved = agents_maybe_approve_pending_action( $pending );
+		if ( null !== $approved ) {
+			return $approved['result'];
 		}
 
 		// A host that hands the bridge a raw decision array may attach the

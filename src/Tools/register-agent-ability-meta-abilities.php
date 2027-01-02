@@ -168,6 +168,7 @@ function agents_ability_call_is_excluded( string $name ): bool {
 			'agents/list-pending-actions',
 			'agents/get-pending-action',
 			'agents/resolve-pending-action',
+			'agents/set-approval-mode',
 		),
 		true
 	);

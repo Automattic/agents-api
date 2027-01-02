@@ -390,6 +390,9 @@ smoke_assert( 'channel', $rich_ability->calls[0]['client_context']['room_kind'] 
 smoke_assert( 'bridge', $rich_ability->calls[0]['client_context']['source'] ?? null, 'rich_payload_source_overridden', $failures, $passes );
 smoke_assert( 'test-connector', $rich_ability->calls[0]['client_context']['connector_id'] ?? null, 'rich_payload_connector_id', $failures, $passes );
 
+$rich->handle( array( 'text' => '', 'attachments' => array( 'https://example.com/img.jpg' ) ) );
+smoke_assert( array( '', array( array( 'url' => 'https://example.com/img.jpg' ) ) ), array( $rich_ability->calls[1]['message'] ?? null, $rich_ability->calls[1]['attachments'] ?? null ), 'connector_dispatches_attachment_only_turn', $failures, $passes );
+
 // 1c. Connectors with custom session keys keep that override path.
 class Custom_Key_Connector extends Test_Connector {
 	protected function session_storage_key(): string {

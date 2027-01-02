@@ -30,13 +30,39 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		if ( null === $channel ) {
 			return false;
 		}
+		return self::can_read_channel(
+			$principal,
+			$channel,
+			$session,
+			static fn (): bool => self::is_participant( $store, $channel, $id, $principal ),
+			static fn (): bool => WP_Agent_Conversation_Sessions::has_user_member( $principal, $owner, agents_conversation_sessions_string_value( $session['session_id'] ?? '' ) ),
+			static fn (): bool => isset( ( new WP_Agent_Conversation_Member_Store() )->local_members( 'channel', $owner['key'] )[ 'user:' . $principal->acting_user_id ] )
+		);
+	}
+
+	/**
+	 * Apply the same read rules with either lazy lookups or batch-loaded data.
+	 *
+	 * @param array<string,mixed> $channel Channel row.
+	 * @param array<string,mixed>|null $session Session summary.
+	 * @param callable():bool $participant Observed participant lookup.
+	 * @param callable():bool $member Resolved membership lookup.
+	 * @param callable():bool $direct_member Local direct-channel membership lookup.
+	 */
+	public static function can_read_channel( WP_Agent_Execution_Principal $principal, array $channel, ?array $session, callable $participant, callable $member, callable $direct_member ): bool {
+		$pair = WP_Agent_Channel_Store::direct_pair( $channel );
+		if ( array() !== $pair ) {
+			if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
+				return in_array( 'agent:' . self::principal_agent_slug( $principal ), $pair, true );
+			}
+			return in_array( 'user:' . $principal->acting_user_id, $pair, true ) && self::is_site_user( $principal ) && $direct_member();
+		}
 		if ( WP_Agent_Execution_Principal::AUTH_SOURCE_AGENT_TOKEN === $principal->auth_source ) {
 			$slug = self::principal_agent_slug( $principal );
 			return null !== $slug && ( null === $session || in_array( $slug, WP_Agent_Conversation_Sessions::participating_agents( $session ), true ) );
 		}
 		return ( WP_Agent_Channel_Store::VISIBILITY_SITE === ( $channel['visibility'] ?? null ) && '' === ( $channel['connector'] ?? null ) && self::is_team_member( $principal ) )
-			|| self::is_participant( $store, $channel, $id, $principal )
-			|| WP_Agent_Conversation_Sessions::has_user_member( $principal, $owner, agents_conversation_sessions_string_value( $session['session_id'] ?? '' ) );
+			|| $participant() || $member();
 	}
 
 	/**
@@ -52,7 +78,7 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 		$store   = self::store();
 		$id      = (int) $owner['key'];
 		$channel = $id > 0 && (string) $id === $owner['key'] ? $store?->get_channel( $id ) : null;
-		return null !== $store && null !== $channel && self::is_participant( $store, $channel, $id, $principal );
+		return null !== $store && null !== $channel && array() === WP_Agent_Channel_Store::direct_pair( $channel ) && self::is_participant( $store, $channel, $id, $principal );
 	}
 
 	/**
@@ -76,7 +102,16 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 			$member     = $members->channel_ids_for_member( 'user:' . $principal->acting_user_id );
 			$candidates = array_diff( array_unique( array_merge( $member, $store->child_channel_ids( $member ) ) ), $ids );
 			$access     = new self();
+			$rows       = $store->channel_rows_with_parents( array_values( $candidates ) );
+			$site_user  = self::is_site_user( $principal );
 			foreach ( $candidates as $id ) {
+				$pair = WP_Agent_Channel_Store::direct_pair( $rows[ $id ] ?? null );
+				if ( array() !== $pair ) {
+					if ( $site_user && in_array( $id, $member, true ) && in_array( 'user:' . $principal->acting_user_id, $pair, true ) ) {
+						$ids[] = $id;
+					}
+					continue;
+				}
 				$owner = array(
 					'type' => self::OWNER_TYPE,
 					'key'  => (string) $id,
@@ -116,6 +151,37 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 	}
 
 	/**
+	 * Find team members on this site in bounded batches. The capability query finds
+	 * candidates; user_can() applies role overrides and the edit_posts fallback.
+	 *
+	 * @return \Generator<int,int>
+	 */
+	public static function team_user_ids(): \Generator {
+		$batch_size = 100;
+		for ( $offset = 0; ; $offset += $batch_size ) {
+			$ids = get_users( array(
+				'capability__in' => array( 'edit_posts', self::TEAM_CAPABILITY ),
+				'fields'         => 'ID',
+				'orderby'        => array(
+					'display_name' => 'ASC',
+					'ID'           => 'ASC',
+				),
+				'number'         => $batch_size,
+				'offset'         => $offset,
+			) );
+			foreach ( $ids as $id ) {
+				$id = agents_conversation_sessions_int_value( $id );
+				if ( $id > 0 && user_can( $id, 'read' ) && user_can( $id, self::TEAM_CAPABILITY ) ) {
+					yield $id;
+				}
+			}
+			if ( count( $ids ) < $batch_size ) {
+				return;
+			}
+		}
+	}
+
+	/**
 	 * People who can edit posts are on the team unless the capability is set for them explicitly.
 	 *
 	 * @param array<string,bool> $allcaps Capabilities the user has.
@@ -138,6 +204,14 @@ final class WP_Agent_Channel_Owner_Access implements WP_Agent_Conversation_Owner
 			return null !== $slug && ( $session['agent_slug'] ?? null ) === $slug && $this->can_read( $principal, $owner );
 		}
 		return $this->can_read( $principal, $owner, $session );
+	}
+
+	/**
+	 * @param array{type:string,key:string} $owner Canonical owner.
+	 * @return list<string>
+	 */
+	public static function direct_pair_for_owner( array $owner ): array {
+		return self::OWNER_TYPE === $owner['type'] ? WP_Agent_Channel_Store::direct_pair( self::store()?->get_channel( (int) $owner['key'] ) ) : array();
 	}
 
 	public static function store(): ?WP_Agent_Channel_Store {

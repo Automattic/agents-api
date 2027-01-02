@@ -57,7 +57,10 @@
       "php tests/default-access-store-smoke.php",
       "php tests/agents-conversation-session-abilities-smoke.php",
       "php tests/agents-channel-abilities-smoke.php",
+      "php tests/agents-organization-abilities-smoke.php",
+      "php tests/agents-send-message-smoke.php",
       "php tests/agents-invite-abilities-smoke.php",
+      "php tests/agents-upload-file-ability-smoke.php",
       "php tests/response-router-smoke.php",
       "php tests/conversation-session-authz-smoke.php",
       "php tests/conversation-session-store-contract-smoke.php",
@@ -160,6 +163,7 @@
       "php tests/workflow-branch-concurrency-gate-smoke.php",
       "php tests/action-scheduler-runner-policy-smoke.php",
       "php tests/action-scheduler-runner-features-smoke.php",
+      "php tests/action-scheduler-claim-recovery-smoke.php",
       "php tests/workflow-scoped-drain-smoke.php",
       "php tests/workflow-run-awaiter-smoke.php",
       "php tests/workflow-request-controller-smoke.php",
@@ -175,6 +179,7 @@
       "php tests/workflow-lifecycle-smoke.php",
       "php tests/agents-workflow-ability-smoke.php",
       "php tests/routine-smoke.php",
+      "php tests/routine-cron-smoke.php",
       "php tests/routines-durability-smoke.php",
       "php tests/routine-ability-target-smoke.php",
       "php tests/routines-backend-contract-smoke.php",
@@ -189,6 +194,7 @@
   },
   "require-dev": {
     "phpstan/phpstan": "^2.0",
-    "szepeviktor/phpstan-wordpress": "^2.0"
+    "szepeviktor/phpstan-wordpress": "^2.0",
+    "woocommerce/action-scheduler": "^4.0"
   }
 }

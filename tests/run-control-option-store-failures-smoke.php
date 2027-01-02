@@ -124,6 +124,18 @@ $store->save_state( 'unchanged', $state ); $store->save_state( 'unchanged', $sta
 option_store_assert( $state === $store->get_state( 'unchanged' ), 'unchanged update_option false is preserved as a successful no-op' );
 
 list( $db, $store ) = option_store_fixture();
+$store->mutate_state( 'activity', 'option_store_mutation' );
+$db->fail_next( 'state_write' );
+$unchanged = $store->mutate_state( 'activity', 'option_store_mutation' );
+try {
+	$store->mutate_state( 'different-activity', 'option_store_mutation' );
+	$skipped_write = false;
+} catch ( WP_Agent_Run_Control_Store_Exception $error ) {
+	$skipped_write = true;
+}
+option_store_assert( 'stored' === $unchanged && $skipped_write, 'an unchanged atomic mutation skips the state write' );
+
+list( $db, $store ) = option_store_fixture();
 $db->veto_option_write = true;
 $store->save_state( 'vetoed', $state );
 option_store_assert( array() === $db->api_options, 'intentional update_option veto is not classified as a temporary database outage' );

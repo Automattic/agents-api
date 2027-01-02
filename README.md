@@ -34,6 +34,7 @@ Agents API sits between tool/action discovery and product-specific automation. I
 - Opt-in mediated tool result truncation for oversized transcript payloads.
 - Opt-in between-turn interrupt sources for cancel, redirect, or additional instruction messages.
 - Canonical chat run-control contracts for run IDs, run status, best-effort cancellation, and queued messages.
+- Runtime-bound `agents/send-message` and [`agents/list-send-targets`](docs/default-stores-companion.md#discover-where-an-agent-can-send) abilities for native channels and threads.
 - Canonical ability discovery and dispatch meta-abilities for large tool surfaces.
 - Agent package and package-artifact contracts.
 - Shared `wp_guideline` / `wp_guideline_type` storage substrate polyfill when Core/Gutenberg do not provide it.
@@ -390,6 +391,10 @@ authenticates only REST requests under `/agents-api/v1/agent/` and
 decides access. All other REST routes (including the abilities listing and other
 ability namespaces) and XML-RPC reject it with a 401. It is listed and revocable
 in the user's profile like any application password.
+
+Clients can call [`agents/upload-file`](docs/external-clients.md#upload-a-conversation-file)
+with a signed-in user's `upload_files` permission. It saves to the Media Library;
+anyone with the returned URL can access the file.
 
 The route speaks A2A 1.0 (spec v1.0.1) when the request sends
 `A2A-Version: 1.0`: `SendMessage`, `SendStreamingMessage`, `GetTask`,

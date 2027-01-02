@@ -7,6 +7,14 @@
 
 namespace AgentsAPI\AI;
 
+use WordPress\AiClient\Files\DTO\File;
+use WordPress\AiClient\Messages\DTO\MessagePart;
+use WordPress\AiClient\Messages\Enums\ModalityEnum;
+use WordPress\AiClient\Providers\Models\DTO\ModelMetadata;
+use WordPress\AiClient\Providers\Models\DTO\ModelRequirements;
+use WordPress\AiClient\Providers\Models\DTO\RequiredOption;
+use WordPress\AiClient\Providers\Models\Enums\OptionEnum;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -35,7 +43,7 @@ defined( 'ABSPATH' ) || exit;
  * replacing the dispatch, extraction, or normalization the adapter provides.
  *
  * Dispatch is the second consumer-variable concern. A consumer that needs an
- * authenticated, transport-tuned, cached, model-config-aware, or vision-capable
+ * authenticated, transport-tuned, cached, or model-config-aware
  * request cannot influence the bare builder this adapter constructs by default.
  * For that case the adapter exposes a second injectable "dispatch provider"
  * strategy, symmetric with the prompt-input one. An explicitly injected
@@ -118,6 +126,13 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 	 */
 	private const DEFAULT_RETRY_MAX_DELAY = 60.0;
 
+	private const MAX_FILES           = 4;
+	private const MAX_FILE_BYTES      = 5 * 1024 * 1024;
+	private const MAX_TEXT_FILE_BYTES = 32 * 1024;
+
+	/** @var array<mixed> Attachments from the live chat input, never put on the transcript. */
+	private array $live_attachments;
+
 	/** @var string Provider identifier passed to the wp-ai-client builder. */
 	private string $provider_id;
 
@@ -162,6 +177,7 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 	 *                                              overrides usleep, mainly for tests),
 	 *                                              `retry_randomizer` (callable(): float in [0,1);
 	 *                                              overrides the jitter source, mainly for tests),
+	 *                                              `live_attachments` (array; first turn only),
 	 *                                              `prompt_input_provider` (callable),
 	 *                                              `dispatch_provider` (callable). Only keys
 	 *                                              the wp-ai-client builder supports are wired.
@@ -175,7 +191,9 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 		$dispatch_provider     = $options['dispatch_provider'] ?? null;
 		$sleeper               = $options['retry_sleeper'] ?? null;
 		$randomizer            = $options['retry_randomizer'] ?? null;
-		unset( $options['prompt_input_provider'], $options['dispatch_provider'], $options['retry_sleeper'], $options['retry_randomizer'] );
+
+		$this->live_attachments = is_array( $options['live_attachments'] ?? null ) ? $options['live_attachments'] : array();
+		unset( $options['live_attachments'], $options['prompt_input_provider'], $options['dispatch_provider'], $options['retry_sleeper'], $options['retry_randomizer'] );
 		$this->options = $options;
 
 		$this->prompt_input_provider = is_callable( $prompt_input_provider ) ? $prompt_input_provider : null;
@@ -262,7 +280,8 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 		$provider_id = $this->resolve_provider_id( $request );
 		$model_id    = $this->resolve_model_id( $request );
 
-		$prompt_context        = self::split_prompt_context( $messages );
+		$attachment_parts      = $this->attachment_parts( $messages, $request->context(), $provider_id, $model_id );
+		$prompt_context        = self::split_prompt_context( $messages, $attachment_parts );
 		$function_declarations = self::function_declarations( $request->toolDeclarations() );
 
 		$dispatcher        = $this->resolve_dispatch_provider( $request, $provider_id, $model_id );
@@ -1054,10 +1073,11 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 	 * `with_history()`. The latest user message becomes the current prompt; all
 	 * other messages become history.
 	 *
-	 * @param array<int, mixed> $messages Canonical messages.
+	 * @param array<int, mixed>             $messages Canonical messages.
+	 * @param array<int, list<MessagePart>> $attachments File parts and notices by message index.
 	 * @return array{prompt_parts:array<int,object>,history:array<int,object>}
 	 */
-	private static function split_prompt_context( array $messages ): array {
+	private static function split_prompt_context( array $messages, array $attachments ): array {
 		$prompt_index = null;
 		$prompt_parts = array();
 
@@ -1070,7 +1090,7 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 				continue;
 			}
 
-			$candidate_parts = self::message_parts( $message );
+			$candidate_parts = array_merge( self::message_parts( $message ), $attachments[ $index ] ?? array() );
 			if ( ! empty( $candidate_parts ) ) {
 				$prompt_index = $index;
 				$prompt_parts = $candidate_parts;
@@ -1083,7 +1103,7 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 				continue;
 			}
 
-			$history_message = self::history_message( $message );
+			$history_message = self::history_message( $message, $attachments[ $index ] ?? array() );
 			if ( null !== $history_message ) {
 				$history[] = $history_message;
 			}
@@ -1098,12 +1118,13 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 	/**
 	 * Convert a canonical message envelope into a wp-ai-client history Message DTO.
 	 *
-	 * @param array<mixed> $message Canonical message envelope.
+	 * @param array<mixed>      $message     Canonical message envelope.
+	 * @param list<MessagePart> $attachments File parts and notices.
 	 * @return object|null wp-ai-client Message DTO, or null when unmappable.
 	 */
-	private static function history_message( array $message ): ?object {
+	private static function history_message( array $message, array $attachments ): ?object {
 		$role  = is_string( $message['role'] ?? null ) ? $message['role'] : '';
-		$parts = self::message_parts( $message );
+		$parts = array_merge( self::message_parts( $message ), $attachments );
 		if ( empty( $parts ) ) {
 			return null;
 		}
@@ -1117,6 +1138,202 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 		}
 
 		return null;
+	}
+
+	/**
+	 * Allocate the file budget newest first, while keeping messages in transcript order.
+	 *
+	 * @param array<int, array<string,mixed>> $messages    Canonical messages.
+	 * @param array<string,mixed>             $context     Provider turn context.
+	 * @param string                          $provider_id Resolved provider.
+	 * @param string                          $model_id    Resolved model.
+	 * @return array<int, list<MessagePart>>
+	 */
+	private function attachment_parts( array $messages, array $context, string $provider_id, string $model_id ): array {
+		if ( ! class_exists( MessagePart::class ) ) {
+			return array();
+		}
+
+		$principal  = $context['principal'] ?? null;
+		$user_id    = $principal instanceof WP_Agent_Execution_Principal ? $principal->acting_user_id : ( is_array( $principal ) ? ( $principal['acting_user_id'] ?? 0 ) : 0 );
+		$user_id    = ( null === $principal && function_exists( 'get_current_user_id' ) ) ? get_current_user_id() : ( is_numeric( $user_id ) ? (int) $user_id : 0 );
+		$live       = 1 === ( $context['turn'] ?? 1 ) ? $this->live_attachments : array();
+		$remaining  = self::MAX_FILES;
+		$result     = array();
+		$metadata   = null;
+		$checked    = false;
+		$modalities = array();
+		$supports   = function ( ModalityEnum $modality ) use ( &$metadata, &$checked, &$modalities, $provider_id, $model_id ): bool {
+			if ( ! $checked ) {
+				$checked = true;
+				if ( '' !== $provider_id && '' !== $model_id && class_exists( ModelRequirements::class ) ) {
+					$metadata = $this->resolve_model_interface( $provider_id, $model_id )->metadata();
+				}
+			}
+			if ( ! $metadata instanceof ModelMetadata ) {
+				return false;
+			}
+			// The SDK reports supported combinations, not independent flags.
+			$candidate    = $modalities + array( $modality->value => $modality );
+			$requirements = new ModelRequirements( array(), array( new RequiredOption( OptionEnum::inputModalities(), array( ModalityEnum::text(), ...array_values( $candidate ) ) ) ) );
+			if ( ! $requirements->areMetBy( $metadata ) ) {
+				return false;
+			}
+			$modalities = $candidate;
+			return true;
+		};
+
+		foreach ( array_reverse( $messages, true ) as $index => $message ) {
+			if ( 'user' !== ( $message['role'] ?? '' ) ) {
+				continue;
+			}
+			$files   = array() !== $live ? $live : WP_Agent_Message::url_attachments( $message['attachments'] ?? null );
+			$live    = array();
+			$markers = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+			if ( array() === $files && true === ( $markers['_agents_attachment_only'] ?? false ) ) {
+				// A prior inline-only message has no saved file reference.
+				$files = array( array() );
+			}
+			foreach ( array_reverse( $files ) as $file ) {
+				$file = is_array( $file ) ? $file : array();
+				$part = null;
+				if ( $remaining > 0 ) {
+					--$remaining;
+					$part = self::read_attachment( $file, $user_id, $supports );
+				}
+				if ( null === $part ) {
+					$part = new MessagePart( 'Could not read attachment: ' . self::attachment_label( $file ) );
+				}
+				$result[ $index ][] = $part;
+			}
+			if ( isset( $result[ $index ] ) ) {
+				$result[ $index ] = array_reverse( $result[ $index ] );
+			}
+		}
+		return $result;
+	}
+
+	/**
+	 * Render an attachment label without ever including inline data.
+	 *
+	 * @param array<mixed> $file Attachment fields.
+	 */
+	private static function attachment_label( array $file ): string {
+		$url  = self::attachment_field( WP_Agent_Message::url_attachments( array( $file ) )[0] ?? array(), 'uri', 'url' );
+		$name = self::attachment_field( $file, 'name', 'filename' );
+		$mime = self::attachment_field( $file, 'mimeType', 'mediaType', 'mime', 'mime_type', 'type' );
+		if ( '' === $name && '' !== $url ) {
+			$name = basename( (string) wp_parse_url( $url, PHP_URL_PATH ) );
+		}
+		return sprintf( '%s (%s; %s)', '' !== $name ? $name : 'unnamed file', '' !== $mime ? $mime : 'unknown type', '' !== $url ? $url : 'no URL' );
+	}
+
+	/**
+	 * @param array<mixed> $file Attachment fields.
+	 * @param string       ...$keys Field aliases in precedence order.
+	 */
+	private static function attachment_field( array $file, string ...$keys ): string {
+		foreach ( $keys as $key ) {
+			if ( is_string( $file[ $key ] ?? null ) && '' !== $file[ $key ] ) {
+				return $file[ $key ];
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Convert an authorized, bounded file to a text or SDK file part.
+	 *
+	 * @param array<mixed>               $file     Attachment fields, enriched with the local MIME type after authentication.
+	 * @param int                        $user_id  Acting person, not the agent or session owner.
+	 * @param callable(ModalityEnum):bool $supports Supports this input alongside parts already selected.
+	 */
+	private static function read_attachment( array &$file, int $user_id, callable $supports ): ?MessagePart {
+		$url  = self::attachment_field( $file, 'uri', 'url' );
+		$mime = self::attachment_field( $file, 'mimeType', 'mediaType', 'mime', 'mime_type', 'type' );
+		$path = '';
+		if ( '' !== $url ) {
+			$id = $user_id > 0 ? self::resolve_attachment_id( $url ) : 0;
+			if ( ! $id || 'attachment' !== get_post_type( $id ) || ! user_can( $user_id, 'read_post', $id ) ) {
+				return null;
+			}
+			$parent = wp_get_post_parent_id( $id );
+			if ( post_password_required( $id ) || ( $parent && ( ! user_can( $user_id, 'read_post', $parent ) || post_password_required( $parent ) ) ) ) {
+				return null;
+			}
+			$mime = (string) get_post_mime_type( $id );
+			if ( '' !== $mime ) {
+				$file['mimeType'] = $mime;
+			}
+			$path = (string) get_attached_file( $id, true );
+		}
+
+		$mime    = strtolower( trim( explode( ';', $mime, 2 )[0] ) );
+		$is_text = in_array( $mime, array( 'text/plain', 'text/markdown', 'text/csv', 'application/json' ), true );
+		$limit   = $is_text ? self::MAX_TEXT_FILE_BYTES : self::MAX_FILE_BYTES;
+		if ( ! $is_text && ! str_starts_with( $mime, 'image/' ) && 'application/pdf' !== $mime ) {
+			return null;
+		}
+
+		if ( '' !== $url ) {
+			$uploads = wp_get_upload_dir();
+			$root    = is_string( $uploads['basedir'] ?? null ) ? realpath( $uploads['basedir'] ) : false;
+			$local   = '' !== $path && ! str_contains( $path, '://' ) && ! str_contains( $path, "\0" ) ? realpath( $path ) : false;
+			if ( false === $root || false === $local || ! str_starts_with( $local, $root . DIRECTORY_SEPARATOR ) || ! is_file( $local ) || ! is_readable( $local ) ) {
+				return null;
+			}
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPress.PHP.NoSilencedErrors.Discouraged -- Bounded read of an authorized local upload; a disappearing file is an unavailable attachment.
+			$data = @file_get_contents( $local, false, null, 0, $limit + 1 );
+		} else {
+			$encoded = $file['bytes'] ?? null;
+			if ( ! is_string( $encoded ) || strlen( $encoded ) > 4 * (int) ceil( $limit / 3 ) ) {
+				return null;
+			}
+			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- A2A inline attachments use base64 on the wire.
+			$data = base64_decode( $encoded, true );
+		}
+		if ( false === $data || strlen( $data ) > $limit ) {
+			return null;
+		}
+		if ( $is_text ) {
+			return preg_match( '//u', $data ) && ! str_contains( $data, "\0" ) ? new MessagePart( 'Attachment: ' . self::attachment_label( $file ) . "\n" . $data ) : null;
+		}
+
+		try {
+			if ( ! class_exists( File::class ) || ! class_exists( ModalityEnum::class ) ) {
+				return null;
+			}
+			// Use a data URI so even older SDK releases never treat the bytes as a local path.
+			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- The SDK's inline file format requires base64.
+			$dto = new File( 'data:application/octet-stream;base64,' . base64_encode( $data ), $mime );
+			return $supports( 'application/pdf' === $mime ? ModalityEnum::document() : ModalityEnum::image() ) ? new MessagePart( $dto ) : null;
+		} catch ( \Exception $error ) {
+			unset( $error );
+			return null;
+		}
+	}
+
+	/**
+	 * Resolve only registered attachment URLs, including originals of scaled images.
+	 *
+	 * @param string $url Attachment reference.
+	 */
+	private static function resolve_attachment_id( string $url ): int {
+		$refs = WP_Agent_Message::url_attachments( array( array( 'url' => $url ) ) );
+		if ( array() === $refs || ! function_exists( 'attachment_url_to_postid' ) ) {
+			return 0;
+		}
+		$url = explode( '?', explode( '#', $url, 2 )[0], 2 )[0];
+		$id  = attachment_url_to_postid( $url );
+		if ( ! $id && preg_match( '~\.(?:jpe?g|png|gif|webp|avif|heic)$~i', $url ) ) {
+			$scaled = (string) preg_replace( '~(\.[^.]+)$~', '-scaled$1', $url );
+			$id     = attachment_url_to_postid( $scaled );
+			$meta   = $id ? get_post_meta( $id, '_wp_attachment_metadata', true ) : false;
+			if ( ! is_array( $meta ) || ( $meta['original_image'] ?? null ) !== basename( $url ) ) {
+				return 0;
+			}
+		}
+		return $id;
 	}
 
 	/**
@@ -1166,6 +1383,10 @@ class WP_Agent_Default_Provider_Turn_Adapter implements WP_Agent_Provider_Turn_A
 		}
 
 		if ( WP_Agent_Message::TYPE_TOOL_RESULT === $type ) {
+			if ( true === ( $metadata['details_withheld'] ?? null ) ) {
+				// Without this the model could take the missing output for an empty result.
+				$payload['notice'] = 'The output is private to the person who asked for this step.';
+			}
 			$tool_name = is_string( $payload['tool_name'] ?? null ) ? $payload['tool_name'] : '';
 			$call_id   = self::tool_call_id( $metadata, $payload );
 			if ( ( '' === $tool_name && '' === $call_id ) || ! class_exists( \WordPress\AiClient\Tools\DTO\FunctionResponse::class ) ) {

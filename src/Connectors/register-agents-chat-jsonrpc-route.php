@@ -13,6 +13,8 @@
 namespace AgentsAPI\AI\Connectors;
 
 use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
+use AgentsAPI\AI\WP_Agent_Message;
+use function AgentsAPI\Core\Database\Chat\agents_conversation_session_working_agents;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -326,6 +328,22 @@ function agents_chat_jsonrpc_handle( \WP_REST_Request $request, ?callable $write
 	if ( $v1 && ! is_wp_error( $input ) ) {
 		$input = agents_chat_jsonrpc_task_reference( $input, $params, $scope );
 	}
+	if ( ! is_wp_error( $input ) && isset( $input['question_id'] ) ) {
+		$result = agents_chat_jsonrpc_queue_answer( $input, $scope );
+		if ( is_wp_error( $result ) ) {
+			return rest_ensure_response( agents_chat_jsonrpc_wp_error_frame( $rpc_id, $result, AGENTS_CHAT_JSONRPC_ERR_INVALID_PARAMS ) );
+		}
+		if ( 'stream' === $operation ) {
+			$send = agents_chat_jsonrpc_stream_sender( $rpc_id, $write ?? agents_chat_jsonrpc_stream_writer(), $version );
+			$send( $result );
+			$snapshot = agents_a2a_get_task( $result['id'], $scope );
+			if ( null !== $snapshot ) {
+				agents_a2a_stream_status( $snapshot['id'], $snapshot['contextId'], $snapshot, $scope, $send );
+			}
+			return null;
+		}
+		return new \WP_REST_Response( agents_chat_jsonrpc_result_frame( $rpc_id, $result, array(), $version ), 202 );
+	}
 	if ( ! is_wp_error( $input ) ) {
 		$input = agents_a2a_prepare_turn( $input );
 	}
@@ -356,8 +374,8 @@ function agents_chat_jsonrpc_handle( \WP_REST_Request $request, ?callable $write
  * Resolve an A2A 1.0 `message.taskId` reference (spec §3.4.3).
  *
  * The referenced task must exist for this principal and agent, match any
- * `message.contextId`, and not be terminal. Its context continues; the turn
- * runs as a new task in that context.
+ * `message.contextId`, and not be terminal. Interactive questions route to
+ * the existing run; other messages continue the context as a new task.
  *
  * @param array<string,mixed> $input  Canonical chat input.
  * @param array<mixed>        $params SendMessageRequest params.
@@ -379,12 +397,57 @@ function agents_chat_jsonrpc_task_reference( array $input, array $params, array 
 	if ( null !== $context_id && $context_id !== $task['contextId'] ) {
 		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'message.contextId does not match the referenced task.' );
 	}
+	$input['session_id'] = $task['contextId'];
+	$metadata            = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
+	$answer_to           = $metadata['answer_to'] ?? null;
+	$status_metadata     = (array) ( $task['status']['message']['metadata'] ?? array() );
+	$approval_pending    = 'input-required' === $task['status']['state'] && ! isset( $status_metadata['input_required'] );
+	foreach ( $approval_pending && null === $answer_to ? array() : array_reverse( $task['history'] ?? array() ) as $item ) {
+		$details  = (array) ( $item['metadata'] ?? array() );
+		$question = $details['input_required'] ?? null;
+		if ( ! is_array( $question ) ) {
+			continue;
+		}
+		if ( 'open' !== $question['state'] || ( null !== $answer_to && $answer_to !== $item['messageId'] ) ) {
+			return WP_Agent_Chat_Run_Control::question_closed();
+		}
+		$input['run_id']      = $task['id'];
+		$input['question_id'] = $item['messageId'];
+		return $input;
+	}
+	if ( null !== $answer_to ) {
+		return WP_Agent_Chat_Run_Control::question_closed();
+	}
 	if ( agents_a2a_is_terminal_state( $task['status']['state'] ) ) {
 		return new \WP_Error( 'agents_a2a_task_terminal', 'The referenced task is in a terminal state and cannot accept further messages.' );
 	}
 
-	$input['session_id'] = $task['contextId'];
 	return $input;
+}
+
+/**
+ * Queue an answer using the same permission and storage path as the ability.
+ *
+ * @param array<string,mixed> $input Canonical chat input.
+ * @param array<string,mixed> $scope Canonical request scope.
+ * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>}|\WP_Error
+ */
+function agents_chat_jsonrpc_queue_answer( array $input, array $scope ): array|\WP_Error {
+	$context = agents_a2a_run_context( $input, true );
+	if ( is_wp_error( $context ) ) {
+		return $context;
+	}
+	$input['principal']     = $context['principal'];
+	$input['session_owner'] = $context['owner'];
+	if ( ! agents_chat_run_enqueue_permission( $input ) ) {
+		return new \WP_Error( 'agents_chat_queue_forbidden', 'You are not allowed to answer in this conversation.', array( 'status' => 403 ) );
+	}
+	$result = agents_queue_chat_message( $input );
+	if ( is_wp_error( $result ) ) {
+		return $result;
+	}
+	$run_id = \AgentsAPI\AI\agents_api_scalar_to_string( $input['run_id'] );
+	return agents_a2a_get_task( $run_id, $scope ) ?? agents_chat_jsonrpc_task( $run_id, \AgentsAPI\AI\agents_api_scalar_to_string( $input['session_id'] ), 'working' );
 }
 
 /**
@@ -647,6 +710,9 @@ function agents_chat_jsonrpc_stream_turn( $rpc_id, array $input, callable $write
 		? agents_chat_jsonrpc_task( $task_id, $context_id ?? $task_id, 'failed' )
 		: agents_chat_jsonrpc_task_from_output( $output, $input );
 	$context_id = $task['contextId'];
+	if ( is_wp_error( $output ) && '' !== $output->get_error_message() ) {
+		$task['status']['message'] = agents_chat_jsonrpc_agent_message( $output->get_error_message(), $task_id, $context_id, $task_id . '-status' );
+	}
 	if ( ! $stream->started ) {
 		$send( agents_chat_jsonrpc_task( $task_id, $context_id, 'submitted' ) );
 		$stream->started = true;
@@ -682,9 +748,6 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 	if ( is_wp_error( $input_messages ) ) {
 		return $input_messages;
 	}
-	if ( '' === trim( $text ) && array() === $input_messages ) {
-		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'params.message must contain non-empty text or paired tool call/results.' );
-	}
 
 	$session_id = array_key_exists( 'contextId', $message ) ? $message['contextId'] : '';
 	if ( array_key_exists( 'contextId', $message ) && ( ! is_string( $session_id ) || ! preg_match( '/^[A-Za-z0-9_.:-]{1,128}$/D', $session_id ) || str_starts_with( $session_id, 'pending:' ) ) ) {
@@ -718,6 +781,9 @@ function agents_chat_jsonrpc_input_from_params( array $params, string $agent, ar
 	);
 	if ( array() !== $input_messages ) {
 		$input['input_messages'] = $input_messages;
+	}
+	if ( ! agents_chat_turn_has_content( $input ) ) {
+		return new \WP_Error( 'agents_chat_jsonrpc_invalid_params', 'params.message must contain non-empty text, valid files, or paired tool call/results.' );
 	}
 	$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
 	if ( array_key_exists( 'mentions', $metadata ) ) {
@@ -881,15 +947,19 @@ function agents_chat_jsonrpc_client_context( array $message ): array {
  *
  * @param array<string,mixed> $output Canonical output.
  * @param array<string,mixed> $input Prepared turn.
- * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>}
+ * @return array{kind:string,id:string,contextId:string,status:array{state:string,timestamp:string,message?:array<string,mixed>},history?:list<array<string,mixed>>,metadata?:array<string,mixed>}
  */
 function agents_chat_jsonrpc_task_from_output( array $output, array $input = array() ): array {
 	$run_id     = agents_chat_optional_string( $input['run_id'] ?? $output['run_id'] ?? null ) ?? WP_Agent_Chat_Run_Control::generate_run_id();
-	$context_id = agents_chat_optional_string( $input['session_id'] ?? $output['session_id'] ?? null ) ?? $run_id;
+	$context_id = agents_chat_optional_string( isset( $output['message_session_id'] ) ? ( $output['session_id'] ?? null ) : ( $input['session_id'] ?? $output['session_id'] ?? null ) ) ?? $run_id;
 	$outcome    = \AgentsAPI\AI\WP_Agent_Run_Outcome::normalize( $output['run_outcome'] ?? null, $output );
 	$state      = 'incomplete' === $outcome['status'] ? 'input-required' : agents_a2a_state( \AgentsAPI\AI\WP_Agent_Run_Outcome::run_control_status( $output ) );
 	$task       = agents_chat_jsonrpc_task( $run_id, $context_id, ( $output['queued'] ?? false ) === true ? 'submitted' : $state );
-	$reply      = \AgentsAPI\AI\agents_api_scalar_to_string( $output['reply'] ?? null );
+	$read_owner = agents_a2a_shared_task_owner( $input );
+	if ( null !== $read_owner( $context_id ) ) {
+		$task['metadata'] = agents_a2a_working_metadata( agents_conversation_session_working_agents( $context_id, $input ) );
+	}
+	$reply = \AgentsAPI\AI\agents_api_scalar_to_string( $output['reply'] ?? null );
 	if ( '' !== $reply ) {
 		$task['status']['message'] = agents_chat_jsonrpc_agent_message( $reply, $run_id, $context_id );
 	}
@@ -941,8 +1011,9 @@ function agents_chat_jsonrpc_routing_metadata( array $output ): array {
 		'message_appended' => $output['message_appended'] ?? false,
 	) + array_filter(
 		array(
-			'queued' => true === ( $output['queued'] ?? false ),
-			'paused' => true === ( $output['paused'] ?? false ),
+			'queued'             => true === ( $output['queued'] ?? false ),
+			'paused'             => true === ( $output['paused'] ?? false ),
+			'message_session_id' => $output['message_session_id'] ?? null,
 		)
 	);
 }
@@ -1041,7 +1112,7 @@ function agents_chat_jsonrpc_wp_error_frame( $rpc_id, \WP_Error $error, int $fal
 	$code = match ( $error->get_error_code() ) {
 		'agents_a2a_task_not_found' => AGENTS_CHAT_JSONRPC_ERR_TASK_NOT_FOUND,
 		'agents_a2a_task_not_cancelable' => AGENTS_CHAT_JSONRPC_ERR_TASK_NOT_CANCELABLE,
-		'agents_a2a_task_terminal' => AGENTS_CHAT_JSONRPC_ERR_UNSUPPORTED_OPERATION,
+		'agents_a2a_task_terminal', 'agents_chat_question_closed' => AGENTS_CHAT_JSONRPC_ERR_UNSUPPORTED_OPERATION,
 		default => $fallback_code,
 	};
 	return agents_chat_jsonrpc_error_frame( $rpc_id, $code, $error->get_error_message() );
@@ -1085,8 +1156,18 @@ function agents_chat_jsonrpc_attachments( array $message ): array {
 		if ( ! is_array( $part ) || 'file' !== ( $part['kind'] ?? $part['type'] ?? null ) ) {
 			continue;
 		}
-		$file          = isset( $part['file'] ) && is_array( $part['file'] ) ? $part['file'] : array();
-		$attachments[] = \AgentsAPI\AI\agents_api_string_keyed_array( $file );
+		$file = is_array( $part['file'] ?? null ) ? $part['file'] : array();
+		if ( isset( $file['uri'] ) ) {
+			$attachments = array_merge( $attachments, WP_Agent_Message::url_attachments( array( array( 'uri' => $file['uri'] ) + $file ) ) );
+			continue;
+		}
+		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Validate the wire encoding; pass the original bytes through.
+		if ( is_string( $file['bytes'] ?? null ) && '' !== trim( $file['bytes'] ) && false !== base64_decode( $file['bytes'], true ) ) {
+			$attachments[] = array( 'bytes' => $file['bytes'] ) + array_filter( array_intersect_key( $file, array(
+				'name'     => true,
+				'mimeType' => true,
+			) ), 'is_string' );
+		}
 	}
 
 	return $attachments;

@@ -25,6 +25,15 @@ final class WP_Agent_Chat_Context_CLI_Command {
 	 * [--session-id=<id>]
 	 * : Conversation session the caller can read.
 	 *
+	 * [--run-id=<id>]
+	 * : Callback run whose context the runtime is composing.
+	 *
+	 * [--claim-token=<token>]
+	 * : Claim token for that run.
+	 *
+	 * [--workspace=<json>]
+	 * : Canonical workspace object for an explicitly scoped run.
+	 *
 	 * [--client-context=<json>]
 	 * : Client hints as a JSON object, for example {"client_name":"acme-desk","client_label":"Acme Desk"}.
 	 *
@@ -37,11 +46,18 @@ final class WP_Agent_Chat_Context_CLI_Command {
 	 */
 	public function __invoke( array $args, array $assoc_args ): void {
 		$input = array();
-		foreach ( array( 'agent', 'session_id' ) as $key ) {
+		foreach ( array( 'agent', 'session_id', 'run_id', 'claim_token' ) as $key ) {
 			$option = str_replace( '_', '-', $key );
 			if ( isset( $assoc_args[ $option ] ) ) {
 				$input[ $key ] = agents_chat_optional_string( $assoc_args[ $option ] ) ?? '';
 			}
+		}
+		if ( isset( $assoc_args['workspace'] ) ) {
+			$workspace = json_decode( agents_chat_optional_string( $assoc_args['workspace'] ) ?? '', true );
+			if ( ! is_array( $workspace ) ) {
+				\WP_CLI::error( '--workspace must be a JSON object.' );
+			}
+			$input['workspace'] = $workspace;
 		}
 		if ( isset( $assoc_args['client-context'] ) ) {
 			$client_context = json_decode( agents_chat_optional_string( $assoc_args['client-context'] ) ?? '', true );
@@ -51,8 +67,15 @@ final class WP_Agent_Chat_Context_CLI_Command {
 			$input['client_context'] = $client_context;
 		}
 
-		$ability = wp_get_ability( AGENTS_COMPOSE_CHAT_CONTEXT_ABILITY );
-		$result  = $ability ? $ability->execute( $input ) : new \WP_Error( 'agents_compose_chat_context_unavailable', 'The chat context ability is not registered.' );
+		// CLI capability is set by the command, not by caller-provided client hints.
+		$ability  = wp_get_ability( AGENTS_COMPOSE_CHAT_CONTEXT_ABILITY );
+		$from_cli = static fn (): bool => true;
+		add_filter( 'agents_api_chat_context_from_cli', $from_cli );
+		try {
+			$result = $ability ? $ability->execute( $input ) : new \WP_Error( 'agents_compose_chat_context_unavailable', 'The chat context ability is not registered.' );
+		} finally {
+			remove_filter( 'agents_api_chat_context_from_cli', $from_cli );
+		}
 		if ( is_wp_error( $result ) ) {
 			\WP_CLI::error( $result->get_error_message() );
 		}

@@ -283,7 +283,7 @@ function as_schedule_recurring_action( int $timestamp, int $interval, string $ho
 /**
  * @param array<array-key,mixed> $args
  */
-function as_schedule_cron_action( int $timestamp, string $schedule, string $hook, array $args = array(), string $group = '' ): int {
+function as_schedule_single_action( int $timestamp, string $hook, array $args = array(), string $group = '' ): int {
 	unset( $group );
 	return target_smoke_as_save( $hook, $args, 'agents-api', $timestamp, 0 );
 }
@@ -313,6 +313,7 @@ function as_unschedule_all_actions( string $hook, array $args = array(), string 
 // ---------------------------------------------------------------------------
 
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine.php';
+require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-cron.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-option-lock.php';
 require_once __DIR__ . '/../src/Routines/interface-wp-agent-routine-backend.php';
 require_once __DIR__ . '/../src/Routines/class-wp-agent-routine-registry.php';

@@ -443,7 +443,35 @@ class WP_Agent_Message {
 			}
 		}
 
+		$attachments = self::url_attachments( $source['attachments'] ?? null );
+		if ( array() !== $attachments ) {
+			$envelope['attachments'] = $attachments;
+		}
+
 		return $envelope;
+	}
+
+	/**
+	 * Project attachments to transcript-safe file references. Never copy inline data.
+	 *
+	 * @param mixed $attachments Attachments on a chat input or message.
+	 * @return list<array<string,string>> HTTP(S) file references.
+	 */
+	public static function url_attachments( mixed $attachments ): array {
+		$files = array();
+		foreach ( is_array( $attachments ) ? $attachments : array() as $attachment ) {
+			if ( ! is_array( $attachment ) ) {
+				continue;
+			}
+			$uri = $attachment['uri'] ?? $attachment['url'] ?? null;
+			// WordPress keeps accented and non-Latin file names in upload URLs, which FILTER_VALIDATE_URL refuses.
+			if ( ! is_string( $uri ) || ! preg_match( '~^https?://[^\s/?#]+[^\x00-\x20\x7F]*$~iD', $uri ) ) {
+				continue;
+			}
+			$fields  = array( isset( $attachment['uri'] ) ? 'uri' : 'url', 'name', 'mimeType', 'filename', 'mediaType', 'mime', 'mime_type', 'type' );
+			$files[] = array_filter( array_intersect_key( $attachment, array_fill_keys( $fields, true ) ), 'is_string' );
+		}
+		return $files;
 	}
 
 	/**
@@ -454,6 +482,10 @@ class WP_Agent_Message {
 	 * @return string Envelope type.
 	 */
 	private static function inferType( array $message, array $metadata ): string {
+		$type = $message['type'] ?? null;
+		if ( in_array( $type, array( self::TYPE_TOOL_CALL, self::TYPE_TOOL_RESULT ), true ) ) {
+			return $type;
+		}
 		$metadata_type = is_string( $metadata['type'] ?? null ) ? $metadata['type'] : '';
 		if ( in_array( $metadata_type, self::SUPPORTED_TYPES, true ) ) {
 			return $metadata_type;
@@ -524,6 +556,50 @@ class WP_Agent_Message {
 	}
 
 	/**
+	 * Read the question an `input_required` message asks from `payload.input_required`.
+	 *
+	 * @param array<mixed> $message Saved transcript item.
+	 * @return array{text:string,choices:list<array{label:string,description?:string}>,multiple:bool,allow_text:bool,max_files:int}|null
+	 *   Null when the message asks nothing a client can answer; show it as text.
+	 */
+	public static function input_question( array $message ): ?array {
+		$payload = $message['payload'] ?? null;
+		$request = is_array( $payload ) ? $payload['input_required'] ?? null : null;
+		$text    = $message['content'] ?? null;
+		if ( self::TYPE_INPUT_REQUIRED !== ( $message['type'] ?? null ) || ! is_array( $request ) || ! is_string( $text ) || '' === trim( $text ) ) {
+			return null;
+		}
+
+		$options    = $request['choices'] ?? array();
+		$multiple   = $request['multiple'] ?? false;
+		$allow_text = $request['allow_text'] ?? false;
+		$max_files  = $request['max_files'] ?? 0;
+		if ( ! is_array( $options ) || ! is_bool( $multiple ) || ! is_bool( $allow_text ) || ! is_int( $max_files ) || $max_files < 0
+			|| ( array() === $options && ! $allow_text && 0 === $max_files )
+		) {
+			return null;
+		}
+
+		$choices = array();
+		foreach ( $options as $option ) {
+			$label       = is_array( $option ) ? $option['label'] ?? null : null;
+			$description = is_array( $option ) ? $option['description'] ?? '' : null;
+			if ( ! is_string( $label ) || '' === trim( $label ) || ! is_string( $description ) ) {
+				return null;
+			}
+			$choices[] = array( 'label' => $label ) + ( '' === $description ? array() : array( 'description' => $description ) );
+		}
+
+		return array(
+			'text'       => $text,
+			'choices'    => $choices,
+			'multiple'   => $multiple,
+			'allow_text' => $allow_text,
+			'max_files'  => $max_files,
+		);
+	}
+
+	/**
 	 * Stamp a turn message with its server-resolved author.
 	 *
 	 * @param array<string,mixed> $message Canonical message.
@@ -533,7 +609,7 @@ class WP_Agent_Message {
 	 */
 	public static function with_turn_author( array $message, string $agent_slug, int $user_id ): array {
 		$metadata = is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array();
-		unset( $metadata['agent_slug'], $metadata['author_id'], $metadata['author_display_name'], $metadata['author_is_bot'] );
+		unset( $metadata['agent_slug'], $metadata['author_id'], $metadata['author_display_name'], $metadata['author_is_bot'], $metadata['_agents_send_origin'], $metadata['_agents_sent'], $metadata['origin'], $metadata['sent'] );
 		if ( 'user' === ( $message['role'] ?? null ) && self::TYPE_TOOL_RESULT !== self::type( $message ) ) {
 			$user                            = $user_id > 0 && function_exists( 'get_userdata' ) ? get_userdata( $user_id ) : false;
 			$metadata['author_id']           = (string) $user_id;

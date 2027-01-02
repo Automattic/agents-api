@@ -15,6 +15,9 @@ use function AgentsAPI\AI\Connectors\agents_a2a_task_channel;
 use function AgentsAPI\AI\Connectors\agents_chat_mentions;
 
 final class WP_Agent_Conversation_Events {
+	private const NOTIFY_ACTION = 'agents_api_conversation_event';
+	private const SAVED_ACTION  = 'agents_api_conversation_messages_saved';
+
 	/**
 	 * Append a transcript page. Routed ingress defers publication until its
 	 * surrounding run-state mutation has also committed.
@@ -26,21 +29,45 @@ final class WP_Agent_Conversation_Events {
 	 * @param callable(list<mixed>):bool|null $record_authors Trusted channel participant write.
 	 */
 	public static function append( WP_Agent_Conversation_Store $store, string $session_id, array $messages, array $run = array(), ?callable $defer = null, ?array $owner = null, ?callable $record_authors = null ): bool {
-		$listen = self::has_listeners();
+		$run_id  = self::nonempty_string( $run['run_id'] ?? null );
+		$session = null;
+		foreach ( $messages as &$message ) {
+			if ( null !== $run_id && WP_Agent_Transcript_Visibility::is_tool_step( $message ) ) {
+				$session ??= $store->get_session( $session_id, false ) ?? array();
+			}
+			$message = WP_Agent_Transcript_Visibility::stamp( $message, $run, $session ?? array() );
+			if ( ! array_key_exists( 'attachments', $message ) ) {
+				continue;
+			}
+			$files = WP_Agent_Message::url_attachments( $message['attachments'] );
+			unset( $message['attachments'] );
+			if ( array() !== $files ) {
+				$message['attachments'] = $files;
+				if ( null !== $run_id && 'user' === ( $message['role'] ?? null ) ) {
+					$message['metadata'] = array( '_agents_chat_run_id' => $run_id ) + ( is_array( $message['metadata'] ?? null ) ? $message['metadata'] : array() );
+				}
+			}
+		}
+		unset( $message );
+
+		$listen = self::has_listeners( self::NOTIFY_ACTION );
 		if ( $store instanceof WP_Agent_Table_Conversation_Store ) {
-			$written = $store->append_messages_with_owner( $session_id, $messages, $owner, $record_authors, $appended );
+			$written = $store->append_messages_with_owner( $session_id, $messages, $owner, $record_authors, $appended, self::user_id( self::metadata( $run )['message_author_user_id'] ?? null ) );
 		} elseif ( $store instanceof WP_Agent_Cpt_Conversation_Store ) {
 			$written = $store->append_message_page( $session_id, $messages, $appended );
 		} else {
 			// The public store interface returns only success, not the accepted
 			// subset. Exclude already present IDs for third-party stores.
-			$before   = $listen ? $store->get_session( $session_id ) : null;
+			$before   = $listen || self::has_listeners( self::SAVED_ACTION ) ? $store->get_session( $session_id ) : null;
 			$appended = self::unseen( $messages, is_array( $before['messages'] ?? null ) ? $before['messages'] : array() );
 			$written  = $store->append_messages( $session_id, $messages );
 		}
-		if ( $written && $listen && ! empty( $appended ) ) {
-			$notify = static function () use ( $store, $session_id, $appended, $run ): void {
-				self::messages_appended( $store, $session_id, $appended, $run );
+		if ( $written && ! empty( $appended ) ) {
+			$notify = static function () use ( $store, $session_id, $appended, $run, $listen ): void {
+				self::messages_saved( $store, $session_id, $appended, $run );
+				if ( $listen ) {
+					self::messages_appended( $store, $session_id, $appended, $run );
+				}
 			};
 			if ( null !== $defer ) {
 				$defer( $notify );
@@ -49,6 +76,47 @@ final class WP_Agent_Conversation_Events {
 			}
 		}
 		return $written;
+	}
+
+	/**
+	 * Announce a committed save. append() calls this itself; a path that saves
+	 * messages another way calls it once its write has committed.
+	 *
+	 * @param list<array<string,mixed>> $messages Saved messages only.
+	 * @param array<string,mixed> $run Trusted run context, if known.
+	 */
+	public static function messages_saved( WP_Agent_Conversation_Store $store, string $session_id, array $messages, array $run = array() ): void {
+		if ( ! self::has_listeners( self::SAVED_ACTION ) ) {
+			return;
+		}
+		try {
+			$agent = self::nonempty_string( self::metadata( $run )['agent'] ?? null )
+				?? self::nonempty_string( $store->get_session( $session_id, false )['agent_slug'] ?? null );
+			$saved = array();
+			foreach ( $messages as $message ) {
+				$saved[] = array(
+					'id'   => self::nonempty_string( $message['id'] ?? null ),
+					'role' => self::nonempty_string( $message['role'] ?? null ),
+				);
+			}
+			/**
+			 * Fires once after each successful commit of messages to a conversation.
+			 *
+			 * Carries no message text; load the conversation to read it. Exceptions
+			 * thrown by listeners are swallowed and cannot change the save.
+			 *
+			 * @param array $event session_id, agent_slug, run_id, and messages (the id and role of each saved message).
+			 */
+			do_action( 'agents_api_conversation_messages_saved', array(
+				'session_id' => $session_id,
+				'agent_slug' => $agent,
+				'run_id'     => self::nonempty_string( $run['run_id'] ?? null ),
+				'messages'   => $saved,
+			) );
+		} catch ( \Throwable $error ) {
+			// The messages are saved, whatever a listener does.
+			unset( $error );
+		}
 	}
 
 	/**
@@ -91,7 +159,8 @@ final class WP_Agent_Conversation_Events {
 			$metadata = self::metadata( $message );
 			$agent    = self::nonempty_string( $metadata['agent_slug'] ?? null );
 			$author   = null === $agent && empty( $metadata['author_is_bot'] ) ? self::user_id( $metadata['author_id'] ?? $run_metadata['message_author_user_id'] ?? null ) : 0;
-			$event    = self::envelope( $session_id, $session, $run, $agent, $message );
+			$public   = WP_Agent_Transcript_Visibility::project( array( $message ) );
+			$event    = self::envelope( $session_id, $session, $run, $agent, $public[0] );
 			if ( 'user' === ( $message['role'] ?? null ) && WP_Agent_Message::TYPE_TOOL_RESULT !== WP_Agent_Message::type( $message ) ) {
 				$answered_by = $author;
 			}
@@ -115,7 +184,7 @@ final class WP_Agent_Conversation_Events {
 
 	/** @param array<string,mixed> $run Committed approval transition. */
 	public static function approval_required( array $run, ?WP_Agent_Workspace_Scope $workspace, ?WP_Agent_Conversation_Store $store = null ): void {
-		if ( ! self::has_listeners() ) {
+		if ( ! self::has_listeners( self::NOTIFY_ACTION ) ) {
 			return;
 		}
 		$id = self::nonempty_string( $run['session_id'] ?? null );
@@ -200,7 +269,7 @@ final class WP_Agent_Conversation_Events {
 	/**
 	 * @param array<string,mixed> $session Current session row.
 	 * @param array<string,mixed> $run Trusted run context.
-	 * @param array<string,mixed> $message Appended message, if applicable.
+	 * @param array<mixed> $message Appended message, if applicable.
 	 * @return array<string,mixed>
 	 */
 	private static function envelope( string $id, array $session, array $run, ?string $agent, array $message = array() ): array {
@@ -215,7 +284,7 @@ final class WP_Agent_Conversation_Events {
 		);
 	}
 
-	private static function preview( mixed $content ): string {
+	public static function preview( mixed $content, int $length = 140 ): string {
 		if ( is_array( $content ) ) {
 			$text = array();
 			foreach ( $content as $part ) {
@@ -231,7 +300,7 @@ final class WP_Agent_Conversation_Events {
 			$content = implode( ' ', $text );
 		}
 		$plain = is_string( $content ) ? trim( wp_strip_all_tags( html_entity_decode( $content, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), true ) ) : '';
-		return wp_html_excerpt( $plain, 140 );
+		return wp_html_excerpt( $plain, $length );
 	}
 
 	/**
@@ -266,7 +335,7 @@ final class WP_Agent_Conversation_Events {
 		return is_string( $value ) && '' !== $value ? $value : null;
 	}
 
-	private static function has_listeners(): bool {
-		return function_exists( 'has_action' ) && has_action( 'agents_api_conversation_event' );
+	private static function has_listeners( string $action ): bool {
+		return function_exists( 'has_action' ) && has_action( $action );
 	}
 }

@@ -54,6 +54,7 @@ use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Summary_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Principal_Conversation_Store;
+use AgentsAPI\Core\Database\Chat\WP_Agent_Transcript_Visibility;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
 
 defined( 'ABSPATH' ) || exit;
@@ -202,6 +203,12 @@ class WP_Agent_Default_Chat_Handler {
 				$messages        = WP_Agent_Message::normalize_many( $loaded['messages'] );
 				$persist_session = true;
 			} else {
+				// Dispatch already bound this turn to a channel transcript. If it
+				// disappeared after the claim, do not start a replacement session.
+				$owner = $input['_agents_run_owner'] ?? null;
+				if ( '' !== $session_id && is_array( $owner ) && 'channel' === ( $owner['type'] ?? null ) ) {
+					return new \WP_Error( 'agents_chat_run_session_not_found', 'The channel conversation no longer exists.', array( 'status' => 404 ) );
+				}
 				$created = self::create_session( $store, $agent_slug, $input );
 				if ( '' !== $created ) {
 					$session_id      = $created;
@@ -250,8 +257,12 @@ class WP_Agent_Default_Chat_Handler {
 		$speakers = array( 'agent' => true, $agent_slug => true );
 		if ( is_array( $loaded ) ) {
 			// Routed ingress is stored before a responder's declarations are known.
-			$messages = self::without_unaccepted_tool_messages( $messages, $trusted_runtime_tools );
-			$messages = self::history_for_agent( $messages, $starter, $agent_slug, $speakers );
+			$messages           = self::without_unaccepted_tool_messages( $messages, $trusted_runtime_tools );
+			$claim              = WP_Agent_Chat_Run_Control::transcript_read_claim( $session_id, $input['run_id'] ?? null, $input['_agents_run_claim_token'] ?? null, self::workspace_from_input( $input ) );
+			$requester          = null === $claim ? 0 : WP_Agent_Transcript_Visibility::requester( $claim, $loaded );
+			$messages           = WP_Agent_Message::normalize_many( WP_Agent_Transcript_Visibility::project( $messages, requester: $requester, claimed_run: $claim['run_id'] ?? null ) );
+			$loaded['messages'] = $messages;
+			$messages           = self::history_for_agent( $messages, $starter, $agent_slug, $speakers );
 		}
 		$tool_declarations = ( new \WP_Agent_Tool_Policy() )->resolve(
 			$tool_declarations,
@@ -300,6 +311,7 @@ class WP_Agent_Default_Chat_Handler {
 				'run_id'                  => $runtime_context['run_id'],
 				'_agents_run_claim_token' => $input['_agents_run_claim_token'] ?? '',
 				'_agents_run_owner'       => $input['_agents_run_owner'] ?? null,
+				'_agents_run_workspace'   => self::workspace_from_input( $input ),
 				'principal'               => $input['principal'] ?? null,
 				'conversation_store'      => $store,
 				'tool_executor_registry'  => $executor_registry,
@@ -362,7 +374,7 @@ class WP_Agent_Default_Chat_Handler {
 					);
 					$run           = '' !== $run_id ? WP_Agent_Chat_Run_Control::get_run( $run_id, $workspace, is_array( $owner ) ? agents_chat_string_keyed_array( $owner ) : null ) : null;
 					foreach ( array_chunk( $turn_messages, 100 ) as $page ) {
-						if ( ! WP_Agent_Conversation_Events::append( $store, $session_id, $page, $run ?? array( 'run_id' => $run_id ) ) ) {
+						if ( ! WP_Agent_Conversation_Events::append( $store, $session_id, $page, $run ?? array() ) ) {
 							throw new \RuntimeException( 'The conversation store rejected the transcript write.' );
 						}
 					}
@@ -388,6 +400,11 @@ class WP_Agent_Default_Chat_Handler {
 			};
 		}
 
+		// The transcript contains URL references only. Give the adapter the live
+		// list separately so inline files never pass through transcript persistence.
+		if ( is_array( $input['attachments'] ?? null ) && array() !== $input['attachments'] ) {
+			$loop_options['live_attachments'] = $input['attachments'];
+		}
 		$result = WP_Agent_Conversation_Loop::run_conversation( $messages, $tool_declarations, $provider, $model, $loop_options );
 		if ( $routed && is_array( $result['messages'] ?? null ) && is_string( $result['final_content'] ?? null ) ) {
 			$result['final_content'] = self::remove_speaker_label( $result['messages'], $result['final_content'], $history_count, $speakers );
@@ -484,11 +501,24 @@ class WP_Agent_Default_Chat_Handler {
 	 * @return array<int,array<string,mixed>>|\WP_Error
 	 */
 	public static function input_messages( array $input ) {
+		if ( ! agents_chat_turn_has_content( $input ) ) {
+			return new \WP_Error( 'agents_chat_empty_message', 'Supply non-empty text, attachments, or paired tool call/results.', array( 'status' => 400 ) );
+		}
+
 		$messages = array();
-		$message  = is_string( $input['message'] ?? null ) ? trim( $input['message'] ) : '';
-		if ( '' !== $message ) {
-			$mentions   = agents_chat_mentions( $input['mentions'] ?? null );
-			$messages[] = WP_Agent_Message::text( 'user', $message, array() === $mentions ? array() : array( 'mentions' => $mentions ) );
+		if ( agents_chat_turn_has_content( array_diff_key( $input, array( 'input_messages' => true ) ) ) ) {
+			$mentions = agents_chat_mentions( $input['mentions'] ?? null );
+			$text     = agents_chat_optional_string( $input['message'] ?? null ) ?? '';
+			$metadata = array() === $mentions ? array() : array( 'mentions' => $mentions );
+			if ( '' === $text ) {
+				$metadata['_agents_attachment_only'] = true;
+			}
+			$message     = WP_Agent_Message::text( 'user', $text, $metadata );
+			$attachments = WP_Agent_Message::url_attachments( $input['attachments'] ?? null );
+			if ( array() !== $attachments ) {
+				$message['attachments'] = $attachments;
+			}
+			$messages[] = $message;
 		}
 
 		if ( is_array( $input['input_messages'] ?? null ) && array() !== $input['input_messages'] ) {
@@ -508,10 +538,6 @@ class WP_Agent_Default_Chat_Handler {
 			foreach ( $typed_messages as $typed_message ) {
 				$messages[] = self::mark_inbound( $typed_message, WP_Agent_Message::INBOUND_UNVERIFIED );
 			}
-		}
-
-		if ( array() === $messages ) {
-			return new \WP_Error( 'agents_chat_empty_message', 'Message or input_messages must contain at least one message.', array( 'status' => 400 ) );
 		}
 
 		return $messages;
