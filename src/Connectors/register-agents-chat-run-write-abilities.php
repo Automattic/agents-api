@@ -172,7 +172,7 @@ add_action(
 			),
 			AGENTS_CLAIM_CHAT_RUN_INPUT_ABILITY     => array(
 				'label'            => 'Claim Chat Run Input',
-				'description'      => 'Claim queued user answers (for example to an input_required message) for a chat run the caller holds the run claim for.',
+				'description'      => 'Claim queued answers and routed user messages waiting for the chat run whose claim the caller holds.',
 				'input_schema'     => agents_chat_run_claim_input_schema(),
 				'output_schema'    => agents_chat_run_claim_input_output_schema(),
 				'execute_callback' => __NAMESPACE__ . '\\agents_claim_chat_run_input',
@@ -819,22 +819,28 @@ function agents_chat_run_claim_input_output_schema(): array {
 		array(
 			'messages' => array(
 				'type'        => 'array',
-				'description' => 'Queued user answers claimed for this run, in queue order.',
+				'description' => 'Queued user answers, followed by routed user messages taken from waiting turns in arrival order.',
 				'items'       => array(
 					'type'       => 'object',
 					'properties' => array(
-						'queued_message_id' => array( 'type' => 'string' ),
-						'question_id'       => array(
+						'queued_message_id'   => array( 'type' => 'string' ),
+						'message_id'          => array(
+							'type'        => 'string',
+							'description' => 'Transcript ID for a routed user message already saved in the session.',
+						),
+						'author_id'           => array( 'type' => 'string' ),
+						'author_display_name' => array( 'type' => 'string' ),
+						'question_id'         => array(
 							'type'        => 'string',
 							'description' => 'Transcript ID of the question this answer addresses, when applicable.',
 						),
-						'session_id'        => array( 'type' => 'string' ),
-						'run_id'            => array( 'type' => 'string' ),
-						'agent'             => array( 'type' => 'string' ),
-						'message'           => array( 'type' => 'string' ),
-						'attachments'       => array( 'type' => 'array' ),
-						'client_context'    => array( 'type' => 'object' ),
-						'created_at'        => array( 'type' => 'string' ),
+						'session_id'          => array( 'type' => 'string' ),
+						'run_id'              => array( 'type' => 'string' ),
+						'agent'               => array( 'type' => 'string' ),
+						'message'             => array( 'type' => 'string' ),
+						'attachments'         => array( 'type' => 'array' ),
+						'client_context'      => array( 'type' => 'object' ),
+						'created_at'          => array( 'type' => 'string' ),
 					),
 				),
 			),
