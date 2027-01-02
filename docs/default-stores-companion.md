@@ -321,8 +321,13 @@ one: the agent's `icon_url`, or the person's WordPress avatar (Gravatar unless
 the site changes it) while the site shows avatars. An agent's `policy` is what
 applies here, and `overrides` holds the fields set at this scope, when there are
 any. To change one field, send the `overrides` back with that field changed, so
-the others keep inheriting. `can_update` says whether the caller can use
-`agents/update-member` here.
+the others keep inheriting. `policy_source` maps each field present in `policy`
+to `session`, `thread` (a child channel), `channel`, `site` (the agent's site
+default), `site_policy` (the site's option/filter), `starter`, or `builtin`.
+Use it to distinguish a local override from “Same as everywhere.” It describes
+only the effective policy for members of the requested roster, not a list of
+stored defaults. `can_update` says whether the caller can use `agents/update-member`
+here.
 
 For sessions and channels, `inherited` is `false` when the member was set at the
 requested scope, even if that entry has no policy overrides. It is `true` when
@@ -338,8 +343,9 @@ An explicit denial of the team capability keeps a person off the list.
 
 People are sorted by display name, then bots by label. Only bots you can chat
 with are listed. Entries use the same `member`, `name`, and `avatar_url` fields,
-but have no `policy`, `overrides`, or `inherited`. `pause` is `null` and `can_update` is
-`false`. Use `limit` (default 50, maximum 100) and `offset` (default 0) to page
+but have no `policy`, `policy_source`, or `inherited`. `pause` is `null`. For site
+managers, `can_update` is `true` and each agent with a site default has it in
+`overrides`. Everyone else gets `can_update: false` and no defaults. Use `limit` (default 50, maximum 100) and `offset` (default 0) to page
 through the list. If `has_more` is true, add the number of entries returned to
 `offset` for the next page.
 
@@ -361,11 +367,23 @@ doesn't take in its parent's, so a sub-channel can be private. The agent a sessi
 was started with is always a member. To silence an agent that comes from the
 channel or started the session, set `respond: never`. For each agent, the flat
 policy fields (`respond`, `who`, `start`, `continue`, `join`, `other`, `agents`, `criteria`) inherit
-independently from session → thread → parent channel → site. Deleting the last
-local entry restores inheritance. Set site defaults in the
-`agents_api_default_response_policy` option or filter. Agents default
-to `respond: mention`, and the agent a session was started with to `respond: always`.
+independently from session → thread → channel → agent site default →
+`agents_api_default_response_policy` option/filter → built-in defaults. To clear
+channel overrides while keeping the member, `set` with an empty `policy` (or
+omit it). Built-ins use `respond: mention`. The starter and fixed direct chats
+keep their existing behavior and do not use the agent site default: the starter
+uses `respond: always` unless a conversation, thread, or channel overrides it.
 Adding a member never changes how another one answers.
+
+On the table backend, site managers (`manage_options`) can call
+`agents/update-member` with `scope: {type: "site"}` (no `id`), an `agent:<slug>`
+`member`, and `operation: "set"` with a sparse `policy`. This replaces that
+agent's entire site default. Clear it with `operation: "remove"` without a
+policy, or with an empty `set`. Agent tokens cannot make either change. The
+setting only applies where the agent is already a member; it doesn't grant
+access or add entries to any roster. Deleting the agent removes the default.
+The corresponding WP-CLI command is `wp agents members update --site` with
+`--member` and either `--policy` or `--remove`.
 
 `continue: addressed` lets a person keep talking to the agents they last mentioned
 in this conversation, even with `respond: mention`. An unmentioned follow-up goes

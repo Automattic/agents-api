@@ -1,6 +1,6 @@
 <?php
 /**
- * Per-site explicit conversation members, independent of observed participants.
+ * Per-site explicit conversation members and agent response defaults.
  *
  * @package AgentsAPI
  */
@@ -77,16 +77,18 @@ final class WP_Agent_Conversation_Member_Store {
 
 	/**
 	 * Add a member or replace its local overrides without changing member order.
-	 * Null deletes only the explicit row at this scope.
+	 * Null deletes only the explicit row at this scope. The site scope stores
+	 * policy only, under ('site', '', 'agent:<slug>'), never membership.
 	 *
 	 * @param array<mixed>|null $policy Sparse response policy to validate, or null to remove.
 	 * @param bool $preserve_existing Leave an existing row unchanged when automatically joining.
 	 */
 	public function update( string $type, string $id, string $member, ?array $policy, bool $preserve_existing = false ): bool {
-		if ( ! self::valid_scope( $type, $id ) || ! WP_Agent_Response_Policy::is_member( $member ) ) {
+		$valid = 'site' === $type ? '' === $id && str_starts_with( $member, 'agent:' ) : self::valid_scope( $type, $id );
+		if ( ! $valid || ! WP_Agent_Response_Policy::is_member( $member ) ) {
 			return false;
 		}
-		if ( null === $policy ) {
+		if ( null === $policy || ( 'site' === $type && array() === $policy ) ) {
 			$query = $this->db->prepare( 'DELETE FROM %i WHERE scope_type = %s AND scope_id = %s AND member = %s', $this->table_name(), $type, $id, $member );
 			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
 			return null !== $query && false !== $this->db->query( $query );
@@ -175,7 +177,7 @@ final class WP_Agent_Conversation_Member_Store {
 	}
 
 	/**
-	 * Remove an agent from every channel and conversation on this site.
+	 * Remove an agent's memberships and response default on this site.
 	 *
 	 * @param string $slug Agent that was deleted.
 	 */
@@ -201,7 +203,7 @@ final class WP_Agent_Conversation_Member_Store {
 
 	/** @return array<string,array<string,mixed>>|null Ordered policies set at this scope, keyed by member, or null on read failure. */
 	public function local_members( string $type, string $id ): ?array {
-		if ( ! self::enabled() ) {
+		if ( ! self::enabled() || ! self::valid_scope( $type, $id ) ) {
 			return array();
 		}
 		$rows = $this->db->get_results( $this->db->prepare( 'SELECT member, policy FROM %i WHERE scope_type = %s AND scope_id = %s ORDER BY id ASC', $this->table_name(), $type, $id ), ARRAY_A );
@@ -218,7 +220,7 @@ final class WP_Agent_Conversation_Member_Store {
 	 * @return array<int|string,array<string,array<string,mixed>>|null> Null rosters failed to load.
 	 */
 	public function local_members_batch( string $type, array $ids ): array {
-		if ( array() === $ids ) {
+		if ( array() === $ids || ! in_array( $type, array( 'channel', 'session' ), true ) ) {
 			return array();
 		}
 		$grouped = array_fill_keys( $ids, array() );
@@ -235,6 +237,22 @@ final class WP_Agent_Conversation_Member_Store {
 			}
 		}
 		return array_map( self::decode_members( ... ), $grouped );
+	}
+
+	/**
+	 * Load the site defaults of these agents, in one query.
+	 *
+	 * @param list<string> $members Agent member keys.
+	 * @return array<string,array<string,mixed>>|null
+	 */
+	public function agent_defaults( array $members ): ?array {
+		if ( array() === $members || ! self::enabled() ) {
+			return array();
+		}
+		$sql = "SELECT member, policy FROM %i WHERE scope_type = 'site' AND scope_id = '' AND member IN (" . implode( ', ', array_fill( 0, count( $members ), '%s' ) ) . ')';
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only generated placeholders are appended.
+		$rows = $this->db->get_results( $this->db->prepare( $sql, $this->table_name(), ...$members ), ARRAY_A );
+		return '' !== $this->db->last_error ? null : self::decode_members( $rows ?? array() );
 	}
 
 	/**
@@ -280,13 +298,18 @@ final class WP_Agent_Conversation_Member_Store {
 	 * @param string                             $starter Agent the session was started with. It is always a member, and answers every message unless a policy says otherwise.
 	 * @param array{type:string,id:string}|null $roster_scope Receives the closest scope with explicit members.
 	 * @param array<string,array<int|string,array<string,array<string,mixed>>|null>>|null $rosters Preloaded local rosters by scope type and ID.
-	 * @return list<array{member:string,policy?:array<string,mixed>}>|null Null on read failure.
+	 * @param bool $direct Whether this is a fixed direct channel, which does not use agent defaults.
+	 * @return list<array{member:string,policy?:array<string,mixed>,policy_source?:array<string,string>}>|null Null on read failure.
 	 */
-	public function resolve( array $scopes, string $starter = '', ?array &$roster_scope = null, ?array $rosters = null ): ?array {
-		$channel = array();
-		$thread  = array();
-		$layers  = array();
-		foreach ( $scopes as $scope ) {
+	public function resolve( array $scopes, string $starter = '', ?array &$roster_scope = null, ?array $rosters = null, bool $direct = false ): ?array {
+		$channel  = array();
+		$thread   = array();
+		$layers   = array();
+		$channels = array_keys( array_column( $scopes, 'type' ), 'channel', true );
+		foreach ( $scopes as $index => $scope ) {
+			if ( ! self::valid_scope( $scope['type'], $scope['id'] ) ) {
+				continue;
+			}
 			$local = null === $rosters ? $this->local_members( $scope['type'], $scope['id'] ) : ( $rosters[ $scope['type'] ][ $scope['id'] ] ?? null );
 			if ( null === $local ) {
 				return null;
@@ -295,7 +318,8 @@ final class WP_Agent_Conversation_Member_Store {
 				continue;
 			}
 			$roster_scope ??= $scope;
-			$layers[]       = $local;
+			$source         = count( $channels ) > 1 && $channels[0] === $index ? 'thread' : $scope['type'];
+			$layers[]       = array( $source, $local );
 			if ( 'session' === $scope['type'] ) {
 				$thread = array_keys( $local );
 			} elseif ( array() === $channel ) {
@@ -308,19 +332,30 @@ final class WP_Agent_Conversation_Member_Store {
 			array_unshift( $roster, $starter );
 		}
 
-		$default = self::site_policy();
-		$members = array();
+		$defaults = $direct ? array() : $this->agent_defaults( array_values( array_filter( $roster, static fn ( string $member ): bool => $starter !== $member && str_starts_with( $member, 'agent:' ) ) ) );
+		if ( null === $defaults ) {
+			return null;
+		}
+		$site_policy = self::site_policy();
+		$members     = array();
 		foreach ( $roster as $member ) {
 			$entry = array( 'member' => $member );
 			if ( str_starts_with( $member, 'agent:' ) ) {
-				$policy = array();
-				foreach ( $layers as $layer ) {
-					$policy += $layer[ $member ] ?? array();
+				$policy  = array();
+				$sources = array();
+				foreach ( $layers as list( $source, $local ) ) {
+					$fields   = $local[ $member ] ?? array();
+					$policy  += $fields;
+					$sources += array_fill_keys( array_keys( $fields ), $source );
 				}
 				if ( $starter === $member ) {
-					$policy += array( 'respond' => 'always' );
+					$policy  += array( 'respond' => 'always' );
+					$sources += array( 'respond' => 'starter' );
 				}
-				$entry['policy'] = WP_Agent_Response_Policy::with_defaults( $policy + $default );
+				$site_default           = $defaults[ $member ] ?? array();
+				$entry['policy']        = WP_Agent_Response_Policy::with_defaults( $policy + $site_default + $site_policy );
+				$entry['policy_source'] = $sources + array_fill_keys( array_keys( $site_default ), 'site' )
+					+ array_fill_keys( array_keys( $site_policy ), 'site_policy' ) + array_fill_keys( array_keys( $entry['policy'] ), 'builtin' );
 			}
 			$members[] = $entry;
 		}
