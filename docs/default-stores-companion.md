@@ -343,8 +343,9 @@ An explicit denial of the team capability keeps a person off the list.
 
 People are sorted by display name, then bots by label. Only bots you can chat
 with are listed. Entries use the same `member`, `name`, and `avatar_url` fields,
-but have no `policy`, `policy_source`, `overrides`, or `inherited`. `pause` is `null` and `can_update` is
-`false`. Use `limit` (default 50, maximum 100) and `offset` (default 0) to page
+but have no `policy`, `policy_source`, or `inherited`. `pause` is `null`. For site
+managers, `can_update` is `true` and each agent with a site default has it in
+`overrides`. Everyone else gets `can_update: false` and no defaults. Use `limit` (default 50, maximum 100) and `offset` (default 0) to page
 through the list. If `has_more` is true, add the number of entries returned to
 `offset` for the next page.
 

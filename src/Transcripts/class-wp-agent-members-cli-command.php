@@ -14,10 +14,13 @@ final class WP_Agent_Members_CLI_Command {
 	 * ## OPTIONS
 	 *
 	 * [--session=<id>]
-	 * : Session ID. Specify exactly one of --session and --channel.
+	 * : Session ID.
 	 *
 	 * [--channel=<id>]
-	 * : Channel ID. Specify exactly one of --session and --channel.
+	 * : Channel ID.
+	 *
+	 * [--site]
+	 * : The site team and agents, with each agent's site default for site managers. Specify exactly one of --session, --channel and --site.
 	 *
 	 * @param list<string>              $args       Positional arguments.
 	 * @param array<string,string|bool> $assoc_args Options.
@@ -34,7 +37,7 @@ final class WP_Agent_Members_CLI_Command {
 	 * ## OPTIONS
 	 *
 	 * [--session=<id>]
-	 * : Session ID. Specify exactly one of --session and --channel.
+	 * : Session ID.
 	 *
 	 * [--channel=<id>]
 	 * : Channel ID.
@@ -64,7 +67,7 @@ final class WP_Agent_Members_CLI_Command {
 			\WP_CLI::error( '--member must be agent:slug or user:id.' );
 		}
 		$input = array(
-			'scope'     => $this->scope( $assoc_args, true ),
+			'scope'     => $this->scope( $assoc_args ),
 			'member'    => $member,
 			'operation' => $remove ? 'remove' : 'set',
 		);
@@ -81,18 +84,17 @@ final class WP_Agent_Members_CLI_Command {
 
 	/**
 	 * @param array<string,string|bool> $options Command options.
-	 * @param bool                      $allow_site Allow updates to site defaults.
 	 * @return array{type:string,id?:string}
 	 */
-	private function scope( array $options, bool $allow_site = false ): array {
-		if ( $allow_site && isset( $options['site'] ) ) {
+	private function scope( array $options ): array {
+		if ( isset( $options['site'] ) ) {
 			if ( isset( $options['session'] ) || isset( $options['channel'] ) ) {
 				\WP_CLI::error( 'Specify exactly one of --session, --channel and --site.' );
 			}
 			return array( 'type' => 'site' );
 		}
 		if ( isset( $options['session'] ) === isset( $options['channel'] ) ) {
-			\WP_CLI::error( 'Specify exactly one of --session and --channel.' );
+			\WP_CLI::error( 'Specify exactly one of --session, --channel and --site.' );
 		}
 		$type = isset( $options['session'] ) ? 'session' : 'channel';
 		$id   = $options[ $type ] ?? '';

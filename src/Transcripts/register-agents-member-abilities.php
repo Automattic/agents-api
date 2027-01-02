@@ -369,9 +369,9 @@ function agents_list_members( array $input ): array|\WP_Error {
  * Page through the site roster, using one extra eligible member to detect another page.
  *
  * @param array<string,mixed> $input Ability input.
- * @return array{members:list<array<string,string>>,pause:null,can_update:false,has_more:bool}
+ * @return array{members:list<array<string,mixed>>,pause:null,can_update:bool,has_more:bool}|\WP_Error
  */
-function agents_list_site_members( array $input ): array {
+function agents_list_site_members( array $input ): array|\WP_Error {
 	$limit    = max( 1, min( 100, agents_conversation_sessions_int_value( $input['limit'] ?? 50 ) ) );
 	$offset   = max( 0, agents_conversation_sessions_int_value( $input['offset'] ?? 0 ) );
 	$members  = array();
@@ -392,10 +392,25 @@ function agents_list_site_members( array $input ): array {
 		), static fn( string $value ): bool => '' !== $value );
 		$members[] = $entry;
 	}
+	// Only people who can change the defaults see them.
+	$can_update = WP_Agent_Conversation_Member_Store::enabled() && ! is_wp_error( agents_member_scope( $input, true, true ) );
+	if ( $can_update ) {
+		$store    = new WP_Agent_Conversation_Member_Store();
+		$agents   = array_values( array_filter( array_column( $members, 'member' ), static fn ( string $member ): bool => str_starts_with( $member, 'agent:' ) ) );
+		$defaults = $store->maybe_install_schema() ? $store->agent_defaults( $agents ) : null;
+		if ( null === $defaults ) {
+			return agents_member_store_unavailable();
+		}
+		foreach ( $members as $index => $entry ) {
+			if ( ! empty( $defaults[ $entry['member'] ] ) ) {
+				$members[ $index ]['overrides'] = $defaults[ $entry['member'] ];
+			}
+		}
+	}
 	return array(
 		'members'    => $members,
 		'pause'      => null,
-		'can_update' => false,
+		'can_update' => $can_update,
 		'has_more'   => $has_more,
 	);
 }

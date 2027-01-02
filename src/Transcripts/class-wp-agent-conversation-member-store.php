@@ -240,12 +240,12 @@ final class WP_Agent_Conversation_Member_Store {
 	}
 
 	/**
-	 * Load defaults only for eligible agents already in the roster, in one query.
+	 * Load the site defaults of these agents, in one query.
 	 *
 	 * @param list<string> $members Agent member keys.
 	 * @return array<string,array<string,mixed>>|null
 	 */
-	private function agent_defaults( array $members ): ?array {
+	public function agent_defaults( array $members ): ?array {
 		if ( array() === $members || ! self::enabled() ) {
 			return array();
 		}

@@ -1821,6 +1821,8 @@ $run( 'update-member', $policy_scopes['overrides'] + $set_b );
 $assert( array( 'success' => true ), $run( 'update-member', $site_scope + $set_a + $always ), 'a manager sets an agent site default' );
 $run( 'update-member', $site_scope + $set_b + $always );
 $run( 'update-member', $site_scope + $set_a + $never );
+$manager_roster = $run( 'list-members', $site_scope );
+$assert( array( true, array( 'agent:bot-a' => array( 'respond' => 'never' ), 'agent:bot-b' => array( 'respond' => 'always' ) ) ), array( $manager_roster['can_update'], array_column( $manager_roster['members'], 'overrides', 'member' ) ), 'a manager reads back each agent’s site default' );
 $personal_session = $run( 'create-conversation-session', array( 'agent' => 'bot-a' ) )['session']['session_id'];
 $personal_reply = $run( 'chat', array( 'session_id' => $personal_session, 'agent' => 'bot-a', 'message' => 'Still a solo chat' ) );
 $assert( array( 'Reply from bot-a', false ), array( $personal_reply['reply'] ?? null, isset( $personal_reply['responders'] ) ), 'a site default neither silences the starter nor makes the session look explicitly rostered' );
@@ -1842,6 +1844,8 @@ $assert( 'site', $policy_members( 'overrides' )['agent:bot-a']['policy_source'][
 $assert( array( 'bot-a', 'bot-b' ), $responders( 'overrides' ), 'both members answer once the channel follows their defaults' );
 $assert( array( 'success' => true ), $run( 'update-member', $remove_site_a ), 'the manager can clear the default' );
 $assert( array( 'builtin', array(), array( 'bot-b' ) ), array( $policy_members( 'follows' )['agent:bot-a']['policy_source']['respond'], $responders( 'follows' ), $responders( 'overrides' ) ), 'clearing A restores its old behavior without changing B' );
+$members_cli->list( array(), array( 'site' => true ) );
+$assert( array( 'agent:bot-b' => array( 'respond' => 'always' ) ), array_column( json_decode( WP_CLI::$output, true )['members'], 'overrides', 'member' ), 'WP-CLI lists the remaining site default' );
 $members_cli->update( array(), array( 'site' => true, 'member' => 'agent:bot-b', 'policy' => '{}' ) );
 $assert( array( 'builtin', array() ), array( $policy_members( 'overrides' )['agent:bot-b']['policy_source']['respond'], $responders( 'overrides' ) ), 'an empty site policy also clears the default through WP-CLI' );
 
