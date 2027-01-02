@@ -199,6 +199,10 @@ channels' other restrictions. A child channel's prompt includes its immediate
 parent's instructions first, then its own. Edits apply on the next turn, even
 in existing threads.
 
+Don't put secrets in instructions. People in a child channel can see its parent's
+instructions through the composed chat context or an agent's replies, even if
+they can't read the parent channel.
+
 To permanently delete a native channel and its conversations, call
 `agents/delete-channel` with its local `id`; success returns `{ "deleted": true }`.
 For ordinary native channels, only the creator or a site manager can delete it,
