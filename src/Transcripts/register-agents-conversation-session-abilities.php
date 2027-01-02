@@ -1060,7 +1060,8 @@ function agents_conversation_sessions_context( array $input, string $operation =
 		return new \WP_Error( 'agents_conversation_session_owner_required', 'The current principal does not provide a conversation session owner key.' );
 	}
 
-	if ( ! $explicit_owner && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] && ! agents_conversation_session_owner_allowed( $principal, $owner, $operation ) ) {
+	// The title ability checks channel access after loading the stored session.
+	if ( ! $explicit_owner && 'update_title' !== $operation && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $owner['type'] && ! agents_conversation_session_owner_allowed( $principal, $owner, $operation ) ) {
 		return agents_conversation_session_owner_forbidden( $owner['type'] );
 	}
 
@@ -1123,6 +1124,10 @@ function agents_conversation_session_owner_from_input( array $input, WP_Agent_Ex
 		'type' => $type,
 		'key'  => $key,
 	);
+	// Authorize channel title updates against the stored session, which may have its own members.
+	if ( 'update_title' === $operation && WP_Agent_Channel_Owner_Access::OWNER_TYPE === $type ) {
+		return $owner;
+	}
 	return agents_conversation_session_owner_allowed( $principal, $owner, $operation ) ? $owner : agents_conversation_session_owner_forbidden( $type );
 }
 
