@@ -9,6 +9,7 @@ namespace AgentsAPI\Core\Database\Chat;
 
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope;
+use function AgentsAPI\AI\Connectors\agents_chat_mentions;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -129,6 +130,54 @@ final class WP_Agent_Conversation_Sessions {
 			}
 		}
 		return $slugs;
+	}
+
+	/** Flatten message content to a single line for use in a session title. */
+	public static function title_source_text( mixed $content ): string {
+		if ( is_array( $content ) ) {
+			$parts = array();
+			foreach ( $content as $part ) {
+				$text = is_array( $part ) ? ( $part['text'] ?? null ) : $part;
+				if ( is_string( $text ) ) {
+					$parts[] = $text;
+				}
+			}
+			$content = implode( ' ', $parts );
+		}
+		return trim( preg_replace( '/\s+/u', ' ', self::string_value( $content ) ) ?? '' );
+	}
+
+	/** Name a thread after its source text, without the names it opens with to address someone. */
+	public static function message_thread_title( mixed $content, mixed $metadata ): string {
+		$text  = self::title_source_text( $content );
+		$names = array();
+		foreach ( agents_chat_mentions( is_array( $metadata ) ? $metadata['mentions'] ?? null : null ) as $mention ) {
+			$name = self::title_source_text( agents_member_name( $mention['type'] . ':' . $mention['id'] ) );
+			if ( '' !== $name ) {
+				$names[] = preg_quote( $name, '/' );
+			}
+			if ( 'agent' === $mention['type'] ) {
+				$names[] = preg_quote( $mention['id'], '/' );
+			}
+		}
+		if ( array() !== $names ) {
+			// The longest name first, so "@Sam Lee" isn't cut to "Lee".
+			usort( $names, static fn( string $a, string $b ): int => strlen( $b ) <=> strlen( $a ) );
+			$rest = preg_replace( '/^(?:@(?:' . implode( '|', $names ) . ')(?![\p{L}\p{N}_-])[\s,:]*)+/iu', '', $text ) ?? '';
+			$text = '' === $rest ? $text : $rest;
+		}
+		if ( mb_strlen( $text, 'UTF-8' ) <= 80 ) {
+			return $text;
+		}
+		// Leave room for the ellipsis. Cut inside a word only if no word fits.
+		$prefix = mb_substr( $text, 0, 79, 'UTF-8' );
+		if ( ' ' !== mb_substr( $text, 79, 1, 'UTF-8' ) ) {
+			$space = strrpos( $prefix, ' ' );
+			if ( false !== $space ) {
+				$prefix = substr( $prefix, 0, $space );
+			}
+		}
+		return rtrim( $prefix ) . '…';
 	}
 
 	private static function string_value( mixed $value ): string {
