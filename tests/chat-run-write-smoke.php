@@ -155,7 +155,11 @@ final class Agents_API_Memory_Conversation_Store implements AgentsAPI\Core\Datab
 	}
 
 	public function get_session( string $session_id, bool $include_messages = true ): ?array {
-		return $this->sessions[ $session_id ] ?? null;
+		$session = $this->sessions[ $session_id ] ?? null;
+		if ( ! $include_messages && null !== $session ) {
+			unset( $session['messages'] );
+		}
+		return $session;
 	}
 
 	public function update_session( string $session_id, array $messages, array $metadata = array(), string $provider = '', string $model = '', ?string $provider_response_id = null ): bool {
@@ -181,7 +185,7 @@ final class Agents_API_Memory_Conversation_Store implements AgentsAPI\Core\Datab
 	}
 
 	public function update_title( string $session_id, string $title ): bool {
-		if ( ! isset( $this->sessions[ $session_id ] ) ) {
+		if ( ! isset( $this->sessions[ $session_id ] ) || 'Rejected title' === $title ) {
 			return false;
 		}
 		$this->sessions[ $session_id ]['title'] = $title;
@@ -368,6 +372,41 @@ agents_api_smoke_assert_equals( true, in_array( 'run_started', $event_types, tru
 $bad_event = AgentsAPI\AI\Connectors\agents_append_chat_run_events( array( 'run_id' => $run_id, 'claim_token' => $captured_claim_token, 'events' => array( array( 'metadata' => array() ) ) ) );
 agents_api_smoke_assert_equals( 'agents_chat_run_invalid_event', $bad_event instanceof WP_Error ? $bad_event->get_error_code() : null, 'events require a type', $failures, $passes );
 
+// --- Claim-bound session rename ------------------------------------------------
+if ( ! function_exists( 'wp_strip_all_tags' ) ) {
+	function wp_strip_all_tags( string $text ): string {
+		return strip_tags( $text );
+	}
+}
+
+$conversation_store->seed( 'session-rename' );
+$conversation_store->append_messages( 'session-rename', array( array( 'role' => 'user', 'content' => "Please\ncheck the latest report." ) ) );
+AgentsAPI\AI\WP_Agent_Chat_Run_Control::start_run( 'run-rename', 'session-rename', array( '_claim_token' => 'claim_rename' ) );
+foreach ( array(
+	'default title replaced' => array( 'Please  check…', "Weekly\nreport", 'claim_rename', 'Weekly report', 2 ),
+	'chosen title kept'      => array( 'My notes', 'Weekly report', 'claim_rename', 'My notes', 2 ),
+	'blank name ignored'     => array( '', " \n ", 'claim_rename', '', 2 ),
+	'wrong claim rejected'   => array( '', 'Weekly report', 'claim_wrong', '', 'agents_chat_run_claim_forbidden' ),
+	'write failure ignored'  => array( '', 'Rejected title', 'claim_rename', '', 2 ),
+	'long name capped'       => array( '', str_repeat( 'é', 81 ), 'claim_rename', str_repeat( 'é', 80 ), 2 ),
+) as $label => list( $title, $name, $token, $expected_title, $expected_result ) ) {
+	$conversation_store->sessions['session-rename']['title'] = $title;
+	$read_events = static fn() => AgentsAPI\AI\WP_Agent_Chat_Run_Control::list_events( 'run-rename' )['events'] ?? array();
+	$before      = count( $read_events() );
+	$result      = AgentsAPI\AI\Connectors\agents_append_chat_run_events( array(
+		'run_id'      => 'run-rename',
+		'claim_token' => $token,
+		'events'      => array(
+			array( 'type' => 'rename', 'message' => 'Earlier name' ),
+			array( 'type' => 'rename', 'message' => $name, 'metadata' => array( 'session_id' => 'session-foreign' ) ),
+		),
+	) );
+	agents_api_smoke_assert_equals( $expected_title, $conversation_store->sessions['session-rename']['title'], $label, $failures, $passes );
+	agents_api_smoke_assert_equals( $expected_result, $result instanceof WP_Error ? $result->get_error_code() : ( $result['count'] ?? null ), $label . ': append result', $failures, $passes );
+	agents_api_smoke_assert_equals( is_int( $expected_result ) ? array( 'Earlier name', $name ) : array(), array_column( array_slice( $read_events(), $before ), 'message' ), $label . ': recorded events', $failures, $passes );
+}
+agents_api_smoke_assert_equals( '', $conversation_store->sessions['session-foreign']['title'], 'rename ignores session IDs in event metadata', $failures, $passes );
+
 // --- input_required round trip -------------------------------------------------
 $question = AgentsAPI\AI\Connectors\agents_append_chat_run_messages(
 	array(
@@ -507,11 +546,6 @@ $GLOBALS['__agents_api_smoke_user_id'] = 456;
 agents_api_smoke_assert_equals( 'agents_a2a_task_not_found', $state_of( 'host-1' ), 'another user cannot read the task', $failures, $passes );
 
 // --- Waits and activity use the abilities, not the transcript -----------------
-if ( ! function_exists( 'wp_strip_all_tags' ) ) {
-	function wp_strip_all_tags( string $text ): string {
-		return strip_tags( $text );
-	}
-}
 do_action( 'init' );
 WP_Agents_Registry::get_instance()->register( 'demo-agent', array( 'label' => 'Demo agent' ) );
 $GLOBALS['__agents_api_smoke_user_id'] = 123;

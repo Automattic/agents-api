@@ -112,7 +112,10 @@ require_once __DIR__ . '/../src/Connectors/functions-agents-chat-routing.php';
 require_once __DIR__ . '/../src/Transcripts/register-default-conversation-store.php';
 require_once __DIR__ . '/../src/Transcripts/register-agents-conversation-session-abilities.php';
 require_once __DIR__ . '/../src/Transcripts/register-agents-channel-abilities.php';
+require_once __DIR__ . '/../src/Transcripts/register-agents-member-abilities.php';
+require_once __DIR__ . '/../src/Registry/register-agents.php';
 
+use AgentsAPI\AI\WP_Agent_Chat_Run_Control;
 use AgentsAPI\AI\WP_Agent_Execution_Principal;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Invite_Store;
 use AgentsAPI\Core\Database\Chat\WP_Agent_Channel_Store;
@@ -411,6 +414,25 @@ $linked = $store->with_message_threads( $thread_main, $store->get_session( $thre
 integration_assert( array_fill( 0, 2, array( 'id' => $linked, 'messages' => 1 ) ) === $thread_race, 'two connections starting a thread from one message get the same thread' );
 integration_assert( '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE parent_session_id = %s', $table, $thread_main ) ), 'the losing connection leaves no thread behind' );
 integration_assert( '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $store->follows_table_name() ) ), 'only the winning creator follows the thread' );
+
+integration_assert( $store->append_messages( $thread_main, array( array(
+	'id'       => 'rename-origin',
+	'role'     => 'user',
+	'content'  => "@review-agent, Please review\n" . str_repeat( 'these release notes ', 8 ),
+	'metadata' => array( 'mentions' => array( array( 'type' => 'agent', 'id' => 'review-agent' ) ) ),
+) ) ), 'seed a long thread opener with an agent mention' );
+$rename_thread = $store->get_or_create_message_thread( $workspace, $thread_owner, $thread_main, 'rename-origin', '' );
+integration_assert( ! is_wp_error( $rename_thread ) && str_starts_with( $rename_thread['title'], 'Please review ' ) && str_ends_with( $rename_thread['title'], '…' ), 'thread title is clipped and drops the leading mention' );
+$rename_id    = $rename_thread['session_id'];
+$rename_store = static fn() => $store;
+add_filter( 'wp_agent_conversation_store', $rename_store );
+$rename_run = WP_Agent_Chat_Run_Control::start_run( 'rename-run', $rename_id, array( '_claim_token' => 'rename-claim' ), $workspace, $thread_owner );
+integration_assert( ! is_wp_error( $rename_run ), 'claim the message thread' );
+$rename = static fn( string $name ) => WP_Agent_Chat_Run_Control::append_run_events( 'rename-run', 'rename-claim', array( array( 'type' => 'rename', 'message' => $name ) ), $workspace );
+integration_assert( ! is_wp_error( $rename( 'Release review' ) ) && 'Release review' === $store->get_session( $rename_id, false )['title'], 'rename replaces the generated thread title' );
+integration_assert( $store->update_title( $rename_id, 'My release notes' ), 'set a person’s chosen title' );
+integration_assert( ! is_wp_error( $rename( 'Later runtime name' ) ) && 'My release notes' === $store->get_session( $rename_id, false )['title'], 'second rename preserves the chosen title' );
+remove_filter( 'wp_agent_conversation_store', $rename_store );
 
 echo "\nChannel deletion in batches:\n";
 $channels = new WP_Agent_Channel_Store();

@@ -974,7 +974,7 @@ KEY user_id (user_id,following)
 			'metadata' => json_decode( self::string_value( $source['metadata'] ), true ),
 		);
 		$origin         = WP_Agent_Transcript_Visibility::project( array( $source_message ), requester: 0 )[0];
-		$title          = '' === $title ? self::message_thread_title( $origin['content'] ?? null, $origin['metadata'] ?? null ) : $title;
+		$title          = '' === $title ? WP_Agent_Conversation_Sessions::message_thread_title( $origin['content'] ?? null, $origin['metadata'] ?? null ) : $title;
 		$candidate      = '';
 		$claimed        = $this->transaction(
 			function () use ( $db, $workspace, $owner, $parent_id, $item_id, $key, $title, $source, $follower_id, &$candidate ): bool {
@@ -1015,54 +1015,6 @@ KEY user_id (user_id,following)
 		$created    = $claimed;
 		$session_id = $claimed ? $candidate : self::string_value( $this->fetch_row( $lookup )['session_id'] ?? null );
 		return $this->get_session( $session_id ) ?? new \WP_Error( 'agents_conversation_session_create_failed', 'The message thread could not be created.' );
-	}
-
-	/**
-	 * Name a thread after its source text, without the names it opens with to address someone.
-	 *
-	 * @param mixed $content  Stored message content.
-	 * @param mixed $metadata Stored message metadata.
-	 */
-	private static function message_thread_title( $content, $metadata ): string {
-		if ( is_array( $content ) ) {
-			$parts = array();
-			foreach ( $content as $part ) {
-				$text = is_array( $part ) ? ( $part['text'] ?? null ) : $part;
-				if ( is_string( $text ) ) {
-					$parts[] = $text;
-				}
-			}
-			$content = implode( ' ', $parts );
-		}
-		$text  = trim( preg_replace( '/\s+/u', ' ', self::string_value( $content ) ) ?? '' );
-		$names = array();
-		foreach ( agents_chat_mentions( is_array( $metadata ) ? $metadata['mentions'] ?? null : null ) as $mention ) {
-			$name = trim( preg_replace( '/\s+/u', ' ', agents_member_name( $mention['type'] . ':' . $mention['id'] ) ) ?? '' );
-			if ( '' !== $name ) {
-				$names[] = preg_quote( $name, '/' );
-			}
-			if ( 'agent' === $mention['type'] ) {
-				$names[] = preg_quote( $mention['id'], '/' );
-			}
-		}
-		if ( array() !== $names ) {
-			// The longest name first, so "@Sam Lee" isn't cut to "Lee".
-			usort( $names, static fn( string $a, string $b ): int => strlen( $b ) <=> strlen( $a ) );
-			$rest = preg_replace( '/^(?:@(?:' . implode( '|', $names ) . ')(?![\p{L}\p{N}_-])[\s,:]*)+/iu', '', $text ) ?? '';
-			$text = '' === $rest ? $text : $rest;
-		}
-		if ( mb_strlen( $text, 'UTF-8' ) <= 80 ) {
-			return $text;
-		}
-		// Leave room for the ellipsis. Cut inside a word only if no word fits.
-		$prefix = mb_substr( $text, 0, 79, 'UTF-8' );
-		if ( ' ' !== mb_substr( $text, 79, 1, 'UTF-8' ) ) {
-			$space = strrpos( $prefix, ' ' );
-			if ( false !== $space ) {
-				$prefix = substr( $prefix, 0, $space );
-			}
-		}
-		return rtrim( $prefix ) . '…';
 	}
 
 	/** Delete an unanswered automatic thread only if nobody has added to it. */

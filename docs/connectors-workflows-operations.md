@@ -235,7 +235,7 @@ These runs have a lease (`lease_seconds`, 900 by default). Each `agents/set-chat
 | `agents/start-chat-run` | Reserve a run for a turn the host runs outside `agents/chat`. |
 | `agents/append-chat-run-messages` | Append canonical message envelopes (assistant text, tool calls/results, `input_required`, `approval_required`, notices) to the session transcript. Each appended message receives a stable `id`. |
 | `agents/update-chat-run-message` | Replace one previously appended message by its stable `id`, so streamed text is edited in place. |
-| `agents/append-chat-run-events` | Append lifecycle events to the same event stream served by `agents/list-chat-run-events`. |
+| `agents/append-chat-run-events` | Append lifecycle events to the stream served by `agents/list-chat-run-events`. The last `rename` event in the batch can replace the claimed run’s empty or default session title with its nonblank, single-line `message` (up to 80 characters). Chosen titles are kept; a failed title update does not undo the events. |
 | `agents/set-chat-run-status` | Transition run status (`running` → `completed`/`failed`/`cancelled`, a suspended status such as `approval_required`, or [`waiting_for_agent`](#agents-that-cant-be-reached)). The response always carries `cancelled`, so a status heartbeat doubles as cancellation observation. An optional `reply` is the text the run's A2A task returns. |
 | `agents/claim-chat-run-input` | Drain queued user answers (for example to an `input_required` message) submitted through `agents/queue-chat-message`. |
 

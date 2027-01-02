@@ -1709,6 +1709,7 @@ class WP_Agent_Chat_Run_Control {
 	 */
 	public static function append_run_events( string $run_id, string $claim_token, array $events, ?WP_Agent_Workspace_Scope $workspace = null ) {
 		$pending_events = array();
+		$rename         = '';
 		foreach ( $events as $event ) {
 			if ( ! is_array( $event ) ) {
 				return new \WP_Error( 'agents_chat_run_invalid_event', 'Each event must be an object.' );
@@ -1725,6 +1726,9 @@ class WP_Agent_Chat_Run_Control {
 				$entry['message'] = self::string_value( $event['message'] );
 			}
 			$pending_events[] = $entry;
+			if ( 'rename' === $type ) {
+				$rename = $entry['message'] ?? '';
+			}
 		}
 
 		if ( array() === $pending_events ) {
@@ -1774,10 +1778,54 @@ class WP_Agent_Chat_Run_Control {
 			return self::atomic_unavailable( $error );
 		}
 
-		if ( $result instanceof \WP_Error ) {
-			return $result;
+		if ( ! is_array( $result ) ) {
+			return $result instanceof \WP_Error ? $result : new \WP_Error( 'agents_chat_run_atomic_unavailable', 'Atomic chat event append returned an invalid result.' );
 		}
-		return is_array( $result ) ? WP_Agent_Run_Control::string_keyed_array( $result ) : new \WP_Error( 'agents_chat_run_atomic_unavailable', 'Atomic chat event append returned an invalid result.' );
+		$result = WP_Agent_Run_Control::string_keyed_array( $result );
+		if ( '' !== $rename ) {
+			try {
+				self::apply_run_rename( $run_id, $claim_token, $workspace, self::display_line( $rename, 80 ) );
+			} catch ( \Throwable ) {
+				// The title is best-effort; the event has already been committed.
+				return $result;
+			}
+		}
+		return $result;
+	}
+
+	/** Apply a runtime title only while the session still has its default title. */
+	private static function apply_run_rename( string $run_id, string $claim_token, ?WP_Agent_Workspace_Scope $workspace, string $name ): void {
+		if ( '' === $name ) {
+			return;
+		}
+		$target = self::claimed_writable_session( $run_id, $claim_token, $workspace, null, false );
+		if ( $target instanceof \WP_Error ) {
+			return;
+		}
+		$title = WP_Agent_Conversation_Sessions::title_source_text( $target['session']['title'] ?? null );
+		if ( '' !== $title ) {
+			// Look for the opening user message without loading the whole transcript.
+			$page = $target['store']->read_messages( $target['session_id'], 0, 20 );
+			if ( ! is_array( $page ) || ! self::matches_opening_title( $title, $page['messages'] ) ) {
+				return;
+			}
+		}
+		$target['store']->update_title( $target['session_id'], $name );
+	}
+
+	/** @param list<mixed> $messages Opening page of transcript messages. */
+	private static function matches_opening_title( string $title, array $messages ): bool {
+		foreach ( $messages as $message ) {
+			if ( ! is_array( $message ) || 'user' !== ( $message['role'] ?? null ) ) {
+				continue;
+			}
+			$content   = $message['content'] ?? null;
+			$generated = WP_Agent_Conversation_Sessions::message_thread_title( $content, $message['metadata'] ?? null );
+			$prefix    = rtrim( preg_replace( '/(?:…|\.{3})$/u', '', $title ) ?? '' );
+			return $generated === $title
+				|| ( '' !== $prefix && str_starts_with( WP_Agent_Conversation_Sessions::title_source_text( $content ), $prefix ) );
+		}
+		return false;
 	}
 
 	/**
@@ -1918,8 +1966,8 @@ class WP_Agent_Chat_Run_Control {
 		return $run;
 	}
 
-	private static function display_line( ?string $text ): string {
-		return mb_substr( trim( preg_replace( '/[\p{Z}\p{Cc}]+/u', ' ', wp_strip_all_tags( $text ?? '' ) ) ?? '' ), 0, 160, 'UTF-8' );
+	private static function display_line( ?string $text, int $limit = 160 ): string {
+		return mb_substr( trim( preg_replace( '/[\p{Z}\p{Cc}]+/u', ' ', wp_strip_all_tags( $text ?? '' ) ) ?? '' ), 0, $limit, 'UTF-8' );
 	}
 
 	private static function wait_key( string $session_id, string $agent ): string {
@@ -2258,7 +2306,7 @@ class WP_Agent_Chat_Run_Control {
 	 *
 	 * @return array{run:array<string,mixed>,session:array<string,mixed>,session_id:string,store:WP_Agent_Conversation_Store,messages:array<int,mixed>}|\WP_Error
 	 */
-	private static function claimed_writable_session( string $run_id, string $claim_token, ?WP_Agent_Workspace_Scope $workspace, ?WP_Agent_Conversation_Store $conversation_store ) {
+	private static function claimed_writable_session( string $run_id, string $claim_token, ?WP_Agent_Workspace_Scope $workspace, ?WP_Agent_Conversation_Store $conversation_store, bool $include_messages = true ) {
 		$run = self::claimed_run_from_state( self::state( $workspace ), $run_id, $claim_token );
 		if ( $run instanceof \WP_Error ) {
 			return $run;
@@ -2280,7 +2328,7 @@ class WP_Agent_Chat_Run_Control {
 			return new \WP_Error( 'agents_chat_run_session_store_required', 'Claim-bound transcript writes require an authoritative conversation session store.' );
 		}
 
-		$session = $conversation_store->get_session( $session_id );
+		$session = $conversation_store->get_session( $session_id, $include_messages );
 		if ( ! is_array( $session ) ) {
 			return new \WP_Error( 'agents_chat_run_session_not_found', 'No conversation session was found for the claimed run.' );
 		}
